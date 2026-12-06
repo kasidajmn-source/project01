@@ -115,6 +115,10 @@ export const gasBackend = {
 
   // ---------- รายงานประจำวัน คลังแบบฟอร์ม อีเมลรายงาน (1.0.5) ----------
   saveDaily: (daily, { notify = false } = {}) => api('saveDaily', { daily, notify }),
+  // 1.0.18 ค่า K — เซิร์ฟเวอร์ตรวจสิทธิ์ (เฉพาะเจ้าของโครงการ ผู้ควบคุมงาน คณะกรรมการตรวจรับ)
+  kGet: (projectId) => api('kGet', { projectId }),
+  kSave: (o) => api('kSave', o),
+  kIndexSave: (rows) => api('kIndexSave', { rows }),
   deleteDaily: (id) => api('deleteDaily', { id }),
   async uploadLibraryFile(file) {
     const base64 = await readAsBase64(file);

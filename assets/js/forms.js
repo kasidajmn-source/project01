@@ -103,6 +103,8 @@ export const FORMS = {
   engineer: { code: 'ผนวก ซ-5', short: 'วิศวกร/สถาปนิก', annex: true, title: 'หนังสือรับรองการเป็นวิศวกร/สถาปนิก', use: 'วิศวกร/สถาปนิกของผู้รับจ้างรับรองการควบคุมงานตลอดสัญญา — แนบกับเรื่องขออนุมัติวิศวกร/สถาปนิก พร้อมสำเนาใบอนุญาต', where: 'เรื่องขออนุมัติ (บุคลากร)' },
   sign: { code: 'ป้ายโครงการ', short: 'ป้าย', annex: true, maker: true, title: 'ป้ายแสดงรายละเอียดงานก่อสร้าง', use: 'ไฟล์ป้ายขนาดจริง (PDF/PNG) พื้นน้ำเงิน ตัวอักษรขาว ขนาดตามราคางาน — ข้อมูลจากโครงการ ส่งร้านทำป้ายได้เลย', where: 'เริ่มงาน' },
   instruction: { code: 'PT-F06', title: 'ใบสั่งการ / ข้อแนะนำของผู้ควบคุมงาน', use: 'แจ้งข้อสั่งการหรือข้อแนะนำเป็นลายลักษณ์อักษรต่อผู้รับจ้าง พร้อมช่องรับทราบ', where: 'รายงานประจำวัน' },
+  // 1.0.18 ข้อมูลภายใน — เปิดได้จากแท็บค่า K เท่านั้น (ไม่แสดงในหน้าแบบฟอร์ม)
+  kreport: { code: 'PT-F08', short: 'ค่า K', internal: true, report: true, land: true, title: 'รายงานการคำนวณเงินชดเชยค่างานก่อสร้าง (ค่า K)', use: 'สรุปสูตร ดัชนีราคา และการคำนวณเงินเพิ่ม/เรียกคืนรายงวด ตามสัญญาแบบปรับราคาได้ — สำหรับรายงานเมื่อส่งมอบงาน', where: 'แท็บค่า K' },
 };
 /** แบบฟอร์มที่ใช้ข้อมูลรายงานประจำวันของวันที่เลือก */
 export const DAILY_FORMS = ['daily', 'cdaily', 'instruction'];
@@ -1133,6 +1135,129 @@ function formPay({ p, today, inst }) {
   ${annexFoot('pay', 'แก้ไขครั้งที่ 1 ประกาศใช้ 30/04/64')}`;
 }
 
+// ----- 1.0.18 รายงานการคำนวณค่า K (แนวนอน · ตัวเลขจากระบบ แก้ในหน้าแบบฟอร์มไม่ได้ เพื่อไม่ให้รายงานต่างจากที่คำนวณ) -----
+const k3 = (m) => (m == null ? '–' : R.k3(m));
+const kMonth = (m) => R.kMonthTh(m) || '–';
+const kSigned = (v) => (v > 0 ? money(v) : v < 0 ? `(${money(-v)})` : '–');
+function kHead(p, sub) {
+  const org = store.settings.orgName || 'การไฟฟ้าฝ่ายผลิตแห่งประเทศไทย';
+  return `<header class="kr-h"><div><div class="kr-org">${e(org)}</div><div class="kr-proj">${e(p ? `${p.code ? `${p.code} ` : ''}${p.name}` : '')}</div></div>
+    <div class="kr-code">แบบ ${FORMS.kreport.code}${sub ? `<br>${e(sub)}` : ''}</div></header>`;
+}
+function kFoot(today) {
+  return `<footer class="kr-f"><span>${FORMS.kreport.code} · ${e(FORMS.kreport.title)} · จัดทำจากระบบติดตามโครงการ เมื่อ ${e(R.thaiDateTime(new Date().toISOString()))}</span><span>ดัชนีราคา: สำนักงานนโยบายและยุทธศาสตร์การค้า กระทรวงพาณิชย์ · ข้อมูล ณ ${e(fmtDate(today, 'med'))}</span></footer>`;
+}
+function formKReport({ p, k, kd, today }) {
+  if (!k || !kd) return '<p>ไม่มีข้อมูลค่า K — เปิดรายงานจากแท็บค่า K ของโครงการ</p>';
+  const vat = kd.vat;
+  const t = k.totals;
+  const used = k.formulas;
+  const info = [
+    ['งาน', p ? `${p.code ? `${p.code} ` : ''}${p.name}` : ''], ['ผู้รับจ้าง', p?.contractor || ''], ['สัญญาเลขที่', p?.contractNo || ''],
+    ['มูลค่าสัญญา', p?.contractValue ? `${money(p.contractValue)} บาท` : ''], ['ระยะเวลาสัญญา', p?.startDate ? `${fmtDate(p.startDate, 'med')} – ${fmtDate(p.endDate, 'med')}` : ''],
+    ['วันเปิดซองประกวดราคา', fmtDate(kd.bidDate, 'med')], ['วันที่เห็นชอบราคากลาง', fmtDate(kd.priceDate, 'med')], ['วันที่ลงนามสัญญา', fmtDate(kd.signDate, 'med')],
+    ['เดือนฐานของดัชนี (o)', k.base.month ? `${kMonth(k.base.month)} — ${k.base.label}` : 'ยังไม่ได้กำหนด'],
+  ];
+  const measures = [...new Set(k.inst.filter((x) => x.th.id === 'w190').map((x) => x.th.ref))];
+  const fRows = used.map((x) => `<tr><td class="c"><b>${e(x.f ? x.id : '–')}</b></td><td>${e(x.f ? x.f.name : 'ไม่คิดค่า K (ครุภัณฑ์/งานที่ไม่เข้าเงื่อนไข)')}</td><td class="kr-mono">${e(x.f ? R.kFormulaText(x.f) : '')}</td><td class="r">${k.boqTotal ? money(x.amount) : '–'}</td><td class="r">${(x.share * 100).toFixed(2)}%</td></tr>`).join('');
+  const keys = k.keys;
+  const iRows = k.months.map((mo) => `<tr><td>${e(kMonth(mo.m))}</td><td class="kr-small">${e(mo.roles.join(', '))}</td>${keys.map((kk) => `<td class="r">${mo.have && mo.have[kk] != null ? e(mo.have[kk]) : '<span class="kr-miss">ไม่มี</span>'}</td>`).join('')}</tr>`).join('');
+  const page1 = `${kHead(p, 'หน้า 1 ข้อมูลสัญญา สูตร และดัชนี')}
+    <h1 class="kr-t">${e(FORMS.kreport.title)}</h1>
+    <table class="kr-info">${info.reduce((acc, r, i) => (i % 3 === 0 ? acc.concat([[r]]) : (acc[acc.length - 1].push(r), acc)), []).map((row) => `<tr>${row.map(([a, b]) => `<th>${e(a)}</th><td>${e(b || '–')}</td>`).join('')}</tr>`).join('')}</table>
+    <div class="kr-basis"><b>หลักเกณฑ์:</b> P = Po × K ตาม${e(R.K_BASIS)} — ใช้ดัชนีราคาของกระทรวงพาณิชย์ (ปีฐาน 2530) ทศนิยม 3 ตำแหน่งทุกขั้นตอนโดยไม่ปัดเศษ ปรับเฉพาะส่วนที่เปลี่ยนแปลงเกินเกณฑ์ แยกตามประเภทงานทีละงวด ส่งงานล่าช้าใช้ K เดือนครบกำหนดหรือเดือนที่ส่งจริงที่น้อยกว่า${measures.length ? `<br><b>มาตรการที่ใช้:</b> ${measures.map((x) => e(x)).join(' · ')} (หัก ±2% สำหรับงวดที่ส่งมอบ 28 ก.พ. – 30 ก.ย. 2569)` : ''}${k.base.by === 'price' && k.base.rule ? `<br><b>เดือนฐาน:</b> ${e(k.base.rule.label)}` : ''}</div>
+    <h2 class="kr-s">1. ประเภทงานและสูตรที่ใช้</h2>
+    <table class="kr-tab"><thead><tr><th style="width:8%">สูตร</th><th style="width:32%">ประเภทงาน</th><th>สูตร K</th><th style="width:14%" class="r">มูลค่าตาม BOQ (บาท)</th><th style="width:9%" class="r">สัดส่วน</th></tr></thead><tbody>${fRows}</tbody></table>
+    <h2 class="kr-s">2. ดัชนีราคาที่ใช้</h2>
+    ${keys.length && k.months.length ? `<table class="kr-tab"><thead><tr><th style="width:12%">เดือน</th><th>ใช้เป็น</th>${keys.map((kk) => `<th class="r" title="${e(R.K_INDEX[kk])}">${e(kk)}</th>`).join('')}</tr></thead><tbody>${iRows}</tbody></table>
+    <p class="kr-small">${keys.map((kk) => `${e(kk)} = ${e(R.K_INDEX[kk])}`).join(' · ')}</p>` : '<p class="kr-small">ยังไม่มีเดือนที่ต้องใช้ดัชนี</p>'}
+    ${kFoot(today)}`;
+  // หน้า 2: ผลการคำนวณรายงวด (แถวละ 1 สูตร)
+  const lines = [];
+  k.inst.forEach((x) => {
+    const parts = x.parts.length ? x.parts : [null];
+    parts.forEach((pt, j) => {
+      const first = j === 0;
+      const span = parts.length;
+      const head = first ? `<td class="c" rowspan="${span}">${x.no}</td><td rowspan="${span}">${e(x.desc || '')}${x.note ? `<br><span class="kr-small">${e(x.note)}</span>` : ''}</td><td class="c" rowspan="${span}">${e(fmtDate(x.due, 'med') || '–')}</td><td class="c" rowspan="${span}">${x.date ? e(fmtDate(x.date, 'med')) : '<span class="kr-miss">ยังไม่ส่ง</span>'}${x.late ? `<br><span class="kr-small">ล่าช้า ${R.daysBetween(x.due, x.date)} วัน</span>` : ''}</td><td class="r" rowspan="${span}">${x.po == null ? '–' : money(x.po)}</td>` : '';
+      if (!pt) { lines.push(`<tr>${head}<td colspan="7" class="kr-small">${x.status === 'noamount' ? 'ยังไม่ได้ใส่ค่างาน' : '–'}</td></tr>`); return; }
+      if (!pt.f) { lines.push(`<tr>${head}<td class="c">–</td><td class="r">${money(pt.amount)}</td><td colspan="5" class="kr-small">ไม่คิดค่า K</td></tr>`); return; }
+      const est = x.status === 'estimate';
+      const kTxt = pt.k == null ? '<span class="kr-miss">รอดัชนี</span>' : `${k3(pt.k)}${pt.kd && pt.k != null ? `<br><span class="kr-small">${pt.kFrom === 'due' ? 'K เดือนครบกำหนด' : 'K เดือนที่ส่ง'} (ต่ำกว่า)</span>` : ''}`;
+      const pay = pt.comp.dir === 'pay' ? money(pt.comp.value) : '–';
+      const back = pt.comp.dir === 'back' ? money(pt.comp.value) : '–';
+      lines.push(`<tr class="${est ? 'kr-est' : ''}">${head}<td class="c">${e(pt.id)}</td><td class="r">${money(pt.amount)}</td><td class="c">${e(kMonth(x.tMonth))}${est ? '<br><span class="kr-small">ประมาณการ</span>' : ''}</td><td class="r">${kTxt}</td><td class="c">±${x.th.pct}%${x.th.id === 'w190' ? '<br><span class="kr-small">ว 190</span>' : ''}</td><td class="r">${est ? `≈ ${pay}` : pay}</td><td class="r">${est ? `≈ ${back}` : back}</td></tr>`);
+    });
+  });
+  const vs = (v) => { const ex = Math.round((v / 1.07) * 100) / 100; return { ex, vat: Math.round((v - ex) * 100) / 100 }; };
+  const sumRow = (label, v, cls = '') => `<tr class="${cls}"><th>${e(label)}</th><td class="r">${kSigned(v)}</td>${vat ? `<td class="r">${kSigned(vs(v).ex)}</td><td class="r">${kSigned(vs(v).vat)}</td>` : ''}</tr>`;
+  const page2 = `${kHead(p, 'หน้า 2 ผลการคำนวณรายงวด')}
+    <h2 class="kr-s">3. ผลการคำนวณเงินชดเชยรายงวด</h2>
+    <table class="kr-tab kr-res"><thead><tr><th style="width:4%">งวด</th><th>รายละเอียด</th><th style="width:8%">กำหนดส่ง</th><th style="width:8%">ส่งมอบ</th><th style="width:10%" class="r">ค่างาน Po (บาท)</th><th style="width:5%">สูตร</th><th style="width:10%" class="r">ค่างานตามสูตร</th><th style="width:7%">เดือน t</th><th style="width:7%" class="r">ค่า K</th><th style="width:5%">เกณฑ์</th><th style="width:9%" class="r">เงินเพิ่ม (บาท)</th><th style="width:9%" class="r">เรียกคืน (บาท)</th></tr></thead><tbody>${lines.join('') || '<tr><td colspan="12" class="c">ยังไม่มีงวดงาน</td></tr>'}</tbody></table>
+    <div class="kr-sumwrap">
+      <table class="kr-tab kr-sum"><thead><tr><th>สรุป (งวดที่ส่งมอบและคำนวณครบ ${t.ok}/${t.count} งวด)</th><th class="r">จำนวนเงิน (บาท)</th>${vat ? '<th class="r">ไม่รวม VAT</th><th class="r">VAT 7%</th>' : ''}</tr></thead><tbody>
+        ${sumRow('ผู้รับจ้างได้รับเงินเพิ่ม', t.pay)}${sumRow('เรียกเงินคืนจากผู้รับจ้าง', -t.back)}${sumRow('สุทธิ', t.net, 'kr-net')}
+        ${t.extra ? sumRow('ในยอดสุทธิเป็นส่วนต่างจากมาตรการ ว 190 (±2% แทน ±4%)', t.extra) : ''}
+        ${t.estPay || t.estBack ? sumRow('ประมาณการงวดที่ยังไม่ส่งมอบ (ไม่รวมในยอดข้างต้น)', t.estNet, 'kr-est') : ''}
+      </tbody></table>
+      <div class="kr-notes">${k.deadlines.length ? `<b>กำหนดยื่นขอ</b><ul>${k.deadlines.map((x) => `<li>${e(x.label)} <b>${e(fmtDate(x.date, 'long'))}</b><br><span class="kr-small">${e(x.ref)}</span></li>`).join('')}</ul>` : ''}
+        ${kd.note ? `<b>หมายเหตุ</b><p>${e(kd.note)}</p>` : ''}
+        <p class="kr-small">${vat ? 'ค่างานงวดรวมภาษีมูลค่าเพิ่มแล้ว จึงแยกยอดไม่รวม VAT ให้ · ' : ''}ตัวเลขในวงเล็บ = เรียกคืน · ≈ = ประมาณการด้วยดัชนีล่าสุดที่มี</p></div>
+    </div>
+    ${kFoot(today)}`;
+  // หน้า 3: รายละเอียดการคำนวณ + ลงนาม
+  const det = [];
+  k.inst.forEach((x) => x.parts.forEach((pt) => {
+    if (!pt.f || pt.k == null) return;
+    const step = (kc, mo) => `<span class="kr-mono">K(${e(kMonth(mo))}) = ${pt.f.c ? `${k3(pt.f.c)} + ` : ''}${kc.terms.map((tm) => `${(tm.coef / 1000).toFixed(2)}×(${e(tm.xt)}/${e(tm.xo)}=${k3(tm.r)}) → ${k3(tm.v)}`).join(' + ')} = <b>${k3(kc.k)}</b></span>`;
+    det.push(`<tr class="${x.status === 'estimate' ? 'kr-est' : ''}"><td class="c">${x.no}</td><td class="c">${e(pt.id)}</td><td>${x.status === 'estimate' ? '<span class="kr-small">ประมาณการ — งวดยังไม่ส่งมอบ ใช้ดัชนีล่าสุดที่มี</span><br>' : ''}${step(pt.kt, x.tMonth)}${pt.kd ? `<br>${step(pt.kd, x.due.slice(0, 7))}<br><span class="kr-small">ส่งล่าช้า ใช้ K ที่น้อยกว่า = ${k3(pt.k)}</span>` : ''}</td>
+      <td class="r">${pt.comp.dir === 'pay' ? `(${k3(pt.k)} − ${k3(1000 + x.th.pct * 10)}) × ${money(pt.amount)} = ${money(pt.comp.value)}` : pt.comp.dir === 'back' ? `(${k3(1000 - x.th.pct * 10)} − ${k3(pt.k)}) × ${money(pt.amount)} = (${money(pt.comp.value)})` : `อยู่ในช่วง ±${x.th.pct}% ไม่ปรับ`}</td></tr>`);
+  }));
+  const sups = supervisors(p).map((mm) => nameOf(p, mm.email));
+  if (!sups.length && supervisorName(p)) sups.push(supervisorName(p));
+  const com = committee(p).map((c) => nameOf(p, c.email) || c.name || '');
+  const sign = (role, name) => `<div class="kr-sg"><div class="kr-sgl">${SG()}</div><div>(${F(name || '', { cls: 'nm', ph: '……………………………………' })})</div><div>${e(role)}</div><div>วันที่ ${FD('', 'short', { ph: '……/……/……' })}</div></div>`;
+  const page3 = `${kHead(p, 'หน้า 3 รายละเอียดการคำนวณและการรับรอง')}
+    <h2 class="kr-s">4. รายละเอียดการคำนวณค่า K (หารดัชนีก่อน แล้วคูณสัมประสิทธิ์ ทศนิยม 3 ตำแหน่ง ไม่ปัดเศษ)</h2>
+    ${det.length ? `<table class="kr-tab kr-det"><thead><tr><th style="width:4%">งวด</th><th style="width:5%">สูตร</th><th>การคำนวณ</th><th style="width:30%" class="r">เงินเพิ่ม/(คืน) = ส่วนที่เกินเกณฑ์ × ค่างาน</th></tr></thead><tbody>${det.join('')}</tbody></table>` : '<p class="kr-small">ยังไม่มีงวดที่คำนวณได้ครบ</p>'}
+    <div class="kr-cert">ข้าพเจ้าได้ตรวจสอบสูตร ดัชนีราคา และการคำนวณเงินชดเชยค่างานก่อสร้างข้างต้นแล้ว เห็นว่าถูกต้องตามเงื่อนไขในสัญญาและหลักเกณฑ์ที่เกี่ยวข้อง</div>
+    <div class="kr-signs">${sign('ผู้ควบคุมงาน (ผู้คำนวณ)', sups[0])}${sign('ผู้ควบคุมงาน', sups[1])}${[0, 1, 2].map((i) => sign(i === 0 && com.length ? 'ประธานกรรมการตรวจรับ' : 'กรรมการตรวจรับ', com[i])).join('')}</div>
+    ${kFoot(today)}`;
+  return [{ cls: 'kr', html: page1 }, { cls: 'kr', html: page2 }, { cls: 'kr', html: page3 }];
+}
+const K_CSS = `
+@page { size: A4 landscape; margin: 0; }
+body.kr-doc .sheet.land { width: 297mm; min-height: 210mm; padding: 9mm 11mm 8mm; font-size: 11.5px; line-height: 1.4; display: flex; flex-direction: column; }
+@media print { body.kr-doc .sheet.land { width: 297mm; min-height: 210mm; padding: 9mm 11mm 8mm; } }
+.kr-h { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 1.5px solid #111; padding-bottom: 4px; margin-bottom: 6px; }
+.kr-org { font-weight: 700; font-size: 13px; } .kr-proj { font-size: 11.5px; color: #333; } .kr-code { text-align: right; font-size: 10.5px; color: #444; }
+.kr-t { font-size: 16px; margin: 2px 0 8px; text-align: center; }
+.kr-s { font-size: 12.5px; margin: 10px 0 4px; border-left: 3px solid #1D4F91; padding-left: 6px; }
+table.kr-info { width: 100%; border-collapse: collapse; margin-bottom: 6px; table-layout: fixed; }
+table.kr-info th { text-align: left; font-weight: 600; color: #333; width: 11%; padding: 2px 6px; background: #F1F3F6; border: 1px solid #C9CED6; vertical-align: top; }
+table.kr-info td { padding: 2px 6px; border: 1px solid #C9CED6; vertical-align: top; }
+.kr-basis { border: 1px solid #C9CED6; background: #FAFBFC; padding: 4px 8px; font-size: 10.5px; }
+table.kr-tab { width: 100%; border-collapse: collapse; font-size: 10.5px; }
+table.kr-tab th, table.kr-tab td { border: 1px solid #8E97A5; padding: 2px 4px; vertical-align: top; }
+table.kr-tab thead th { background: #E9EDF3; font-weight: 600; text-align: center; vertical-align: middle; }
+table.kr-tab tr { page-break-inside: avoid; break-inside: avoid; }
+.kr-mono { font-family: 'Sarabun', monospace; font-size: 10px; }
+.kr-small { font-size: 9.5px; color: #444; }
+.kr-miss { color: #9A5B00; font-size: 9.5px; }
+tr.kr-est td { color: #555; font-style: italic; }
+.kr-sumwrap { display: flex; gap: 10px; margin-top: 8px; align-items: flex-start; }
+table.kr-sum { width: 58%; }
+table.kr-sum th { text-align: left; font-weight: 400; }
+table.kr-sum tr.kr-net th, table.kr-sum tr.kr-net td { font-weight: 700; background: #F1F3F6; }
+.kr-notes { flex: 1; font-size: 10.5px; } .kr-notes ul { margin: 2px 0 6px 16px; padding: 0; } .kr-notes p { margin: 2px 0 6px; white-space: pre-wrap; }
+table.kr-det td { font-size: 10px; }
+.kr-cert { margin: 10px 0 4px; font-size: 11px; }
+.kr-signs { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px 10px; margin-top: 6px; text-align: center; font-size: 10.5px; page-break-inside: avoid; }
+.kr-sgl { height: 15mm; border-bottom: 1px dotted #333; margin: 0 6px 2px; display: flex; align-items: flex-end; justify-content: center; }
+.kr-sgl .sg { display: block; width: 100%; height: 100%; }
+.kr-f { margin-top: auto; padding-top: 6px; display: flex; justify-content: space-between; gap: 10px; font-size: 9px; color: #666; border-top: 1px solid #ccc; }
+`;
+
 // ----- หนังสือรับรองการเป็นวิศวกร/สถาปนิก (แนวตั้ง) -----
 function formEngineer({ p, today }) {
   const eng = p?.sign?.eng || '';
@@ -1253,14 +1378,14 @@ function formDailyAll(ctx) {
   return pages;
 }
 const BUILD = { sub: formSub, material: formMaterial, daily: formDailyAll, cdaily: formCDaily, weekly: formWeekly, meeting: formMeeting, instruction: formInstruction,
-  plan: formPlan, safety: formSafety, pay: formPay, engineer: formEngineer };
-const EXTRA_CSS = { sub: SUB_CSS, cdaily: CDAILY_CSS + PHOTO_CSS, daily: PHOTO_CSS, plan: ANNEX_CSS, safety: ANNEX_CSS, pay: ANNEX_CSS, engineer: ANNEX_CSS.replace(/@page \{[^}]*\}/, '@page { size: A4; margin: 0; }') };
+  plan: formPlan, safety: formSafety, pay: formPay, engineer: formEngineer, kreport: formKReport };
+const EXTRA_CSS = { kreport: K_CSS, sub: SUB_CSS, cdaily: CDAILY_CSS + PHOTO_CSS, daily: PHOTO_CSS, plan: ANNEX_CSS, safety: ANNEX_CSS, pay: ANNEX_CSS, engineer: ANNEX_CSS.replace(/@page \{[^}]*\}/, '@page { size: A4; margin: 0; }') };
 
 /** คีย์จำร่างที่กรอก: แบบฟอร์ม + โครงการ + เรื่อง/รายงาน/วันที่ (รายงานประจำสัปดาห์: สัปดาห์ที่) */
 function draftKey(kind, ctx) {
   const rec = ctx.sub?.id || ctx.daily?.id || ctx.m?.id || (kind === 'weekly' && ctx.week ? `w${ctx.week}` : '')
     || (kind === 'pay' ? `i${+ctx.inst || currentInstallment(ctx.p, ctx.today || todayTh()) || 0}` : '')
-    || (kind === 'plan' || kind === 'safety' || kind === 'engineer' ? 'main' : '') || ctx.date || ctx.to || 'blank';
+    || (kind === 'plan' || kind === 'safety' || kind === 'engineer' || kind === 'kreport' ? 'main' : '') || ctx.date || ctx.to || 'blank';
   // 1.0.16 สำเนาใช้ภายนอก (ctx.copy) จำร่างแยกจากฉบับของโครงการ
   return `${kind}|${ctx.p?.id || '-'}|${rec}${ctx.copy ? '|x' : ''}`;
 }
@@ -1324,6 +1449,7 @@ function renderPages(kind, ctx) {
   }
   if (kind === 'pay') { const k = installmentPlan(ctx.p).length ? (+ctx.inst || currentInstallment(ctx.p, ctx.today)) : 0; dateKey = k ? `งวดที่ ${k}` : ''; }
   if (kind === 'plan' || kind === 'safety' || kind === 'engineer') dateKey = '';
+  if (kind === 'kreport') dateKey = ctx.today ? fmtDate(ctx.today, 'med') : '';
   const title = `${f.short || f.code} ${f.title}${ctx.p ? ` ${ctx.p.code || ctx.p.name}` : ''} ${dateKey || ''}`.trim();
   const sheets = pages.map((pg) => `<div class="sheet${pg.cls ? ` ${pg.cls}` : ''}${f.land ? ' land' : ''}">${pg.html}</div>`).join('');
   return { f, pages, long, title, sheets, key: draftKey(kind, ctx) };
@@ -1339,7 +1465,7 @@ export function formHtml(kind, ctx = {}, { inline = false, editor = '', annotate
   if (!FORMS[kind]) throw new Error(`ไม่รู้จักแบบฟอร์ม ${kind}`);
   ctx = { today: todayTh(), ...ctx };
   const { f, long, title, sheets, key } = renderPages(kind, ctx);
-  const cls = [f.official ? 'official' : '', long ? 'of-long' : '', preview ? 'preview inline-pv' : '', f.land ? 'annex' : '', kind === 'engineer' ? 'annex-p' : ''].filter(Boolean).join(' ');
+  const cls = [f.official ? 'official' : '', long ? 'of-long' : '', preview ? 'preview inline-pv' : '', f.land && !f.report ? 'annex' : '', f.report ? 'kr-doc' : '', kind === 'engineer' ? 'annex-p' : ''].filter(Boolean).join(' ');
   const src = SRC_NOTE[ctx.src] ? `<span class="bar-src" data-src="${e(ctx.src)}">${e(SRC_NOTE[ctx.src])}</span>` : '';
   const fallback = inline ? `<script>if(document.body.getAttribute('data-ed')!=='1'){document.querySelector('[data-pt="print"]').onclick=function(){window.print()};document.querySelector('[data-pt="close"]').onclick=function(){window.close()};}</script>` : '';
   // รายงานประจำสัปดาห์: เลือกสัปดาห์ที่ในแถบด้านบน (ดึงข้อมูลสัปดาห์นั้นจากรายงานประจำวันใหม่)

@@ -56,7 +56,7 @@ var CONFIG = {
   MAIL_RESERVE: 15,
 };
 
-var VERSION = '1.0.17';
+var VERSION = '1.0.18';
 var LIBRARY_FOLDER = 'คลังแบบฟอร์มและระเบียบ';
 var DAILY_FILE_CATEGORY = 'รูปถ่ายความคืบหน้า';
 var SUB_FILE_CATEGORY = 'เอกสารแนบเรื่องขออนุมัติ';
@@ -83,6 +83,9 @@ var SCHEMA = {
     'files', 'createdBy', 'createdByEmail', 'createdAt', 'updatedAt', 'captions', 'request', 'kind', 'rows'],
   Library: ['id', 'title', 'kind', 'workType', 'category', 'uses', 'version', 'effective', 'note', 'url', 'file', 'active', 'order', 'audience',
     'updatedBy', 'updatedAt', 'createdAt'],
+  // 1.0.18 ค่า K (ข้อมูลภายใน: เฉพาะเจ้าของโครงการ ผู้ควบคุมงาน คณะกรรมการตรวจรับ) · ดัชนีราคากระทรวงพาณิชย์ใช้ร่วมทุกโครงการ
+  KCalc: ['id', 'projectId', 'data', 'rev', 'updatedAt', 'updatedBy', 'updatedByEmail', 'log'],
+  KIndex: ['month', 'values', 'updatedAt', 'updatedBy', 'updatedByEmail', 'prev'],
   Settings: ['key', 'value'],
   Users: ['email', 'name', 'lastLoginAt', 'createdAt'],
   MailLog: ['at', 'to', 'subject', 'event', 'projectId', 'ok', 'error'],
@@ -92,20 +95,21 @@ var JSON_FIELDS = {
   Updates: ['entries'], Settings: ['value'], Submissions: ['files', 'steps', 'history', 'vote', 'form'],
   Messages: ['files'], Meetings: ['attendees', 'actions'],
   Daily: ['weather', 'manpower', 'equipment', 'stoppage', 'files', 'captions', 'request', 'rows'], Library: ['uses', 'file'],
+  KCalc: ['data', 'log'], KIndex: ['values', 'prev'],
 };
 var NUM_FIELDS = {
   Projects: ['contractValue', 'slaWarnDays', 'slaLateDays'], BOQ: ['qty', 'mat', 'labor', 'weight', 'order', 'ps', 'pe'],
   Updates: ['week', 'manualPct'], Files: ['size'], Submissions: ['no', 'rev', 'currentStep'], Required: ['dueDays', 'order'],
-  Meetings: ['durationMin'], Library: ['order'],
+  Meetings: ['durationMin'], Library: ['order'], KCalc: ['rev'],
 };
 var BOOL_FIELDS = { Projects: ['allowOver'], MailLog: ['ok'], Messages: ['deleted'], Library: ['active'] };
 var DATE_FIELDS = { Projects: ['startDate', 'endDate'], Updates: ['date'], Required: ['dueDate', 'doneDate'], Daily: ['date'], Library: ['effective'] };
 // ตารางที่ไม่มีคอลัมน์ id (ใช้คีย์อื่น)
-var KEY_FIELD = { Settings: 'key', Users: 'email' };
+var KEY_FIELD = { Settings: 'key', Users: 'email', KIndex: 'month' };
 
 // คำสั่งที่เรียกได้โดยยังไม่เข้าสู่ระบบ และคำสั่งที่ไม่ต้องล็อก
 var PUBLIC_ACTIONS = ['ping', 'requestOtp', 'verifyOtp', 'requestAccess', 'accessInfo', 'decideAccess'];
-var READ_ONLY = ['ping', 'getAll', 'requestOtp', 'fileData'];
+var READ_ONLY = ['ping', 'getAll', 'requestOtp', 'fileData', 'kGet'];
 // ฟิลด์ที่เฉพาะเจ้าของโครงการเปลี่ยนได้
 var OWNER_FIELDS = ['ownerRole', 'ownerSeat', 'members', 'rolePerms', 'workflow', 'slaWarnDays', 'slaLateDays'];
 
@@ -529,7 +533,7 @@ var ACTIONS = {
     var p = requireProject_(b.id);
     need_(p, ctx.me, 'deleteProject', 'เฉพาะเจ้าของโครงการหรือผู้ดูแลระบบเท่านั้นที่ลบโครงการได้');
     deleteWhere_('Projects', function (r) { return r.id === b.id; });
-    ['BOQ', 'Updates', 'Files', 'Submissions', 'Required', 'Messages', 'Meetings', 'Daily'].forEach(function (t) {
+    ['BOQ', 'Updates', 'Files', 'Submissions', 'Required', 'Messages', 'Meetings', 'Daily', 'KCalc'].forEach(function (t) {
       deleteWhere_(t, function (r) { return r.projectId === b.id; });
     });
     return { id: b.id };
@@ -912,6 +916,54 @@ var ACTIONS = {
     if (!R_().canSeeDailyRec(dp, ctx.me, d) || !R_().canWriteDaily(dp, ctx.me, R_().dailyKind(d))) forbid_('คุณไม่มีสิทธิ์ลบรายงานประจำวันนี้');
     deleteWhere_('Daily', function (r) { return r.id === b.id; });
     return { id: b.id };
+  },
+
+  // ---------- 1.0.18 ค่า K — เฉพาะเจ้าของโครงการ ผู้ควบคุมงาน และคณะกรรมการตรวจรับของโครงการ ----------
+  // ข้อมูลค่า K ไม่อยู่ใน getAll (ไม่ส่งถึงเครื่องของผู้รับจ้าง/ผู้ติดตาม) — ดึงเมื่อเปิดแท็บค่า K เท่านั้น
+  kGet: function (b, ctx) {
+    var p = requireProject_(b.projectId);
+    if (!R_().canK(p, ctx.me)) forbid_(K_FORBID);
+    var rec = kRec_(p.id);
+    return { rec: rec ? kOut_(rec) : null, index: kIndex_() };
+  },
+  kSave: function (b, ctx) {
+    var R = R_();
+    var p = requireProject_(b.projectId);
+    if (!R.canK(p, ctx.me)) forbid_(K_FORBID);
+    var data = R.cleanK(b.data);
+    var old = kRec_(p.id);
+    var rev = old ? (+old.rev || 0) : 0;
+    // กันบันทึกทับกัน (ผู้ควบคุมงานและกรรมการแก้พร้อมกัน)
+    if (b.rev != null && b.rev !== '' && +b.rev !== rev) fail_('มีผู้อื่นบันทึกข้อมูลค่า K ของโครงการนี้ไปก่อนแล้ว — กด "โหลดข้อมูลล่าสุด" แล้วแก้อีกครั้ง', 'conflict');
+    var now = nowIso_();
+    var log = (old && Array.isArray(old.log) ? old.log : []).filter(R.isPlainObj).slice(-29);
+    log.push({ at: now, by: str_(ctx.me.name, 120) || ctx.me.email, what: str_(b.what, 120) || 'บันทึกข้อมูลค่า K' });
+    var rec = { id: 'K' + p.id, projectId: p.id, data: data, rev: rev + 1, updatedAt: now, updatedBy: str_(ctx.me.name, 120), updatedByEmail: ctx.me.email, log: log };
+    upsert_('KCalc', rec);
+    return kOut_(rec);
+  },
+  /** ดัชนีราคาของกระทรวงพาณิชย์ (ใช้ร่วมทุกโครงการ) — ผู้ที่ใช้ระบบค่า K ได้ในโครงการใดโครงการหนึ่ง หรือผู้ดูแลระบบ */
+  kIndexSave: function (b, ctx) {
+    var R = R_();
+    var me = ctx.me;
+    if (!me.isAdmin && !readTable_('Projects').some(function (p) { return R.canK(p, me); })) forbid_('บันทึกดัชนีราคาได้เฉพาะผู้ควบคุมงานและคณะกรรมการตรวจรับ');
+    var rows = R.cleanKIndex(b.rows, localNow_().date.slice(0, 7));
+    var months = Object.keys(rows);
+    if (!months.length) fail_('ไม่มีข้อมูลดัชนีที่ถูกต้อง (เดือนต้องอยู่ในรูปแบบ ปปปป-ดด และไม่เกินเดือนปัจจุบัน)', 'invalid');
+    var cur = Object.create(null);
+    readTable_('KIndex').forEach(function (r) { if (r.month) cur[r.month] = r; });
+    var now = nowIso_();
+    var drop = [];
+    months.forEach(function (m) {
+      var vals = rows[m];
+      var old = cur[m];
+      if (!Object.keys(vals).length) { if (old) drop.push(m); return; }
+      if (old && JSON.stringify(old.values) === JSON.stringify(vals)) return;
+      var prev = old ? [{ at: old.updatedAt, by: old.updatedBy, values: old.values }].concat(Array.isArray(old.prev) ? old.prev : []).slice(0, 5) : [];
+      upsertKey_('KIndex', 'month', { month: m, values: vals, updatedAt: now, updatedBy: str_(me.name, 120) || me.email, updatedByEmail: me.email, prev: prev });
+    });
+    if (drop.length) deleteWhere_('KIndex', function (r) { return drop.indexOf(r.month) >= 0; });
+    return { index: kIndex_() };
   },
 
   // ---------- คลังแบบฟอร์มและระเบียบ (ผู้ดูแลระบบ) ----------
@@ -1624,6 +1676,32 @@ function saveProject_(p, user) {
   return rec;
 }
 
+// ---------- 1.0.18 ค่า K ----------
+var K_FORBID = 'ระบบค่า K ใช้ได้เฉพาะผู้ควบคุมงานและคณะกรรมการตรวจรับของโครงการนี้';
+function kRec_(pid) {
+  var rows = readTable_('KCalc');
+  for (var i = 0; i < rows.length; i++) if (rows[i].projectId === pid) return rows[i];
+  return null;
+}
+/** ข้อมูลที่ส่งกลับหน้าเว็บ (ตรวจซ้ำตอนอ่าน — แถวที่ถูกแก้ในชีตโดยตรงก็ไม่ทำให้หน้าเว็บพัง) */
+function kOut_(rec) {
+  var data;
+  try { data = R_().cleanK(rec.data || {}); } catch (e) { data = R_().cleanK({}); }
+  var log = (Array.isArray(rec.log) ? rec.log : []).filter(R_().isPlainObj).slice(-30).map(function (x) { return { at: str_(x.at, 40), by: str_(x.by, 120), what: str_(x.what, 120) }; });
+  return { data: data, rev: +rec.rev || 0, updatedAt: str_(rec.updatedAt, 40), updatedBy: str_(rec.updatedBy, 120), log: log };
+}
+/** ตารางดัชนีทั้งหมด: { 'YYYY-MM': { values, updatedAt, updatedBy } } */
+function kIndex_() {
+  var R = R_();
+  var out = {};
+  readTable_('KIndex').forEach(function (r) {
+    var m = String(r.month || '');
+    if (!R.K_MONTH_RE.test(m)) return;
+    out[m] = { values: R.cleanKIndexRow(r.values), updatedAt: str_(r.updatedAt, 40), updatedBy: str_(r.updatedBy, 120) };
+  });
+  return out;
+}
+
 function requireProject_(id) {
   var p = findById_('Projects', id);
   if (!p) fail_('ไม่พบโครงการ (อาจถูกลบไปแล้ว)');
@@ -1742,7 +1820,7 @@ function fromCell_(table, field, v) {
       : v.toISOString();
   }
   if (inList_(JSON_FIELDS, table, field)) {
-    var empty = field === 'entries' || field === 'weather' || field === 'stoppage' ? {} : (field === 'value' || field === 'rolePerms' || field === 'vote' || field === 'file' ? null : []);
+    var empty = field === 'entries' || field === 'weather' || field === 'stoppage' || field === 'values' ? {} : (field === 'value' || field === 'rolePerms' || field === 'vote' || field === 'file' || field === 'data' ? null : []);
     if (v === '' || v == null) return empty;
     try { return JSON.parse(v); } catch (e) { return empty; }
   }
@@ -4281,6 +4359,310 @@ return { METHODS: METHODS, PRICE_BASIS: PRICE_BASIS, PLAN_MODES: PLAN_MODES, STA
     return out;
   }
 
+  // =================================================================
+  // 1.0.18 ค่า K — เงินชดเชยค่างานก่อสร้างตามสัญญาแบบปรับราคาได้ (ESCALATION FACTOR)
+  // หลักเกณฑ์ (มติ ครม. 22 ส.ค. 2532 และที่แก้ไขเพิ่มเติม):
+  //  · P = Po × K — ใช้ดัชนีราคาของกระทรวงพาณิชย์ (สำนักงานนโยบายและยุทธศาสตร์การค้า) ปีฐาน 2530
+  //  · t = เดือนที่ส่งงานแต่ละงวด · o = เดือนที่เปิดซองประกวดราคา
+  //  · ทศนิยม 3 ตำแหน่งทุกขั้นตอนโดยไม่ปัดเศษ — หารดัชนีให้เสร็จก่อนแล้วจึงคูณสัมประสิทธิ์
+  //  · ปรับเฉพาะส่วนที่เปลี่ยนแปลงเกิน 4% (K > 1.040 จ่ายเพิ่ม · K < 0.960 เรียกคืน) · แยกตามประเภทงาน ทีละงวด
+  //  · ส่งงานล่าช้าเพราะผู้รับจ้าง: ใช้ K ของเดือนที่ครบกำหนดตามสัญญาหรือเดือนที่ส่งงานจริง แล้วแต่ค่าใดน้อยกว่า
+  //  · ผู้รับจ้างต้องยื่นขอภายใน 90 วันนับถัดจากวันส่งมอบงานงวดสุดท้าย
+  // มาตรการชั่วคราว (มติ ครม. 19 พ.ค. 2569 · สำนักงบประมาณ ด่วนที่สุด ที่ นร 0719.1/ว 190 ลว. 28 พ.ค. 2569 · ว 233 ลว. 20 ส.ค. 2569):
+  //  · งวดงานที่ส่งมอบ 28 ก.พ. – 30 ก.ย. 2569 หักในอัตรา ±2% แทน ±4%
+  //  · สัญญาที่ลงนาม 28 ก.พ. – 30 ก.ย. 2569 ใช้ดัชนีเดือนที่หัวหน้าหน่วยงานของรัฐเห็นชอบราคากลาง แทนเดือนเปิดซอง
+  //  · ยื่นขอรับความช่วยเหลือตาม ว 190 ภายใน 29 ธ.ค. 2569 (90 วันนับถัดจาก 30 ก.ย. 2569) — ไม่ได้ขยายกำหนด 90 วันตามสัญญา
+  // มีหนังสือสั่งการฉบับใหม่: เพิ่มรายการใน K_MEASURES / K_BASE_RULES แล้วรัน node tools/sync-rules.mjs
+  // =================================================================
+  var K_INDEX = {
+    I: 'ดัชนีราคาผู้บริโภคทั่วไป', C: 'ดัชนีราคาซีเมนต์', M: 'ดัชนีราคาวัสดุก่อสร้าง (ไม่รวมเหล็กและซีเมนต์)', S: 'ดัชนีราคาเหล็ก',
+    G: 'ดัชนีราคาเหล็กแผ่นเรียบที่ผลิตในประเทศ', A: 'ดัชนีราคาแอสฟัลท์', E: 'ดัชนีราคาเครื่องจักรกลและบริภัณฑ์', F: 'ดัชนีราคาน้ำมันดีเซลหมุนเร็ว',
+    AC: 'ดัชนีราคาท่อซีเมนต์ใยหิน', PVC: 'ดัชนีราคาท่อ PVC', GIP: 'ดัชนีราคาท่อเหล็กอาบสังกะสี', PE: 'ดัชนีราคาท่อ HDPE', W: 'ดัชนีราคาสายไฟฟ้า',
+  };
+  var K_KEYS = ['I', 'C', 'M', 'S', 'G', 'A', 'E', 'F', 'AC', 'PVC', 'GIP', 'PE', 'W'];
+  var K_CATS = { 1: 'หมวดที่ 1 งานอาคาร', 2: 'หมวดที่ 2 งานดิน', 3: 'หมวดที่ 3 งานทาง', 4: 'หมวดที่ 4 งานชลประทาน', 5: 'หมวดที่ 5 งานระบบสาธารณูปโภค' };
+  var K_ORG = { egat: 'ใช้เฉพาะงานของ กฟผ.', pea: 'ใช้เฉพาะงานของ กฟภ.' };
+  // [เลขสูตร, ประเภทงาน, ค่าคงที่ ×1000, สัมประสิทธิ์ของดัชนี ×1000, หมายเหตุ, หน่วยงานที่ใช้]
+  var K_FORMULA_DEFS = [
+    ['1', 'งานอาคาร', 250, 'I150 C100 M400 S100', 'ตัวอาคาร รวมงานระบบในอาคาร (ไฟฟ้า ประปา สุขาภิบาล ปรับอากาศ) ตามที่สัญญากำหนด'],
+    ['2.1', 'งานดิน', 300, 'I100 E400 F200', 'งานขุด ถม บดอัด ลูกรัง รองพื้นทาง (SUBBASE) วัสดุคัดเลือก พื้นทาง (UNTREATED BASE) ไหล่ทาง'],
+    ['2.2', 'งานหินเรียง', 400, 'I200 M200 F200', ''],
+    ['2.3', 'งานเจาะระเบิดหิน', 450, 'I150 M100 E200 F100', 'ไม่รวมงานอุโมงค์'],
+    ['3.1', 'งานผิวทาง PRIME COAT, TACK COAT, SEAL COAT', 300, 'A400 E200 F100', ''],
+    ['3.2', 'งานผิวทาง SURFACE TREATMENT, SLURRY SEAL', 300, 'M100 A300 E200 F100', ''],
+    ['3.3', 'งานผิวทาง ASPHALTIC CONCRETE, PENETRATION MACADAM', 300, 'M100 A400 E100 F100', ''],
+    ['3.4', 'งานผิวถนนคอนกรีตเสริมเหล็ก', 300, 'I100 C350 M100 S150', ''],
+    ['3.5', 'งานท่อระบายน้ำคอนกรีตเสริมเหล็กและงานบ่อพัก', 350, 'I200 C150 M150 S150', ''],
+    ['3.6', 'งานโครงสร้างคอนกรีตเสริมเหล็กและงานเขื่อนกันตลิ่ง', 300, 'I100 C150 M200 S250', 'สะพาน ท่อเหลี่ยม (BOX CULVERT) หอถังสูง ท่าเทียบเรือ เขื่อนกันตลิ่ง'],
+    ['3.7', 'งานโครงสร้างเหล็ก', 250, 'I100 C50 M200 S400', 'สะพานลอยคนเดินข้าม โครงป้ายสัญญาณ เสาเหล็ก — ไม่รวมเสาโครงเหล็กสายส่งของ กฟผ.'],
+    ['4.1', 'งานอาคารชลประทานไม่รวมบานเหล็ก', 400, 'I200 C100 M100 S200', ''],
+    ['4.2', 'งานอาคารชลประทานรวมบานเหล็ก', 350, 'I200 C100 M100 S250', ''],
+    ['4.3', 'งานบานระบาย TRASHRACK และ STEEL LINER', 350, 'I200 G450', ''],
+    ['4.4', 'งานเหล็กเสริมคอนกรีตและ ANCHOR BAR', 250, 'I150 S600', 'เฉพาะงานที่แยกสัญญาจ้าง'],
+    ['4.5', 'งานคอนกรีตไม่รวมเหล็กและคอนกรีตดาดคลอง', 400, 'I150 C250 M200', 'เฉพาะงานที่แยกสัญญาจ้าง'],
+    ['4.6', 'งานเจาะ', 400, 'I200 M100 E200 F100', ''],
+    ['4.7', 'งานอัดฉีดน้ำปูน', 0, 'C1000', 'ไม่มีสูตร — ปรับเฉพาะค่าซีเมนต์ตามดัชนีราคาซีเมนต์ (ค่างานที่ใส่ = ค่าซีเมนต์ที่ใช้ในงวด)'],
+    ['5.1.1', 'งานวางท่อ AC และ PVC — ผู้ว่าจ้างจัดหาท่อ/อุปกรณ์ให้', 500, 'I250 M250', ''],
+    ['5.1.2', 'งานวางท่อ AC — ผู้รับจ้างจัดหาท่อ AC/อุปกรณ์', 400, 'I100 M100 AC400', ''],
+    ['5.1.3', 'งานวางท่อ PVC — ผู้รับจ้างจัดหาท่อ PVC/อุปกรณ์', 400, 'I100 M100 PVC400', ''],
+    ['5.2.1', 'งานวางท่อเหล็กเหนียวและท่อ HDPE — ผู้ว่าจ้างจัดหาท่อ/อุปกรณ์ให้', 400, 'I100 M150 E200 F150', ''],
+    ['5.2.2', 'งานวางท่อเหล็กเหนียว — ผู้รับจ้างจัดหาท่อ/อุปกรณ์ (รวม TRANSMISSION CONDUIT)', 400, 'I100 M100 E100 GIP300', ''],
+    ['5.2.3', 'งานวางท่อ HDPE — ผู้รับจ้างจัดหาท่อ/อุปกรณ์', 500, 'I100 M100 PE300', ''],
+    ['5.3', 'งานปรับปรุงระบบอุโมงค์ส่งน้ำและงาน SECONDARY LINING', 400, 'I100 E150 GIP350', ''],
+    ['5.4', 'งานวางท่อ PVC หุ้มด้วยคอนกรีต', 300, 'I100 C200 M50 S50 PVC300', ''],
+    ['5.5', 'งานวางท่อ PVC กลบทราย', 250, 'I50 M50 PVC650', ''],
+    ['5.6', 'งานวางท่อเหล็กอาบสังกะสี', 250, 'I250 GIP500', ''],
+    ['5.7.1', 'สายส่งแรงสูงและสถานีไฟฟ้าย่อย: ติดตั้งเสาโครงเหล็กสายส่งและอุปกรณ์ รวมทั้งอุปกรณ์ไฟฟ้าสถานีไฟฟ้าย่อย', 600, 'I250 F150', '', 'egat'],
+    ['5.7.2', 'สายส่งแรงสูงและสถานีไฟฟ้าย่อย: ฐานรากเสาไฟฟ้า (TOWER FOUNDATION) และ BOUNDARY POST', 350, 'I200 C200 S100 F150', '', 'egat'],
+    ['5.7.3', 'สายส่งแรงสูงและสถานีไฟฟ้าย่อย: ฐานรากอุปกรณ์ไฟฟ้าสถานีไฟฟ้าย่อย', 500, 'I200 C150 S150', '', 'egat'],
+    ['5.8.1', 'งานเสาเข็มคอนกรีตอัดแรง (หล่อและตอก)', 350, 'I150 C200 S300', '', 'egat'],
+    ['5.8.2', 'งานเสาเข็มแบบ CAST IN PLACE', 300, 'I100 C250 S350', '', 'egat'],
+    ['5.9.1', 'สายส่งแรงสูง 69–115 kV — ผู้ว่าจ้างจัดหาวัสดุ/อุปกรณ์ให้', 800, 'I50 M100 F50', '', 'pea'],
+    ['5.9.2', 'สายส่งแรงสูง 69–115 kV — ผู้รับจ้างจัดหาวัสดุ/อุปกรณ์', 450, 'I50 M200 F50 W250', '', 'pea'],
+  ];
+  var K_FORMULAS = [];
+  var K_BY_ID = Object.create(null);
+  K_FORMULA_DEFS.forEach(function (x) {
+    var t = String(x[3]).split(' ').map(function (s) { var m = /^([A-Z]+)(\d+)$/.exec(s); return [m[1], +m[2]]; });
+    var f = { id: x[0], cat: +x[0].charAt(0), name: x[1], c: x[2], t: t, note: x[4] || '', org: x[5] || '' };
+    K_FORMULAS.push(f);
+    K_BY_ID[f.id] = f;
+  });
+  var K_NONE = 'none';
+  /** เกณฑ์หักตามช่วงวันที่ส่งมอบงวดงาน (เรียงจากฉบับใหม่ไปเก่า) */
+  var K_MEASURES = [
+    { id: 'w190', pct: 2, from: '2026-02-28', to: '2026-09-30', claimBy: '2026-12-29',
+      label: 'ว 190 หัก ±2% (งวดที่ส่งมอบ 28 ก.พ. – 30 ก.ย. 2569)',
+      ref: 'มติ ครม. 19 พ.ค. 2569 · สำนักงบประมาณ ด่วนที่สุด ที่ นร 0719.1/ว 190 ลงวันที่ 28 พ.ค. 2569',
+      claimRef: 'สำนักงบประมาณ ด่วนที่สุด ที่ นร 0719.1/ว 233 ลงวันที่ 20 ส.ค. 2569 (90 วันนับถัดจาก 30 ก.ย. 2569) — ถ้ายื่นตามเกณฑ์ ±4% ไปแล้ว ขอเฉพาะส่วนต่าง' },
+  ];
+  /** เดือนฐานของดัชนี (o) ตามช่วงวันที่ลงนามสัญญา */
+  var K_BASE_RULES = [
+    { id: 'w190', from: '2026-02-28', to: '2026-09-30',
+      label: 'ว 190 ใช้ดัชนีเดือนที่หัวหน้าหน่วยงานของรัฐเห็นชอบราคากลาง (สัญญาลงนาม 28 ก.พ. – 30 ก.ย. 2569)',
+      ref: 'มติ ครม. 19 พ.ค. 2569 · สำนักงบประมาณ ด่วนที่สุด ที่ นร 0719.1/ว 190 ลงวันที่ 28 พ.ค. 2569' },
+  ];
+  var K_BASIS = 'มติ ครม. 22 ส.ค. 2532 (หนังสือสำนักงบประมาณ ที่ นร 0203/ว 109 ลว. 24 ส.ค. 2532) และที่แก้ไขเพิ่มเติม';
+  var K_CLAIM_DAYS = 90;
+  var K_INST_MAX = 60;
+  var K_MONTH_RE = /^(19[89]\d|2[01]\d\d)-(0[1-9]|1[0-2])$/;
+
+  /** 0.250 → "0.25" (สัมประสิทธิ์ในสูตรทางการเป็นทศนิยม 2 ตำแหน่ง) */
+  function kCoefText(m) { return (m / 1000).toFixed(2); }
+  /** ค่า ×1000 → ทศนิยม 3 ตำแหน่ง "1.045" */
+  function k3(m) { return m == null || !isFinite(m) ? '' : (m < 0 ? '-' : '') + (Math.floor(Math.abs(m) / 1000)) + '.' + ('00' + (Math.abs(m) % 1000)).slice(-3); }
+  function kFormulaText(f) {
+    if (typeof f === 'string') f = K_BY_ID[f];
+    if (!f) return '';
+    var terms = f.t.map(function (x) { return (x[1] === 1000 ? '' : kCoefText(x[1]) + ' ') + x[0] + 't/' + x[0] + 'o'; });
+    return 'K = ' + (f.c ? kCoefText(f.c) + ' + ' : '') + terms.join(' + ');
+  }
+  /** ดัชนีเป็นจำนวนเต็ม (×10,000) เพื่อหารแบบไม่มีความคลาดเคลื่อนของทศนิยม */
+  function kInt(v) { var n = typeof v === 'number' ? v : Number(String(v == null ? '' : v).replace(/[,\s]/g, '')); return isFinite(n) && n > 0 && n < 100000 ? Math.round(n * 10000) : 0; }
+  /** Xt/Xo ทศนิยม 3 ตำแหน่ง ไม่ปัดเศษ (คืนค่า ×1000) */
+  function kRatio(xt, xo) {
+    var a = kInt(xt), b = kInt(xo);
+    if (!a || !b) return null;
+    return Math.floor(a * 1000 / b);
+  }
+  /** คำนวณ K ของสูตร f จากดัชนีเดือน t และเดือนฐาน o → { k (×1000 หรือ null), terms, missing } */
+  function kCalc(f, t, o) {
+    if (typeof f === 'string') f = K_BY_ID[f];
+    if (!f) return { k: null, terms: [], missing: [] };
+    var sum = f.c, terms = [], miss = [];
+    for (var i = 0; i < f.t.length; i++) {
+      var key = f.t[i][0], coef = f.t[i][1];
+      var xt = t && t[key], xo = o && o[key];
+      var r = kRatio(xt, xo);
+      if (r == null) { miss.push(key); terms.push({ key: key, coef: coef, xt: xt == null ? '' : xt, xo: xo == null ? '' : xo, r: null, v: null }); continue; }
+      var v = Math.floor(coef * r / 1000);
+      sum += v;
+      terms.push({ key: key, coef: coef, xt: +xt, xo: +xo, r: r, v: v });
+    }
+    return { k: miss.length ? null : sum, terms: terms, missing: miss };
+  }
+  /** เงินบาท × ค่า ×1000 → บาท ปัด 2 ตำแหน่ง */
+  function kMoney(amount, milli) {
+    var satang = Math.round((Number(amount) || 0) * 100);
+    return Math.round(satang * milli / 1000) / 100;
+  }
+  /** เงินเพิ่ม/เรียกคืน: k = ค่า K ×1000 · pct = เกณฑ์หัก (4 หรือ 2) */
+  function kComp(k, pct, amount) {
+    if (k == null) return { dir: '', diff: 0, value: 0 };
+    var hi = 1000 + pct * 10, lo = 1000 - pct * 10;
+    if (k > hi) return { dir: 'pay', diff: k - hi, value: kMoney(amount, k - hi) };
+    if (k < lo) return { dir: 'back', diff: lo - k, value: kMoney(amount, lo - k) };
+    return { dir: 'none', diff: 0, value: 0 };
+  }
+  /** เกณฑ์หักของงวดที่ส่งมอบวันที่ date — mode: '' อัตโนมัติ | '4' | '2' (กำหนดเอง) */
+  function kThreshold(date, mode) {
+    if (mode === '4' || mode === '2') return { pct: +mode, id: 'manual', label: 'กำหนดเอง ±' + mode + '%', ref: '' };
+    for (var i = 0; i < K_MEASURES.length; i++) {
+      var m = K_MEASURES[i];
+      if (date && date >= m.from && date <= m.to) return { pct: m.pct, id: m.id, label: m.label, ref: m.ref, claimBy: m.claimBy, claimRef: m.claimRef };
+    }
+    return { pct: 4, id: 'base', label: 'หัก ±4%', ref: K_BASIS };
+  }
+  /** เดือนฐานของดัชนี (o) — d = ข้อมูลค่า K ของโครงการ (ผ่าน cleanK แล้ว) */
+  function kBase(d) {
+    d = d || {};
+    var mode = d.baseMode || 'auto';
+    var rule = null;
+    for (var i = 0; i < K_BASE_RULES.length; i++) {
+      var r = K_BASE_RULES[i];
+      if (d.signDate && d.signDate >= r.from && d.signDate <= r.to) { rule = r; break; }
+    }
+    var usePrice = mode === 'price' || (mode === 'auto' && !!rule && !!d.priceDate);
+    var date = usePrice ? d.priceDate : d.bidDate;
+    var warn = '';
+    if (mode === 'auto' && rule && !d.priceDate) warn = 'สัญญาลงนามในช่วงมาตรการ ว 190 — ใส่ "วันที่เห็นชอบราคากลาง" เพื่อใช้ดัชนีเดือนนั้นเป็นฐาน';
+    else if (!date) warn = usePrice ? 'ยังไม่ได้ใส่วันที่เห็นชอบราคากลาง' : 'ยังไม่ได้ใส่วันเปิดซองประกวดราคา';
+    return { month: date ? String(date).slice(0, 7) : '', date: date || '', by: usePrice ? 'price' : 'bid', rule: rule, label: usePrice ? (rule && mode === 'auto' ? rule.label : 'เดือนที่เห็นชอบราคากลาง (กำหนดเอง)') : 'เดือนที่เปิดซองประกวดราคา', warn: warn };
+  }
+  /** วันสุดท้ายที่ผู้รับจ้างยื่นขอได้: 90 วันนับถัดจากวันส่งมอบงานงวดสุดท้าย */
+  function kClaimBy(lastDelivery) { return validIsoDate(lastDelivery) ? addDaysIso(lastDelivery, K_CLAIM_DAYS) : ''; }
+  function kMonthTh(m) { var x = K_MONTH_RE.exec(String(m || '')); return x ? THAI_MONTHS[+x[2] - 1] + ' ' + (+x[1] + 543) : ''; }
+
+  /** ใครใช้ระบบค่า K ได้: เจ้าของโครงการ ผู้ควบคุมงาน และคณะกรรมการตรวจรับของโครงการเท่านั้น (ข้อมูลภายใน — ผู้รับจ้าง ผู้ติดตาม หัวหน้า และผู้ดูแลระบบที่ไม่ได้เป็นสมาชิก ไม่เห็น) */
+  function canK(p, user) {
+    if (!p || !user || !user.email) return false;
+    if (isOwner(p, user)) return true;
+    var r = roleOf(p, user.email);
+    return r === 'supervisor' || r === 'committee';
+  }
+
+  // ---------- ไกด์: เดาสูตรจากชื่อรายการ/หมวดใน BOQ ----------
+  var K_NO_RE = /ครุภัณฑ์|เฟอร์นิเจอร์|furniture/i;
+  var K_MAYBE_NO_RE = /ค่าธรรมเนียม|ประกันภัย|ค่าที่พัก|ค่าเดินทาง|เบี้ยเลี้ยง|ค่าใช้จ่ายพิเศษ|เงินสำรอง|provisional|ค่าออกแบบ|ค่าที่ปรึกษา|ค่าฝึกอบรม/i;
+  var K_BUILD_RE = /อาคาร|สถาปัตย|ระบบไฟฟ้า|ไฟฟ้าแสงสว่าง|สุขาภิบาล|ประปา|ปรับอากาศ|หลังคา|ฝ้า|ผนัง|ห้องน้ำ|ตกแต่ง|ประตู|หน้าต่าง|ทาสี|building|architect/i;
+  var K_HINTS = [
+    [/prime\s*coat|tack\s*coat|seal\s*coat|ไพร(?:ม|์ม)|แทคโค้ท|ซีลโค้ท/i, '3.1'],
+    [/surface\s*treatment|slurry\s*seal|เซอร์เฟซ|สเลอรี่|สเลอร์รี่/i, '3.2'],
+    [/asphalt|แอสฟัล|ลาดยาง|penetration\s*macadam|ยางมะตอย/i, '3.3'],
+    [/เสาเข็มเจาะ|เข็มเจาะ|cast[\s-]*in[\s-]*place|bored\s*pile/i, '5.8.2'],
+    [/เสาเข็ม|\bpiles?\b|piling/i, '5.8.1'],
+    [/tower\s*foundation|ฐานรากเสา(?:ไฟฟ้า|ส่ง|โครงเหล็ก)|boundary\s*post|หลักเขต/i, '5.7.2'],
+    [/ฐานราก.*(?:อุปกรณ์|หม้อแปลง|สวิตช์|switchyard|transformer)|equipment\s*foundation/i, '5.7.3'],
+    [/(?:ติดตั้ง|ประกอบ|erect).*(?:เสาโครงเหล็ก|โครงเหล็กสายส่ง|tower|อุปกรณ์ไฟฟ้าสถานี|สถานีไฟฟ้า)|ร้อยสาย|stringing/i, '5.7.1'],
+    [/ระเบิดหิน|rock\s*blast/i, '2.3'],
+    [/หินเรียง|หินทิ้ง|rip[\s-]*rap|stone\s*pitch/i, '2.2'],
+    [/อัดฉีดน้ำปูน|cement\s*grout|grouting/i, '4.7'],
+    [/ท่อ\s*hdpe|high\s*density|polyethylene/i, '5.2.3'],
+    [/ท่อเหล็กอาบสังกะสี|galvani[sz]ed/i, '5.6'],
+    [/ท่อ\s*(?:pvc|พีวีซี).*(?:หุ้ม|คอนกรีต|encase)/i, '5.4'],
+    [/ท่อ\s*(?:pvc|พีวีซี)/i, '5.5'],
+    [/ท่อระบายน้ำ|บ่อพัก|รางระบายน้ำ|รางวี|manhole|drain/i, '3.5'],
+    [/สะพาน|box\s*culvert|ท่อเหลี่ยม|เขื่อนกันตลิ่ง|ป้องกันตลิ่ง|กำแพงกันดิน|retaining\s*wall|หอถัง|ท่าเทียบเรือ/i, '3.6'],
+    [/ถนน|ผิวทาง|ลานจอด|ลานคอนกรีต|concrete\s*pavement|ทางเท้า/i, '3.4'],
+    [/โครงสร้างเหล็ก|steel\s*structure|สะพานลอย|โครงป้าย/i, '3.7'],
+    [/งานดิน|ขุดดิน|ถมดิน|ดินถม|ถมทราย|บดอัด|ลูกรัง|รองพื้นทาง|หินคลุก|sub[\s-]*base|base\s*course|ปรับระดับ|earth\s*work|excavat|embankment|selected\s*material|ไหล่ทาง/i, '2.1'],
+    [/ค\.?\s?ส\.?\s?ล|คอนกรีตเสริมเหล็ก|reinforced\s*concrete|ฐานราก/i, '3.6'],
+  ];
+  /** งานภายนอกอาคารที่แยกสูตรได้แม้เป็นสัญญางานอาคาร */
+  var K_SITE_IDS = ['3.1', '3.2', '3.3', '3.4', '3.5', '3.6'];
+  /** สูตรที่แนะนำสำหรับรายการ BOQ: { id, why, sure } — ptype = ประเภทโครงการ */
+  function kSuggest(desc, group, ptype) {
+    desc = String(desc || ''); group = String(group || ''); ptype = String(ptype || '');
+    if (K_NO_RE.test(desc) || K_NO_RE.test(group)) return { id: K_NONE, why: 'ครุภัณฑ์ ไม่เข้าเงื่อนไขค่า K', sure: true };
+    if (K_MAYBE_NO_RE.test(desc)) return { id: K_NONE, why: 'ค่าใช้จ่ายที่ไม่ใช่ค่างานก่อสร้างโดยตรง — ตรวจกับเงื่อนไขในสัญญา', sure: false };
+    var site = /ถนน|ทาง|ระบายน้ำ|ภายนอก|site|รั้ว/i;
+    // งานในหมวดของอาคาร (สถาปัตย์ งานระบบในอาคาร) ใช้สูตรงานอาคาร
+    if (K_BUILD_RE.test(group) && !site.test(group)) return { id: '1', why: 'อยู่ในหมวดงานอาคาร', sure: true };
+    // สัญญางานอาคาร: ทุกงานของตัวอาคาร (รวมงานดิน เสาเข็ม โครงสร้าง) ใช้สูตรงานอาคาร — แยกเฉพาะงานภายนอก (ถนน ระบายน้ำ ฯลฯ)
+    if (K_BUILD_RE.test(ptype)) {
+      for (var b = 0; b < K_HINTS.length; b++) {
+        var id = K_HINTS[b][1];
+        if (K_SITE_IDS.indexOf(id) >= 0 && (K_HINTS[b][0].test(desc) || K_HINTS[b][0].test(group))) return { id: id, why: 'งานภายนอกอาคาร', sure: true };
+      }
+      return { id: '1', why: 'สัญญางานอาคาร', sure: true };
+    }
+    for (var i = 0; i < K_HINTS.length; i++) if (K_HINTS[i][0].test(desc)) return { id: K_HINTS[i][1], why: 'จากชื่อรายการ', sure: true };
+    for (var j = 0; j < K_HINTS.length; j++) if (K_HINTS[j][0].test(group)) return { id: K_HINTS[j][1], why: 'จากชื่อหมวด', sure: true };
+    if (/ถนน|ทาง/.test(ptype)) return { id: '3.4', why: 'ตามประเภทโครงการ', sure: false };
+    if (/ท่อ|ประปา/.test(ptype)) return { id: '5.5', why: 'ตามประเภทโครงการ', sure: false };
+    return { id: '1', why: K_BUILD_RE.test(ptype) || K_BUILD_RE.test(desc) ? 'งานอาคาร' : 'ค่าเริ่มต้น — ตรวจกับสูตรที่ระบุในสัญญา', sure: K_BUILD_RE.test(ptype) || K_BUILD_RE.test(desc) };
+  }
+
+  // ---------- ตรวจข้อมูลค่า K (ใช้ร่วมกันทั้งหน้าเว็บและ Apps Script) ----------
+  function kNum(v) {
+    if (v === '' || v == null || typeof v === 'object' || typeof v === 'boolean') return '';
+    var n = Number(String(v).replace(/[,\s฿]/g, ''));
+    return isFinite(n) && n >= 0 && n < 1e13 ? Math.round(n * 100) / 100 : '';
+  }
+  function kFid(id) { return id === K_NONE || ownKey(K_BY_ID, id) ? id : ''; }
+  function kDate(v) { return validIsoDate(v) ? v : ''; }
+  /**
+   * ข้อมูลค่า K ของโครงการ:
+   * { on, bidDate, priceDate, signDate, baseMode, vat, split, map: { รหัสรายการ BOQ | 'g:ชื่อหมวด': เลขสูตร | 'none' },
+   *   inst: [{ desc, due, date, amount, th, parts: { เลขสูตร: บาท } | null, note }], note }
+   */
+  function cleanK(d) {
+    if (!isPlainObj(d)) d = {};
+    var out = {
+      on: d.on !== false,
+      bidDate: kDate(d.bidDate), priceDate: kDate(d.priceDate), signDate: kDate(d.signDate),
+      baseMode: d.baseMode === 'bid' || d.baseMode === 'price' ? d.baseMode : 'auto',
+      vat: d.vat !== false,
+      split: d.split === 'progress' || d.split === 'boq' ? d.split : 'auto',
+      map: {}, inst: [], note: cut(typeof d.note === 'string' ? d.note : '', 2000),
+    };
+    var keys = isPlainObj(d.map) ? Object.keys(d.map) : [];
+    var n = 0;
+    for (var i = 0; i < keys.length && n < 3000; i++) {
+      var k = keys[i];
+      var v = typeof d.map[k] === 'string' ? kFid(d.map[k]) : '';
+      if (!v) continue;
+      var key = k.slice(0, 2) === 'g:' ? 'g:' + cut(k.slice(2), 200) : (safeId(k, 1) ? k : '');
+      if (!key || !safeKey(key) || Object.prototype.hasOwnProperty.call(out.map, key)) continue;
+      out.map[key] = v;
+      n++;
+    }
+    var inst = Array.isArray(d.inst) ? d.inst : [];
+    for (var j = 0; j < inst.length && out.inst.length < K_INST_MAX; j++) {
+      var x = inst[j];
+      if (!isPlainObj(x)) continue;
+      var parts = null;
+      if (isPlainObj(x.parts)) {
+        parts = {};
+        var pk = Object.keys(x.parts).slice(0, 40);
+        for (var q = 0; q < pk.length; q++) {
+          var fid = kFid(pk[q]), a = kNum(x.parts[pk[q]]);
+          if (fid && a !== '') parts[fid] = a;
+        }
+        if (!Object.keys(parts).length) parts = null;
+      }
+      out.inst.push({ desc: cut(typeof x.desc === 'string' ? x.desc : '', 300), due: kDate(x.due), date: kDate(x.date), amount: kNum(x.amount),
+        th: x.th === '2' || x.th === '4' ? x.th : '', parts: parts, note: cut(typeof x.note === 'string' ? x.note : '', 300) });
+    }
+    if (JSON.stringify(out).length > 45000) throw fail('ข้อมูลค่า K ของโครงการนี้มากเกินไป — ลดการกำหนดสูตรรายรายการ (ใช้การกำหนดทั้งหมวดแทน)', 'invalid');
+    return out;
+  }
+  /** ดัชนีราคาของเดือน: { I: 123.4, ... } เฉพาะดัชนีที่รู้จัก ค่าเป็นบวก */
+  function cleanKIndexRow(o) {
+    var out = {};
+    if (!isPlainObj(o)) return out;
+    K_KEYS.forEach(function (k) {
+      var v = o[k];
+      if (v === '' || v == null || typeof v === 'object' || typeof v === 'boolean') return;
+      var x = Number(String(v).replace(/[,\s]/g, ''));
+      if (isFinite(x) && x > 0 && x < 100000) out[k] = Math.round(x * 10000) / 10000;
+    });
+    return out;
+  }
+  /** ตารางดัชนีที่ส่งมาบันทึก: { 'YYYY-MM': { ... } } — เดือนต้องไม่เกิน maxMonth · ไม่เกิน 240 เดือนต่อครั้ง */
+  function cleanKIndex(rows, maxMonth) {
+    var out = {};
+    if (!isPlainObj(rows)) return out;
+    var ks = Object.keys(rows);
+    for (var i = 0, n = 0; i < ks.length && n < 240; i++) {
+      var m = ks[i];
+      if (!K_MONTH_RE.test(m) || (maxMonth && m > maxMonth)) continue;
+      out[m] = cleanKIndexRow(rows[m]);
+      n++;
+    }
+    return out;
+  }
+
   root.PTRules = {
     approvalOn: approvalOn, ACCESS_ROLES: ACCESS_ROLES, ACCESS_STATUS: ACCESS_STATUS, cleanAccessRequest: cleanAccessRequest, canDecideAccess: canDecideAccess,
     projectByCode: projectByCode, joinableProjects: joinableProjects, accessRequestEmail: accessRequestEmail, accessResultEmail: accessResultEmail, pageLink: pageLink,
@@ -4312,6 +4694,10 @@ return { METHODS: METHODS, PRICE_BASIS: PRICE_BASIS, PLAN_MODES: PLAN_MODES, STA
     statusOf: statusOf, dailyReportEmail: dailyReportEmail, weeklyReportEmail: weeklyReportEmail, monthlyReportEmail: monthlyReportEmail, reportRecipients: reportRecipients,
     canSeeDaily: canSeeDaily, canSeeDailyRec: canSeeDailyRec, canSeeLibrary: canSeeLibrary, projectActive: projectActive, WEEKDAYS: WEEKDAYS, jobSettings: jobSettings, dueJobs: dueJobs,
     prevMonth: prevMonth, monthEnd: monthEnd, reminderPlan: reminderPlan, dailyPlan: dailyPlan, weeklyPlan: weeklyPlan, monthRow: monthRow, monthlyPlan: monthlyPlan,
+    K_INDEX: K_INDEX, K_KEYS: K_KEYS, K_CATS: K_CATS, K_ORG: K_ORG, K_FORMULAS: K_FORMULAS, K_BY_ID: K_BY_ID, K_NONE: K_NONE, K_MEASURES: K_MEASURES, K_BASE_RULES: K_BASE_RULES,
+    K_BASIS: K_BASIS, K_CLAIM_DAYS: K_CLAIM_DAYS, K_INST_MAX: K_INST_MAX, K_MONTH_RE: K_MONTH_RE,
+    k3: k3, kFormulaText: kFormulaText, kRatio: kRatio, kCalc: kCalc, kMoney: kMoney, kComp: kComp, kThreshold: kThreshold, kBase: kBase, kClaimBy: kClaimBy, kMonthTh: kMonthTh,
+    canK: canK, kSuggest: kSuggest, cleanK: cleanK, cleanKIndex: cleanKIndex, cleanKIndexRow: cleanKIndexRow,
   };
 })(typeof globalThis !== 'undefined' ? globalThis : this);
 // ===================== RULES END =====================

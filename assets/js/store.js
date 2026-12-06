@@ -78,6 +78,14 @@ const joinWork = (desc, qty, unit) => {
 /** วันที่และชั่วโมงตามเวลาประเทศไทย */
 const thaiNow = () => { const d = new Date(Date.now() + 7 * 3600e3); return { date: d.toISOString().slice(0, 10), hour: d.getUTCHours() }; };
 const K_READ = 'pt.read.v1';
+// 1.0.18 ค่า K เมื่อไม่ได้ใช้ระบบของทีมบน Google (โหมดทดลอง / SharePoint / OneDrive): เก็บในเครื่องนี้เท่านั้น
+const K_LOCAL = 'pt.k.v1';
+const K_FORBID = 'ระบบค่า K ใช้ได้เฉพาะผู้ควบคุมงานและคณะกรรมการตรวจรับของโครงการนี้';
+const kLocalKey = () => (backendFor()?.configured() ? `${K_LOCAL}:${backendFor().id}` : K_LOCAL);
+function kLocal() {
+  const db = readJSON(kLocalKey(), null);
+  return db && typeof db === 'object' && !Array.isArray(db) ? { recs: db.recs && typeof db.recs === 'object' ? db.recs : {}, index: db.index && typeof db.index === 'object' ? db.index : {} } : { recs: {}, index: {} };
+}
 const CHAT_FILE_CATEGORY = 'ไฟล์จากห้องสนทนา';
 
 /** แยกผลการส่งอีเมล (_mail) ออกจากระเบียน ให้อ่านได้แต่ไม่ถูกบันทึก */
@@ -261,6 +269,7 @@ export const store = {
 
   /** ล้างข้อมูลที่จำไว้ (เมื่อออกจากระบบ) */
   forget() {
+    this.kCache.clear();
     this.data = emptyData();
     this.meta = { rootFolderUrl: '', maxUploadMB: this.meta.maxUploadMB };
     try { localStorage.removeItem(cacheKey()); } catch { /* ignore */ }
@@ -581,7 +590,80 @@ export const store = {
     else for (const f of this.data.files.filter((x) => x.projectId === id)) idb.del(f.id).catch(() => {});
     this.data.projects = this.data.projects.filter((p) => p.id !== id);
     for (const t of ['boq', 'updates', 'files', 'subs', 'reqs', 'daily', 'msgs', 'meetings']) this.data[t] = this.data[t].filter((x) => x.projectId !== id);
+    this.kCache.delete(id);
+    if (this.mode !== 'gas') { const db = kLocal(); if (db.recs[id]) { delete db.recs[id]; writeJSON(kLocalKey(), db); } }
     this._commit();
+  },
+
+  // ---------- 1.0.18 ค่า K (ข้อมูลภายใน: เจ้าของโครงการ ผู้ควบคุมงาน คณะกรรมการตรวจรับ) ----------
+  /** ข้อมูลที่ดึงมาแล้ว (ในหน่วยความจำเท่านั้น ไม่เก็บลงเครื่อง — ล้างเมื่อออกจากระบบ) */
+  kCache: new Map(),
+  canK(pid) {
+    const p = typeof pid === 'object' ? pid : this.project(pid);
+    if (!p || this.legacy) return false;
+    return R.canK(p, this.me);
+  },
+  /** ที่เก็บข้อมูลค่า K: server = ระบบของทีมบน Google (เซิร์ฟเวอร์ตรวจสิทธิ์ทุกครั้ง) · device = เบราว์เซอร์เครื่องนี้ */
+  get kWhere() { return this.mode === 'gas' ? 'server' : 'device'; },
+  /** { rec: { data, rev, updatedAt, updatedBy, log } | null, index: { 'YYYY-MM': { values, updatedAt, updatedBy } } } */
+  async kLoad(pid, { fresh = false } = {}) {
+    const p = this.project(pid);
+    if (!this.canK(p)) throw permError(K_FORBID);
+    if (!fresh && this.kCache.has(pid)) return this.kCache.get(pid);
+    let out;
+    if (this.mode === 'gas') {
+      this._assertNewServer('1.0.18', 'ระบบค่า K');
+      const r = await this.backend.kGet(pid);
+      out = { rec: r.rec || null, index: r.index && typeof r.index === 'object' ? r.index : {} };
+    } else {
+      const db = kLocal();
+      const rec = db.recs[pid] || null;
+      out = { rec: rec ? { ...rec, data: R.cleanK(rec.data) } : null, index: db.index };
+    }
+    this.kCache.set(pid, out);
+    return out;
+  },
+  async kSave(pid, data, rev, what = '') {
+    const p = this.project(pid);
+    if (!this.canK(p)) throw permError(K_FORBID);
+    const clean = R.cleanK(data);
+    let rec;
+    if (this.mode === 'gas') {
+      this._assertNewServer('1.0.18', 'ระบบค่า K');
+      rec = await this.backend.kSave({ projectId: pid, data: clean, rev, what });
+    } else {
+      const db = kLocal();
+      const old = db.recs[pid];
+      const cur = old ? +old.rev || 0 : 0;
+      if (rev != null && +rev !== cur) { const e = new Error('ข้อมูลค่า K ถูกบันทึกจากหน้าต่างอื่นไปก่อนแล้ว — กด "โหลดข้อมูลล่าสุด" แล้วแก้อีกครั้ง'); e.code = 'conflict'; throw e; }
+      const now = nowIso();
+      const log = [...(old?.log || [])].slice(-29).concat({ at: now, by: this.me.name || this.me.email, what: what || 'บันทึกข้อมูลค่า K' });
+      rec = { data: clean, rev: cur + 1, updatedAt: now, updatedBy: this.me.name || this.me.email, log };
+      db.recs[pid] = rec;
+      if (!writeJSON(kLocalKey(), db)) throw new Error('พื้นที่เก็บข้อมูลในเบราว์เซอร์เต็ม');
+    }
+    const prev = this.kCache.get(pid);
+    this.kCache.set(pid, { rec, index: prev?.index || {} });
+    return rec;
+  },
+  /** ดัชนีราคา (ใช้ร่วมทุกโครงการ): rows = { 'YYYY-MM': { I, C, ... } } — แถวว่าง = ลบเดือนนั้น */
+  async kIndexSave(rows) {
+    if (!this.me.isAdmin && !this.data.projects.some((p) => this.canK(p))) throw permError('บันทึกดัชนีราคาได้เฉพาะผู้ควบคุมงานและคณะกรรมการตรวจรับ');
+    const clean = R.cleanKIndex(rows, this.thaiNow().date.slice(0, 7));
+    if (!Object.keys(clean).length) throw new Error('ไม่มีข้อมูลดัชนีที่ถูกต้อง');
+    let index;
+    if (this.mode === 'gas') {
+      this._assertNewServer('1.0.18', 'ระบบค่า K');
+      index = (await this.backend.kIndexSave(clean)).index || {};
+    } else {
+      const db = kLocal();
+      const now = nowIso();
+      Object.entries(clean).forEach(([m, v]) => { if (Object.keys(v).length) db.index[m] = { values: v, updatedAt: now, updatedBy: this.me.name || this.me.email }; else delete db.index[m]; });
+      if (!writeJSON(kLocalKey(), db)) throw new Error('พื้นที่เก็บข้อมูลในเบราว์เซอร์เต็ม');
+      index = db.index;
+    }
+    this.kCache.forEach((v) => { v.index = index; });
+    return index;
   },
 
   // ---------- BOQ ----------

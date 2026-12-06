@@ -12,6 +12,7 @@ import { renderSubs } from './tab-subs.js';
 import { renderDocs } from './tab-docs.js';
 import { renderMembers } from './tab-members.js';
 import { renderProjectSettings } from './tab-settings.js';
+import { renderK } from './tab-k.js';
 
 const R = globalThis.PTRules;
 
@@ -23,12 +24,13 @@ const TABS = [
   ['subs', 'เรื่องขออนุมัติ', 'send'],
   ['docs', 'เอกสาร', 'folder'],
   ['chat', 'สนทนาและประชุม', 'message'],
+  ['k', 'ค่า K', 'calc'],
   ['members', 'สมาชิกและสิทธิ์', 'users'],
   ['settings', 'ตั้งค่าโครงการ', 'sliders'],
 ];
 const RENDER = {
   overview: renderOverview, boq: renderBoq, updates: renderUpdates, daily: renderDaily, subs: renderSubs,
-  docs: renderDocs, members: renderMembers, settings: renderProjectSettings, chat: renderProjectChat,
+  docs: renderDocs, members: renderMembers, settings: renderProjectSettings, chat: renderProjectChat, k: renderK,
 };
 
 export function renderProject(el, id, tab = 'overview', sub = '') {
@@ -45,7 +47,9 @@ export function renderProject(el, id, tab = 'overview', sub = '') {
     return;
   }
   const tabs = TABS.filter(([k]) => (k !== 'settings' || store.can(p, 'editProject') || store.can(p, 'deleteProject'))
-    && (k !== 'daily' || (!store.legacy && store.canSeeDaily(p))));
+    && (k !== 'daily' || (!store.legacy && store.canSeeDaily(p)))
+    // 1.0.18 ค่า K: เฉพาะเจ้าของโครงการ ผู้ควบคุมงาน และคณะกรรมการตรวจรับ
+    && (k !== 'k' || store.canK(p)));
   if (!tabs.some((t) => t[0] === tab)) tab = 'overview';
   const a = store.analysis(p.id);
   const ps = store.pendingSummary(p.id);

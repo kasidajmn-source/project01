@@ -93,7 +93,7 @@ export function renderLibrary(el) {
         <label class="field field-inline lib-day"><span>ข้อมูล ณ วันที่</span><input type="date" id="lb-d" value="${esc(store.thaiNow().date)}"></label>
       </div>
     </div>
-    <div class="lib-forms">${Object.entries(FORMS).map(([k, f]) => `
+    <div class="lib-forms">${Object.entries(FORMS).filter(([, f]) => !f.internal).map(([k, f]) => `
       <button type="button" class="lib-form" data-print="${k}" title="เปิด ${esc(f.code)} ${esc(f.title)} — กรอกบนเว็บแล้วบันทึก PDF">
         <span class="lf-head"><span class="lib-code ${f.official ? 'is-official' : ''}" title="${esc(f.code)}">${esc(f.short || f.code)}</span><b>${esc(f.title)}</b></span>
         <span class="lf-use">${esc(f.use)}</span>
