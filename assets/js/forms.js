@@ -6,7 +6,7 @@
 //   · ช่องติ๊ก [data-ck] · รูป [data-photo] · จำที่กรอกไว้ในเครื่อง · บันทึก PDF
 //   PT-F01 เปลี่ยนเป็นหนังสือขออนุมัติ + บันทึกการขออนุมัติ/ผลการตรวจสอบ · เพิ่ม PT-F07 Daily Report and Daily Request
 import { store } from './store.js';
-import { analyze, planSeries, actualSeries, cumulative, sortUpdates, weightFn, weekNo, diffDays, itemRatioFn, isAutoItem, planAt, hasPlan, num, dayToIso } from './calc.js';
+import { analyze, planSeries, actualSeries, cumulative, sortUpdates, weightFn, weekNo, diffDays, itemRatioFn, isAutoItem, hasPlan, num, dayToIso } from './calc.js';
 import { download } from './ui.js';
 import { APP_VERSION } from './defaults.js';
 import { splitLine, tradeLabel, allSuggestions } from './vocab.js';
@@ -97,9 +97,9 @@ export const FORMS = {
   cdaily: { code: 'PT-F07', title: 'Daily Report and Daily Request (ผู้รับจ้าง)', use: 'ผู้รับจ้างรายงานงานที่ทำได้และขอทำงานวันถัดไป พร้อมความคืบหน้าตาม BOQ คนงาน เครื่องจักร และภาพประกอบการทำงาน', where: 'รายงานประจำวัน' },
   weekly: { code: 'PT-F03', title: 'รายงานผลการปฏิบัติงานประจำสัปดาห์', use: 'ผู้ควบคุมงานรายงานคณะกรรมการตรวจรับพัสดุทุกสัปดาห์ สรุปจากรายงานประจำวัน', where: 'รายงานประจำวัน' },
   meeting: { code: 'PT-F04', title: 'บันทึกการประชุม', use: 'บันทึกการประชุมโครงการ พร้อมรายชื่อผู้เข้าร่วมและงานที่มอบหมาย', where: 'การประชุม' },
-  plan: { code: 'F-04-03-07', annex: true, land: true, title: 'ตารางแผนงานก่อสร้าง', use: 'ผู้รับจ้างเสนอแผนงานก่อสร้างรายเดือน ร้อยละของงานแต่ละหมวด ราคางานและผลงานที่คาดหมายแต่ละเดือน (S-Curve) — ข้อมูลจากโครงการและ BOQ', where: 'เรื่องขออนุมัติแผนงาน' },
-  safety: { code: 'F-04-03-08', annex: true, land: true, title: 'ตารางแผนงานความปลอดภัยงานก่อสร้าง', use: 'ผู้รับจ้างเสนอแผนงานความปลอดภัยรายเดือน และมอบอำนาจเจ้าหน้าที่ความปลอดภัย (จป.) ประจำสถานที่ก่อสร้าง', where: 'เรื่องขออนุมัติแผนงาน' },
-  pay: { code: 'F-04-03-09', annex: true, land: true, title: 'ใบส่งงวดงาน (แผนการเบิกจ่าย)', use: 'ผู้รับจ้างส่งงวดงาน — ตารางงวดงานตามสัญญา ร้อยละของงาน/การเบิก ราคาต่องวด ยอดสะสม ผลงานครั้งนี้ และส่วนของคณะกรรมการตรวจรับ', where: 'ส่งมอบ/ตรวจรับงวดงาน' },
+  plan: { code: 'F-04-03-07', annex: true, land: true, editor: true, title: 'ตารางแผนงานก่อสร้าง', use: 'ผู้รับจ้างเสนอแผนงานก่อสร้างรายเดือน ร้อยละของงานแต่ละหมวด ราคางานและผลงานที่คาดหมายแต่ละเดือน (S-Curve) — ข้อมูลจากโครงการและ BOQ', where: 'เรื่องขออนุมัติแผนงาน' },
+  safety: { code: 'F-04-03-08', annex: true, land: true, editor: true, title: 'ตารางแผนงานความปลอดภัยงานก่อสร้าง', use: 'ผู้รับจ้างเสนอแผนงานความปลอดภัยรายเดือน และมอบอำนาจเจ้าหน้าที่ความปลอดภัย (จป.) ประจำสถานที่ก่อสร้าง', where: 'เรื่องขออนุมัติแผนงาน' },
+  pay: { code: 'F-04-03-09', annex: true, land: true, editor: true, title: 'ใบส่งงวดงาน (แผนการเบิกจ่าย)', use: 'ผู้รับจ้างส่งงวดงาน — ตารางงวดงานตามสัญญา ร้อยละของงาน/การเบิก ราคาต่องวด ยอดสะสม ผลงานครั้งนี้ และส่วนของคณะกรรมการตรวจรับ', where: 'ส่งมอบ/ตรวจรับงวดงาน' },
   engineer: { code: 'ผนวก ซ-5', short: 'วิศวกร/สถาปนิก', annex: true, title: 'หนังสือรับรองการเป็นวิศวกร/สถาปนิก', use: 'วิศวกร/สถาปนิกของผู้รับจ้างรับรองการควบคุมงานตลอดสัญญา — แนบกับเรื่องขออนุมัติวิศวกร/สถาปนิก พร้อมสำเนาใบอนุญาต', where: 'เรื่องขออนุมัติ (บุคลากร)' },
   sign: { code: 'ป้ายโครงการ', short: 'ป้าย', annex: true, maker: true, title: 'ป้ายแสดงรายละเอียดงานก่อสร้าง', use: 'ไฟล์ป้ายขนาดจริง (PDF/PNG) พื้นน้ำเงิน ตัวอักษรขาว ขนาดตามราคางาน — ข้อมูลจากโครงการ ส่งร้านทำป้ายได้เลย', where: 'เริ่มงาน' },
   instruction: { code: 'PT-F06', title: 'ใบสั่งการ / ข้อแนะนำของผู้ควบคุมงาน', use: 'แจ้งข้อสั่งการหรือข้อแนะนำเป็นลายลักษณ์อักษรต่อผู้รับจ้าง พร้อมช่องรับทราบ', where: 'รายงานประจำวัน' },
@@ -899,162 +899,277 @@ function formMeeting({ p, m, today }) {
 }
 
 // ---------- 1.0.17 แบบผนวกท้ายสัญญา กฟผ.: F-04-03-07 แผนงานก่อสร้าง · F-04-03-08 แผนงานความปลอดภัย · F-04-03-09 ใบส่งงวดงาน · หนังสือรับรองวิศวกร/สถาปนิก ----------
-const THAI_YEAR = (iso) => +String(iso).slice(0, 4) + 543;
-/** เดือนตามสัญญา [{ y, m, start, end }] (ไม่เกิน 48 เดือน) */
-function contractMonths(p) {
-  if (!p?.startDate || !p?.endDate || p.endDate < p.startDate) return [];
+const annexFoot = (kind, rev = 'ประกาศใช้ 28/02/63') => `<div class="an-foot"><span></span><span>${e(FORMS[kind].code)} ${e(rev)}</span></div>`;
+const moneyOr = (v) => (v === '' || v == null || !Number.isFinite(+v) ? '' : money(+v));
+const approvalBox = (head, lines) => `<div class="an-ap"><div class="an-aph">${e(head)}</div><div class="an-apb">${lines.join('')}</div></div>`;
+const apSign = (nameV = '', extra = []) => [`<div class="lf an-sgl"><span>ลงชื่อ</span><span class="dl">${SG('sg-in')}</span></div>`, `<div class="an-nm">(${F(nameV, { cls: 'nm', ph: '………………………………………' })})</div>`, ...extra];
+const apLine = (label, v = '', bind = '') => lf(label, v, bind);
+
+// ---------- 1.0.19 ข้อมูลแบบผนวก (ตัวช่วยกรอก annex.js ↔ หน้าพิมพ์) ----------
+// แผนงาน/ความปลอดภัย: แถว = { desc, value (บาท), pct (กรอกเอง), bars: [{ from, to }] (วันที่จริง) } · ช่วงเดือน tl = { from: 'YYYY-MM', to, per (ช่องย่อย/เดือน 0=อัตโนมัติ) }
+// เบิกจ่าย: inst = [{ desc, workPct, payPct, due }] · cur = งวดที่ส่ง · ret = % หัก · ผู้ลงนามเพิ่ม/ลดได้
+const YM_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+const ymOf = (iso) => String(iso || '').slice(0, 7);
+export const ymAdd = (ym, n) => { let y = +ym.slice(0, 4); let m = +ym.slice(5, 7) - 1 + n; y += Math.floor(m / 12); m = ((m % 12) + 12) % 12; return `${y}-${String(m + 1).padStart(2, '0')}`; };
+const r2 = (v) => Math.round((Number(v) || 0) * 100) / 100;
+const isoOk = (s) => /^\d{4}-\d{2}-\d{2}$/.test(String(s || ''));
+/** เดือนในตาราง [{ y, m, start, end }] (สูงสุด 48 เดือน) */
+export function annexMonths(tl) {
+  if (!tl || !YM_RE.test(tl.from || '') || !YM_RE.test(tl.to || '') || tl.to < tl.from) return [];
   const out = [];
-  let y = +p.startDate.slice(0, 4), m = +p.startDate.slice(5, 7);
-  while (out.length < 48) {
-    const first = `${y}-${String(m).padStart(2, '0')}-01`;
-    const last = new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
-    if (first > p.endDate) break;
-    out.push({ y, m, start: first < p.startDate ? p.startDate : first, end: last > p.endDate ? p.endDate : last });
-    m++; if (m > 12) { m = 1; y++; }
+  for (let ym = tl.from; ym <= tl.to && out.length < 48; ym = ymAdd(ym, 1)) {
+    const y = +ym.slice(0, 4), m = +ym.slice(5, 7);
+    out.push({ y, m, ym, start: `${ym}-01`, end: new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10) });
   }
   return out;
 }
-/** ช่องย่อยของแต่ละเดือน (สัปดาห์/ครึ่งเดือน/เดือน) ตามความยาวสัญญา */
-function monthCols(months) {
-  const per = months.length <= 6 ? 4 : months.length <= 15 ? 2 : 1;
+/** ช่องย่อยของแต่ละเดือน — per 0 = อัตโนมัติ (≤6 เดือน 4 ช่อง · ≤15 เดือน 2 ช่อง · นอกนั้น 1 ช่อง) */
+export function annexCols(months, per = 0) {
+  const k = [1, 2, 4].includes(+per) ? +per : months.length <= 6 ? 4 : months.length <= 15 ? 2 : 1;
   const cols = [];
   months.forEach((mo, i) => {
     const days = diffDays(mo.start, mo.end) + 1;
-    for (let k = 0; k < per; k++) {
-      const a = R.addDaysIso(mo.start, Math.floor((days * k) / per));
-      const b = R.addDaysIso(mo.start, Math.max(0, Math.floor((days * (k + 1)) / per) - 1));
+    for (let j = 0; j < k; j++) {
+      const a = R.addDaysIso(mo.start, Math.floor((days * j) / k));
+      const b = R.addDaysIso(mo.start, Math.max(0, Math.floor((days * (j + 1)) / k) - 1));
       cols.push({ mi: i, start: a, end: b < a ? a : b });
     }
   });
-  return { per, cols };
+  return { per: k, cols };
 }
-/** หัวตาราง ปี / เดือน */
-function monthHead(months, per, lead) {
+/** ช่วงบาร์: เรียง รวมช่วงที่ทับกัน ตัดช่วงที่ผิด */
+export function cleanBars(bars) {
+  const list = (Array.isArray(bars) ? bars : []).filter((b) => b && isoOk(b.from) && isoOk(b.to)).map((b) => (b.from <= b.to ? { from: b.from, to: b.to } : { from: b.to, to: b.from }))
+    .sort((a, b) => a.from.localeCompare(b.from));
+  const out = [];
+  for (const b of list) {
+    const last = out[out.length - 1];
+    if (last && R.addDaysIso(last.to, 1) >= b.from) { if (b.to > last.to) last.to = b.to; } else out.push({ ...b });
+  }
+  return out.slice(0, 24);
+}
+const span = (a, b) => diffDays(a, b) + 1;
+function overlap(bars, a, b) {
+  let n = 0;
+  for (const x of bars) { const s = x.from > a ? x.from : a, t = x.to < b ? x.to : b; if (s <= t) n += span(s, t); }
+  return n;
+}
+/** ส่วนของบาร์ในช่อง (ร้อยละของความกว้างช่อง) [{ l, w }] — ความยาวบาร์ตรงตามจำนวนวันจริง */
+export function cellFill(bars, col) {
+  const days = span(col.start, col.end);
+  const out = [];
+  for (const x of bars) {
+    const s = x.from > col.start ? x.from : col.start, t = x.to < col.end ? x.to : col.end;
+    if (s > t) continue;
+    out.push({ l: (diffDays(col.start, s) / days) * 100, w: (span(s, t) / days) * 100 });
+  }
+  return out;
+}
+/** ร้อยละของงานแต่ละแถว: แถวที่มีมูลค่า = มูลค่า ÷ มูลค่ารวม (ของส่วนที่เหลือจากแถวที่กรอกร้อยละเอง) */
+export function rowPcts(rows) {
+  const val = rows.map((r) => (num(r.value) > 0 ? num(r.value) : 0));
+  const man = rows.map((r, i) => (!val[i] && r.pct !== '' && r.pct != null && num(r.pct) > 0 ? num(r.pct) : 0));
+  const sv = val.reduce((a, v) => a + v, 0), sm = man.reduce((a, v) => a + v, 0);
+  const rest = Math.max(0, 100 - sm);
+  return rows.map((r, i) => (val[i] ? (sv ? (val[i] / sv) * rest : 0) : man[i]));
+}
+/** คำนวณตารางแผนงาน: ร้อยละรายแถว · ร้อยละ/ราคารายเดือน · สะสม (กระจายตามจำนวนวันของบาร์) */
+export function annexCalc(a) {
+  const months = annexMonths(a.tl);
+  const { per, cols } = annexCols(months, a.tl?.per);
+  const rows = a.rows || [];
+  const pcts = rowPcts(rows);
+  const mon = months.map(() => 0);
+  let outside = 0, noBar = 0;
+  rows.forEach((r, i) => {
+    const bars = cleanBars(r.bars);
+    const d = bars.reduce((s, x) => s + span(x.from, x.to), 0);
+    if (!d) { if (pcts[i] > 0) noBar++; return; }
+    let inside = 0;
+    months.forEach((mo, j) => { const o = overlap(bars, mo.start, mo.end); inside += o; mon[j] += (pcts[i] * o) / d; });
+    if (inside < d) outside += (pcts[i] * (d - inside)) / d;
+  });
+  const cum = [];
+  mon.forEach((v, j) => cum.push(Math.min(100, (cum[j - 1] || 0) + v)));
+  const cv = num(a.h?.contractValue);
+  return {
+    months, per, cols, pcts, mon: mon.map((v) => Math.round(v * 100) / 100), cum: cum.map((v) => Math.round(v * 100) / 100),
+    amount: mon.map((v) => (cv ? r2((cv * v) / 100) : 0)), total: Math.round(pcts.reduce((s, v) => s + v, 0) * 100) / 100, noBar, outside: Math.round(outside * 100) / 100,
+  };
+}
+/** แถวแผนงานจาก BOQ ของโครงการ — level: group (ตามหมวด) | item (รายรายการ) · บาร์จากแผนรายรายการ (ps/pe) */
+export function planRowsFrom(p, level = 'group') {
+  if (!p) return [];
+  const items = store.boqOf(p.id);
+  const amt = (it) => num(it.qty) * (num(it.mat) + num(it.labor));
+  const bar = (list) => {
+    const pl = list.filter(hasPlan);
+    if (!pl.length || !p.startDate) return [];
+    return [{ from: dayToIso(p, Math.min(...pl.map((x) => num(x.ps)))), to: dayToIso(p, Math.max(...pl.map((x) => num(x.pe)))) }];
+  };
+  if (level === 'item') return items.map((it) => ({ desc: `${it.no ? `${it.no} ` : ''}${it.desc || ''}`.trim(), value: r2(amt(it)), pct: '', bars: bar([it]), src: `i:${it.id}` }));
+  const groups = [];
+  items.forEach((it) => { const g = it.group || 'ไม่ระบุหมวด'; let x = groups.find((y) => y.name === g); if (!x) { x = { name: g, key: it.group || '', list: [] }; groups.push(x); } x.list.push(it); });
+  return groups.map((g) => ({ desc: g.name, value: r2(g.list.reduce((s, it) => s + amt(it), 0)), pct: '', bars: bar(g.list), src: `g:${g.key}` }));
+}
+/** ข้อมูลตั้งต้นของแบบผนวก (จากโครงการ) */
+export function annexDefaults(kind, p, ctx = {}) {
+  const today = ctx.today || todayTh();
+  const h = {
+    pid: p?.id || '', to: kind === 'safety' ? 'หัวหน้ากองบริหารงานก่อสร้าง' : kind === 'pay' ? 'กรรมการตรวจรับงานจ้าง ผ่านผู้ควบคุมงาน' : '', date: today,
+    name: p?.name || '', location: p?.location || '', contractNo: p?.contractNo || '', contractValue: p?.contractValue || '', startDate: p?.startDate || '', endDate: p?.endDate || '', endDate2: '',
+    contractor: p?.contractor || '', rep: contractorRep(p), jp: p?.sign?.safety || '', budget: '', sheet: '1', sheets: '1',
+  };
+  const from = ymOf(p?.startDate) || ymOf(today);
+  const tl = { from, to: ymOf(p?.endDate) && ymOf(p.endDate) >= from ? ymOf(p.endDate) : ymAdd(from, 5), per: 0 };
+  if (kind === 'plan') {
+    return { kind, v: 1, h, tl, level: 'group', rows: planRowsFrom(p, 'group'),
+      boxes: [{ head: 'เห็นควรเสนอเพื่ออนุมัติ', name: supervisorName(p), title: 'ผู้ควบคุมงาน' }, { head: 'เห็นควรอนุมัติ', name: '', title: '' }, { head: 'อนุมัติ', name: '', title: '' }] };
+  }
+  if (kind === 'safety') {
+    const whole = p?.startDate && p?.endDate ? [{ from: p.startDate, to: p.endDate }] : [];
+    return { kind, v: 1, h, tl, rows: SAFETY_SEED.map((desc) => ({ desc, value: '', pct: '', bars: whole.map((x) => ({ ...x })), src: '' })),
+      boxes: [{ head: 'เห็นควรเสนออนุมัติ', name: '', title: 'จป. ออก.' }, { head: 'อนุมัติ', name: '', title: 'กบก-ห.' }] };
+  }
+  const sups = supervisors(p).map((m) => nameOf(p, m.email));
+  if (!sups.length) sups.push(supervisorName(p) || '');
+  const com = committee(p).map((c) => ({ name: nameOf(p, c.email) || c.name || '', label: +c.seat === 0 ? 'ประธานกรรมการ' : 'กรรมการ' }));
+  return { kind, v: 1, h, inst: (p?.installments || []).map((x) => ({ desc: x.desc || '', workPct: x.workPct ?? '', payPct: x.payPct ?? '', due: x.due || '' })),
+    cur: +ctx.inst || currentInstallment(p, today) || 1, ret: 10,
+    sups: sups.slice(0, 4).map((name) => ({ name })), checks: [{ name: '', unit: 'แผนก' }, { name: '', unit: 'กอง' }], com: (com.length ? com : [{ name: '', label: 'กรรมการ' }]).slice(0, 7) };
+}
+const SAFETY_SEED = ['ปฐมนิเทศความปลอดภัยผู้ปฏิบัติงานใหม่', 'ประชุมความปลอดภัยก่อนเริ่มงาน (Toolbox Talk)', 'ตรวจอุปกรณ์ป้องกันอันตรายส่วนบุคคล (PPE)', 'ติดตั้งป้ายเตือนและแผงกั้นพื้นที่ทำงาน',
+  'ตรวจสภาพเครื่องจักรและเครื่องมือ', 'ตรวจถังดับเพลิงและอุปกรณ์ปฐมพยาบาล', 'ตรวจความปลอดภัยประจำสัปดาห์ร่วมกับ จป. กฟผ.', 'รายงานผลการดำเนินงานด้านความปลอดภัยประจำเดือน'];
+/** คำนวณใบส่งงวดงาน: ราคาต่องวด = มูลค่าสัญญา × ร้อยละการเบิก · สะสม · ผลงานครั้งนี้ · หัก ret% · คงเหลือเบิก */
+export function payCalc(a) {
+  const cv = num(a.h?.contractValue);
+  let acc = 0;
+  const rows = (a.inst || []).map((x, i) => {
+    const pay = x.payPct !== '' && x.payPct != null ? num(x.payPct) : num(x.workPct);
+    const amount = r2((cv * pay) / 100);
+    acc += amount;
+    return { no: i + 1, desc: x.desc || '', workPct: x.workPct, payPct: x.payPct !== '' && x.payPct != null ? x.payPct : x.workPct, amount, cum: r2(acc), due: x.due || '' };
+  });
+  const k = rows.length ? Math.min(Math.max(1, +a.cur || 1), rows.length) : 0;
+  const cur = k ? rows[k - 1] : null;
+  const ret = Math.min(100, Math.max(0, num(a.ret)));
+  const amt = cur ? cur.amount : null;
+  const sum = (f) => Math.round(rows.reduce((s, r) => s + num(r[f]), 0) * 100) / 100;
+  return { rows, k, cur, last: !!cur && k === rows.length, amt, retAmt: amt == null ? null : r2((amt * ret) / 100), net: amt == null ? null : r2(amt - (amt * ret) / 100), ret, sumWork: sum('workPct'), sumPay: sum('payPct'), sumAmount: r2(acc) };
+}
+
+// ----- F-04-03-07 ตารางแผนงานก่อสร้าง · F-04-03-08 ตารางแผนงานความปลอดภัย (ข้อมูลจากตัวช่วยกรอก) -----
+/** หัวตาราง ปี/เดือน จากเดือนในตาราง */
+function monthHead2(months, per, lead) {
   const years = [];
   months.forEach((mo) => { const last = years[years.length - 1]; if (last && last.y === mo.y) last.n += per; else years.push({ y: mo.y, n: per }); });
   return `<tr class="an-h">${lead[0]}<th class="an-yl">ปี</th>${years.length ? years.map((x) => `<th colspan="${x.n}">${x.y + 543}</th>`).join('') : '<th class="an-emptyh"></th>'}${lead[1] || ''}</tr>
     <tr class="an-h"><th class="an-yl">เดือน</th>${months.length ? months.map((mo) => `<th colspan="${per}">${SHORT_MONTHS[mo.m - 1]}</th>`).join('') : '<th class="an-emptyh"></th>'}</tr>`;
 }
-const gk = (on) => `<td class="gc"><span class="gk" data-ck="">${on ? '✓' : ''}</span></td>`;
-const annexTop = (p, kind, title) => `<div class="an-ref">เอกสารแนบท้ายสัญญาเลขที่ ${F(p?.contractNo || '', { ph: '……………………', bind: 'contractNo' })}</div>
-  <div class="an-org">${e(ORG)}</div>
-  <div class="an-title"><span>${e(title)}</span><span class="an-sheetno">แผ่นที่ ${F('1', { ph: '……' })} รวม ${F('1', { ph: '……' })} แผ่น</span></div>`;
-const annexFoot = (kind, rev = 'ประกาศใช้ 28/02/63') => `<div class="an-foot"><span></span><span>${e(FORMS[kind].code)} ${e(rev)}</span></div>`;
-const moneyOr = (v) => (v === '' || v == null || !Number.isFinite(+v) ? '' : money(+v));
-/** ช่องหัวกระดาษ 4 ช่อง (เรียน/วันที่ · งาน/สถานที่ · สัญญาเลขที่/ราคางาน · เริ่ม/สิ้นสุดสัญญา) */
-function annexHead(p, to, date) {
-  return `<table class="an an-top"><colgroup><col style="width:24%"><col style="width:28%"><col style="width:26%"><col style="width:22%"></colgroup><tr>
-    <td>${lf('เรียน', to)}${lfd('วันที่', date)}</td>
-    <td>${lf('งาน', p?.name || '', 'proj')}${lf('สถานที่', p?.location || '', 'location')}</td>
-    <td>${lf('สัญญาเลขที่', p?.contractNo || '', 'contractNo')}<div class="lf"><span>ราคางาน</span><span class="dl f${p?.contractValue ? ' has' : ''}" data-f>${e(moneyOr(p?.contractValue))}</span><span>บาท</span></div></td>
-    <td>${lfd('เริ่มสัญญาวันที่', p?.startDate || '')}${lfd('สิ้นสุดสัญญาวันที่', p?.endDate || '')}</td></tr></table>`;
+/** ช่องบาร์: ความยาวตามวันจริงของแต่ละช่อง */
+const barCell = (bars, col) => `<td class="gc">${cellFill(bars, col).map((x) => `<i class="gb" style="left:${x.l.toFixed(2)}%;width:${x.w.toFixed(2)}%"></i>`).join('')}</td>`;
+const annexBox = (b) => approvalBox(b.head || '', [...apSign(b.name || ''), apLine('ตำแหน่ง', b.title || ''), lfd('วันที่', '')]);
+/** แบ่งแถวเป็นแผ่น: ไม่เกิน fit แถว = แผ่นเดียว (แถวเตี้ยลงจนถึง minH) · มากกว่านั้น = แผ่นละ per แถว (ลำดับที่ต่อเนื่อง)
+ *  base = จำนวนแถวของแบบฟอร์มเดิม · baseH = ความสูงแถวเดิม (มม.) */
+function annexSheets(list, base, baseH, minH, per) {
+  const area = base * baseH;
+  const fit = Math.floor(area / minH);
+  if (list.length <= fit) { const n = Math.max(base, list.length); return [{ rows: pad(list, n, null), off: 0, rh: Math.min(baseH, area / n) }]; }
+  const out = [];
+  for (let i = 0; i < list.length; i += per) out.push({ rows: pad(list.slice(i, i + per), per, null), off: i, rh: area / per });
+  return out;
 }
-const approvalBox = (head, lines) => `<div class="an-ap"><div class="an-aph">${e(head)}</div><div class="an-apb">${lines.join('')}</div></div>`;
-const apSign = (nameV = '', extra = []) => [`<div class="lf an-sgl"><span>ลงชื่อ</span><span class="dl">${SG('sg-in')}</span></div>`, `<div class="an-nm">(${F(nameV, { cls: 'nm', ph: '………………………………………' })})</div>`, ...extra];
-const apLine = (label, v = '', bind = '') => lf(label, v, bind);
-
-// ----- F-04-03-07 ตารางแผนงานก่อสร้าง -----
-function planRows(p) {
-  if (!p) return [];
-  const items = store.boqOf(p.id);
-  if (!items.length) return [];
-  const w = weightFn(p, items);
-  const total = items.reduce((a, it) => a + w(it), 0) || 1;
-  const groups = [];
-  items.forEach((it) => {
-    const g = it.group || 'ไม่ระบุหมวด';
-    let x = groups.find((y) => y.name === g);
-    if (!x) { x = { name: g, w: 0, ps: null, pe: null }; groups.push(x); }
-    x.w += w(it);
-    if (hasPlan(it)) { x.ps = x.ps == null ? num(it.ps) : Math.min(x.ps, num(it.ps)); x.pe = x.pe == null ? num(it.pe) : Math.max(x.pe, num(it.pe)); }
-  });
-  return groups.map((g) => ({ desc: g.name, pct: (g.w / total) * 100, from: g.ps ? dayToIso(p, g.ps) : '', to: g.pe ? dayToIso(p, g.pe) : '' }));
-}
-function formPlan({ p, today }) {
-  const months = contractMonths(p);
-  const { per, cols } = monthCols(months);
-  const rows = planRows(p);
-  const N = 25;
-  const shown = rows.length > N ? [...rows.slice(0, N - 1), { desc: `หมวดอื่นๆ (${rows.length - N + 1} หมวด)`, pct: rows.slice(N - 1).reduce((a, r) => a + r.pct, 0), from: '', to: '' }] : rows;
-  const items = p ? store.boqOf(p.id) : [];
-  // แผนสะสม ณ สิ้นเดือน (ร้อยละ)
-  const cum = months.map((mo) => Math.round(planAt(p, mo.end, items) * 10000) / 100);
-  const mon = cum.map((v, i) => Math.round((v - (i ? cum[i - 1] : 0)) * 100) / 100);
-  const cv = Number(p?.contractValue) || 0;
-  const pctTxt = (v) => (v ? v.toLocaleString('th-TH', { maximumFractionDigits: 2 }) : '');
+/** เลขแผ่น: แผ่นที่/รวม ที่กรอกไว้ + แผ่นต่อเนื่อง */
+const sheetNo = (h, i, n) => { const b = Math.max(1, Math.round(num(h.sheet)) || 1); return { no: b + i, of: Math.max(Math.round(num(h.sheets)) || 1, b + n - 1) }; };
+const tight = (rh) => (rh < 4.2 ? ' an-tight' : '');
+function formPlan(ctx) {
+  const { p, today } = ctx;
+  const a = ctx.annex || annexDefaults('plan', p, ctx);
+  const h = a.h;
+  const c = annexCalc(a);
+  const { months, per, cols } = c;
+  const pctTxt = (v) => (v ? (+v).toLocaleString('th-TH', { maximumFractionDigits: 2 }) : '');
   const nc = Math.max(1, cols.length);
-  const body = pad(shown, N, null).map((r, i) => `<tr>${TD(r ? String(i + 1) : '', 'class="c"')}${TD(r ? r.desc : '', 'class="an-desc"')}<td class="an-sc"></td>${cols.length
-    ? cols.map((c) => gk(!!(r && r.from && r.to && c.start <= r.to && c.end >= r.from))).join('')
-    : gk(false)}${TD(r ? pctTxt(r.pct) : '', 'class="r"')}</tr>`).join('');
-  // S-Curve แผนงานทับตาราง (ซ้าย→ขวาตามเดือน · ล่าง→บน 0–100)
-  const pts = months.length ? [[0, 0], ...cum.map((v, i) => [((i + 1) / months.length) * 100, Math.min(100, Math.max(0, v))])] : [];
+  const sheets = annexSheets(a.rows.map((r, i) => ({ ...r, pct: c.pcts[i], bars: cleanBars(r.bars) })), 25, 4.55, 3.5, 30);
+  const bodyOf = (sh) => sh.rows.map((r, i) => `<tr>${TD(r ? String(sh.off + i + 1) : '', 'class="c"')}${TD(r ? r.desc : '', 'class="an-desc"')}<td class="an-sc"></td>${cols.length
+    ? cols.map((col) => (r ? barCell(r.bars, col) : '<td class="gc"></td>')).join('')
+    : '<td class="gc"></td>'}${TD(r ? pctTxt(Math.round(r.pct * 100) / 100) : '', 'class="r"')}</tr>`).join('');
+  const pts = months.length ? [[0, 0], ...c.cum.map((v, i) => [((i + 1) / months.length) * 100, Math.min(100, Math.max(0, v))])] : [];
   const curve = pts.length ? `<svg class="an-curve" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><polyline points="${pts.map(([x, y]) => `${x.toFixed(2)},${(100 - y).toFixed(2)}`).join(' ')}" fill="none" stroke="#C0392B" stroke-width="1.6" vector-effect="non-scaling-stroke"/></svg>` : '';
   const scale = [100, 80, 60, 40, 20, 0].map((v) => `<span style="top:${100 - v}%">${v}</span>`).join('');
   const monthCells = (vals, fmtV) => (months.length ? vals.map((v) => `<td class="f r an-mv" colspan="${per}" data-f>${e(fmtV(v))}</td>`).join('') : '<td class="f" data-f></td>');
-  const sup = supervisorName(p);
-  const rep = contractorRep(p);
-  return `${annexTop(p, 'plan', 'ตารางแผนงานก่อสร้าง')}
-  ${annexHead(p, '', today)}
+  const cv = num(h.contractValue);
+  return sheets.map((sh, si) => ({ cls: '', html: `${annexTop2(h, 'ตารางแผนงานก่อสร้าง', sheetNo(h, si, sheets.length))}
+  ${annexHead2(h)}
   <div class="an-body">
     <div class="an-left">
-      <div class="an-gwrap" style="--n:${N}">
+      <div class="an-gwrap${tight(sh.rh)}" style="--n:${sh.rows.length};--rh:${sh.rh.toFixed(3)}mm">
         <table class="an an-grid"><colgroup><col style="width:7mm"><col style="width:50mm"><col style="width:13mm">${Array.from({ length: nc }, () => '<col>').join('')}<col style="width:13mm"></colgroup>
-          ${monthHead(months, per, ['<th rowspan="2" class="an-no">ลำดับที่</th><th rowspan="2">รายละเอียด</th>', '<th rowspan="2" class="an-pc">ร้อยละ<br>ของงาน</th>'])}
-          <tbody class="an-rows">${body}</tbody>
-          <tr class="an-sum"><td colspan="3">ราคางานแต่ละเดือน</td>${monthCells(mon, (v) => (cv && v ? money((cv * v) / 100) : ''))}<td class="r an-tot">100</td></tr>
-          <tr class="an-sum"><td colspan="2" rowspan="2">% ผลงานที่คาดหมาย</td><td class="c an-mini">แต่ละเดือน</td>${monthCells(mon, pctTxt)}<td rowspan="2"></td></tr>
-          <tr class="an-sum"><td class="c an-mini">สะสม</td>${monthCells(cum, pctTxt)}</tr>
+          ${monthHead2(months, per, ['<th rowspan="2" class="an-no">ลำดับที่</th><th rowspan="2">รายละเอียด</th>', '<th rowspan="2" class="an-pc">ร้อยละ<br>ของงาน</th>'])}
+          <tbody class="an-rows">${bodyOf(sh)}</tbody>
+          <tr class="an-sum"><td colspan="3">ราคางานแต่ละเดือน</td>${monthCells(c.amount, (v) => (cv && v ? money(v) : ''))}<td class="r an-tot">${pctTxt(c.total)}</td></tr>
+          <tr class="an-sum"><td colspan="2" rowspan="2">% ผลงานที่คาดหมาย</td><td class="c an-mini">แต่ละเดือน</td>${monthCells(c.mon, pctTxt)}<td rowspan="2"></td></tr>
+          <tr class="an-sum"><td class="c an-mini">สะสม</td>${monthCells(c.cum, pctTxt)}</tr>
         </table>
         <div class="an-scale">${scale}</div>
         ${curve}
       </div>
       <table class="an an-con"><colgroup><col style="width:66%"><col style="width:34%"></colgroup>
-        <tr><td>${lf('ข้าพเจ้า (บริษัท,ห้าง,ร้าน)', p?.contractor || '', 'contractor')}${lf('ขอมอบอำนาจให้', rep, 'rep')}<div>เป็นตัวแทนข้าพเจ้าควบคุมงานประจำ โดยข้าพเจ้าขอรับผิดชอบทุกประการ</div></td>
-          <td><div class="lf an-sgl"><span>ลงชื่อ</span><span class="dl">${SG('sg-in')}</span><span>ผู้รับจ้าง</span></div>${lf('บริษัท/ห้าง/ร้าน', p?.contractor || '', 'contractor')}${lfd('วันที่', '')}</td></tr>
+        <tr><td>${lf('ข้าพเจ้า (บริษัท,ห้าง,ร้าน)', h.contractor, 'contractor')}${lf('ขอมอบอำนาจให้', h.rep, 'rep')}<div>เป็นตัวแทนข้าพเจ้าควบคุมงานประจำ โดยข้าพเจ้าขอรับผิดชอบทุกประการ</div></td>
+          <td><div class="lf an-sgl"><span>ลงชื่อ</span><span class="dl">${SG('sg-in')}</span><span>ผู้รับจ้าง</span></div>${lf('บริษัท/ห้าง/ร้าน', h.contractor, 'contractor')}${lfd('วันที่', '')}</td></tr>
         <tr><td colspan="2" class="c an-for">สำหรับผู้รับจ้าง</td></tr>
       </table>
     </div>
-    <div class="an-right">
-      ${approvalBox('เห็นควรเสนอเพื่ออนุมัติ', [...apSign(sup), apLine('ผู้ควบคุมงาน', ''), lfd('วันที่', '')])}
-      ${approvalBox('เห็นควรอนุมัติ', [...apSign(''), apLine('ตำแหน่ง'), lfd('วันที่', '')])}
-      ${approvalBox('อนุมัติ', [...apSign(''), apLine('ตำแหน่ง'), lfd('วันที่', '')])}
+    <div class="an-right${a.boxes.length > 3 ? ' an-many' : ''}">
+      ${a.boxes.map(annexBox).join('')}
       <div class="an-for c">สำหรับ กฟผ.</div>
     </div>
   </div>
-  ${annexFoot('plan')}`;
+  ${annexFoot('plan')}` }));
+}
+/** หัวกระดาษจากข้อมูลตัวช่วยกรอก */
+const annexTop2 = (h, title, sn) => `<div class="an-ref">เอกสารแนบท้ายสัญญาเลขที่ ${F(h.contractNo || '', { ph: '……………………', bind: 'contractNo' })}</div>
+  <div class="an-org">${e(ORG)}</div>
+  <div class="an-title"><span>${e(title)}</span><span class="an-sheetno">แผ่นที่ ${F(String(sn.no), { ph: '……' })} รวม ${F(String(sn.of), { ph: '……' })} แผ่น</span></div>`;
+function annexHead2(h) {
+  return `<table class="an an-top"><colgroup><col style="width:24%"><col style="width:28%"><col style="width:26%"><col style="width:22%"></colgroup><tr>
+    <td>${lf('เรียน', h.to)}${lfd('วันที่', h.date)}</td>
+    <td>${lf('งาน', h.name, 'proj')}${lf('สถานที่', h.location, 'location')}</td>
+    <td>${lf('สัญญาเลขที่', h.contractNo, 'contractNo')}<div class="lf"><span>ราคางาน</span><span class="dl f${h.contractValue ? ' has' : ''}" data-f>${e(moneyOr(h.contractValue))}</span><span>บาท</span></div></td>
+    <td>${lfd('เริ่มสัญญาวันที่', h.startDate)}${lfd('สิ้นสุดสัญญาวันที่', h.endDate)}</td></tr></table>`;
 }
 
-// ----- F-04-03-08 ตารางแผนงานความปลอดภัยงานก่อสร้าง -----
-function formSafety({ p, today }) {
-  const months = contractMonths(p);
-  const { per, cols } = monthCols(months);
-  const N = 29;
+function formSafety(ctx) {
+  const { p } = ctx;
+  const a = ctx.annex || annexDefaults('safety', p, ctx);
+  const h = a.h;
+  const months = annexMonths(a.tl);
+  const { per, cols } = annexCols(months, a.tl?.per);
   const nc = Math.max(1, cols.length);
-  const body = Array.from({ length: N }, () => `<tr>${TD('', 'class="c"')}${TD('', 'class="an-desc" data-sug="safety"')}<td class="an-sc"></td>${cols.length ? cols.map(() => gk(false)).join('') : gk(false)}</tr>`).join('');
-  const jp = p?.sign?.safety || '';
-  return `${annexTop(p, 'safety', 'ตารางแผนงานความปลอดภัยงานก่อสร้าง')}
-  ${annexHead(p, 'หัวหน้ากองบริหารงานก่อสร้าง', today)}
+  const sheets = annexSheets(a.rows.map((r) => ({ ...r, bars: cleanBars(r.bars) })), 29, 4.55, 3.5, 34);
+  const bodyOf = (sh) => sh.rows.map((r, i) => `<tr>${TD(r ? String(sh.off + i + 1) : '', 'class="c"')}${TD(r ? r.desc : '', 'class="an-desc" data-sug="safety"')}<td class="an-sc"></td>${cols.length ? cols.map((col) => (r ? barCell(r.bars, col) : '<td class="gc"></td>')).join('') : '<td class="gc"></td>'}</tr>`).join('');
+  return sheets.map((sh, si) => ({ cls: '', html: `${annexTop2(h, 'ตารางแผนงานความปลอดภัยงานก่อสร้าง', sheetNo(h, si, sheets.length))}
+  ${annexHead2(h)}
   <div class="an-body">
     <div class="an-left">
-      <div class="an-gwrap">
+      <div class="an-gwrap${tight(sh.rh)}" style="--rh:${sh.rh.toFixed(3)}mm">
         <table class="an an-grid"><colgroup><col style="width:7mm"><col style="width:58mm"><col style="width:11mm">${Array.from({ length: nc }, () => '<col>').join('')}</colgroup>
-          ${monthHead(months, per, ['<th rowspan="2" class="an-no">ลำดับที่</th><th rowspan="2">รายละเอียด</th>', ''])}
-          <tbody class="an-rows">${body}</tbody>
+          ${monthHead2(months, per, ['<th rowspan="2" class="an-no">ลำดับที่</th><th rowspan="2">รายละเอียด</th>', ''])}
+          <tbody class="an-rows">${bodyOf(sh)}</tbody>
         </table>
       </div>
       <table class="an an-con"><colgroup><col style="width:66%"><col style="width:34%"></colgroup>
-        <tr><td>${lf('ข้าพเจ้า (บริษัท,ห้าง,ร้าน)', p?.contractor || '', 'contractor')}<div class="lf"><span>ขอมอบอำนาจให้</span><span class="dl f${jp ? ' has' : ''}" data-f>${e(jp)}</span><span>เป็นเจ้าหน้าที่ความปลอดภัย (จป.)</span></div><div>ทำหน้าที่ควบคุมงานด้านความปลอดภัยประจำสถานที่ก่อสร้าง โดย (บริษัท,ห้าง,ร้าน) ขอรับผิดชอบทุกประการ</div></td>
+        <tr><td>${lf('ข้าพเจ้า (บริษัท,ห้าง,ร้าน)', h.contractor, 'contractor')}<div class="lf"><span>ขอมอบอำนาจให้</span><span class="dl f${h.jp ? ' has' : ''}" data-f>${e(h.jp)}</span><span>เป็นเจ้าหน้าที่ความปลอดภัย (จป.)</span></div><div>ทำหน้าที่ควบคุมงานด้านความปลอดภัยประจำสถานที่ก่อสร้าง โดย (บริษัท,ห้าง,ร้าน) ขอรับผิดชอบทุกประการ</div></td>
           <td><div class="lf an-sgl"><span>ลงชื่อ</span><span class="dl">${SG('sg-in')}</span><span>ผู้รับจ้าง</span></div>${lf('ตำแหน่ง', '')}${lfd('วันที่', '')}</td></tr>
         <tr><td colspan="2" class="c an-for">สำหรับผู้รับจ้าง</td></tr>
       </table>
     </div>
-    <div class="an-right">
-      ${approvalBox('เห็นควรเสนออนุมัติ', [...apSign(''), `<div class="lf"><span>ตำแหน่ง</span><span class="dl f" data-f></span><span>จป. ออก.</span><span class="dl f" data-f></span></div>`, lfd('วันที่', '')])}
-      ${approvalBox('อนุมัติ', [...apSign(''), `<div class="lf"><span>ตำแหน่ง</span><span class="dl f" data-f></span><span>กบก-ห.</span><span class="dl f" data-f></span></div>`, lfd('วันที่', '')])}
+    <div class="an-right${a.boxes.length > 3 ? ' an-many' : ''}">
+      ${a.boxes.map(annexBox).join('')}
       <div class="an-for c">สำหรับ กฟผ.</div>
     </div>
   </div>
-  ${annexFoot('safety')}`;
+  ${annexFoot('safety')}` }));
 }
 
 // ----- F-04-03-09 ใบส่งงวดงาน -----
@@ -1076,63 +1191,60 @@ export function currentInstallment(p, today = todayTh()) {
   const hit = list.find((x) => x.due && x.due >= today);
   return hit ? hit.no : list[list.length - 1].no;
 }
-function formPay({ p, today, inst }) {
-  const list = installmentPlan(p);
-  const k = list.length ? Math.min(Math.max(1, +inst || currentInstallment(p, today)), list.length) : 0;
-  const cur = k ? list[k - 1] : null;
-  const N = Math.max(21, list.length);
+function formPay(ctx) {
+  const { p, today } = ctx;
+  const a = ctx.annex || annexDefaults('pay', p, { ...ctx, inst: ctx.inst });
+  const h = a.h;
+  const c = payCalc(a);
+  const { k, cur } = c;
   const pctTxt = (v) => (v === '' || v == null ? '' : (+v).toLocaleString('th-TH', { maximumFractionDigits: 2 }));
-  const rows = pad(list, N, null).map((r) => {
+  const sheets = annexSheets(c.rows, 21, 5.6, 4.2, 26);
+  const rowsOf = (sh) => sh.rows.map((r) => {
     const mine = r && cur && r.no === cur.no;
-    return `<tr>${TD(r ? String(r.no) : '', 'class="c"')}${TD(r ? r.desc : '', 'class="an-desc"')}${TD(r ? pctTxt(r.workPct) : '', 'class="r"')}${TD(r ? pctTxt(r.payPct) : '', 'class="r"')}${TD(r ? moneyOr(r.amount) : '', 'class="r"')}${TD(r ? moneyOr(r.cumAmount) : '', 'class="r"')}<td class="c">${r ? FD(r.due, 'short', { ph: '' }) : ''}</td>${TD(mine ? pctTxt(r.workPct) : '', 'class="r"')}${TD(mine ? moneyOr(r.amount) : '', 'class="r"')}${TD(mine ? moneyOr(r.cumAmount) : '', 'class="r"')}</tr>`;
+    return `<tr${mine ? ' class="an-cur"' : ''}>${TD(r ? String(r.no) : '', 'class="c"')}${TD(r ? r.desc : '', 'class="an-desc"')}${TD(r ? pctTxt(r.workPct) : '', 'class="r"')}${TD(r ? pctTxt(r.payPct) : '', 'class="r"')}${TD(r ? moneyOr(r.amount) : '', 'class="r"')}${TD(r ? moneyOr(r.cum) : '', 'class="r"')}<td class="c">${r ? FD(r.due, 'short', { ph: '' }) : ''}</td>${TD(mine ? pctTxt(r.workPct) : '', 'class="r"')}${TD(mine ? moneyOr(r.amount) : '', 'class="r"')}${TD(mine ? moneyOr(r.cum) : '', 'class="r"')}</tr>`;
   }).join('');
-  const amt = cur ? cur.amount : null;
-  const last = cur && cur.no === list.length;
-  const sups = supervisors(p).map((m) => nameOf(p, m.email));
-  if (!sups.length && supervisorName(p)) sups.push(supervisorName(p));
-  const com = committee(p).map((c) => nameOf(p, c.email) || c.name || '');
-  return `${annexTop(p, 'pay', 'ใบส่งงวดงาน')}
+  const sgRow = (label, name, after = '') => `<div class="lf an-sgl"><span>${e(label)}</span><span class="dl">${SG('sg-in')}</span>${FD('', 'slash', { cls: 'dl an-dshort', ph: '……/……/……' })}</div><div class="an-nm">(${F(name || '', { cls: 'nm', ph: '………………………………' })})${after ? ` ${e(after)}` : ''}</div>`;
+  const nSign = a.sups.length + a.checks.length + a.com.length;
+  return sheets.map((sh, si) => ({ cls: '', html: `${annexTop2(h, 'ใบส่งงวดงาน', sheetNo(h, si, sheets.length))}
   <table class="an an-top an-pay-top"><colgroup><col style="width:21%"><col style="width:33%"><col style="width:23%"><col style="width:23%"></colgroup><tr>
-    <td>${lf('จาก', p?.contractor || '', 'contractor')}<div class="lf"><span>เรียน</span><span>กรรมการตรวจรับงานจ้าง ผ่านผู้ควบคุมงาน</span></div>${lfd('วันที่', today)}</td>
-    <td><div class="lf"><span>ใบส่งงานครั้งที่</span><span class="dl f${k ? ' has' : ''}" data-f>${k || ''}</span><span data-ckg>${CK(!last && !!k, 'kind')} งวดที่ <span class="f an-inl" data-f>${k || ''}</span> ${CK(last, 'kind')} งวดสุดท้าย</span></div>
-      ${lf('สัญญาเลขที่', p?.contractNo || '', 'contractNo')}
-      <div class="lf an-dates"><span>เริ่มงาน</span>${FD(p?.startDate || '', 'slash', { cls: 'dl', ph: '……/……/……' })}<span>สิ้นสุดสัญญา</span>${FD(p?.endDate || '', 'slash', { cls: 'dl', ph: '……/……/……' })}<span>(สิ้นสุดสัญญาหลังแก้ไขสัญญา</span>${FD('', 'slash', { cls: 'dl', ph: '……/……/……' })}<span>)</span></div></td>
-    <td>${lf('งาน', p?.name || '', 'proj')}${lf('สถานที่', p?.location || '', 'location')}</td>
-    <td>${lf('รหัสงบประมาณ', '')}<div class="lf"><span class="dl f" data-f></span></div></td></tr></table>
+    <td>${lf('จาก', h.contractor, 'contractor')}<div class="lf"><span>เรียน</span><span>${e(h.to || 'กรรมการตรวจรับงานจ้าง ผ่านผู้ควบคุมงาน')}</span></div>${lfd('วันที่', h.date)}</td>
+    <td><div class="lf"><span>ใบส่งงานครั้งที่</span><span class="dl f${k ? ' has' : ''}" data-f>${k || ''}</span><span data-ckg>${CK(!c.last && !!k, 'kind')} งวดที่ <span class="f an-inl" data-f>${k || ''}</span> ${CK(c.last, 'kind')} งวดสุดท้าย</span></div>
+      ${lf('สัญญาเลขที่', h.contractNo, 'contractNo')}
+      <div class="lf an-dates"><span>เริ่มงาน</span>${FD(h.startDate || '', 'slash', { cls: 'dl', ph: '……/……/……' })}<span>สิ้นสุดสัญญา</span>${FD(h.endDate || '', 'slash', { cls: 'dl', ph: '……/……/……' })}<span>(สิ้นสุดสัญญาหลังแก้ไขสัญญา</span>${FD(h.endDate2 || '', 'slash', { cls: 'dl', ph: '……/……/……' })}<span>)</span></div></td>
+    <td>${lf('งาน', h.name, 'proj')}${lf('สถานที่', h.location, 'location')}</td>
+    <td>${lf('รหัสงบประมาณ', h.budget || '')}<div class="lf"><span class="dl f" data-f></span></div></td></tr></table>
   <div class="an-body">
     <div class="an-left">
-      <table class="an an-paygrid"><colgroup><col style="width:6%"><col style="width:22%"><col style="width:8%"><col style="width:8%"><col style="width:10%"><col style="width:10%"><col style="width:9%"><col style="width:8%"><col style="width:9.5%"><col style="width:9.5%"></colgroup>
+      <table class="an an-paygrid${tight(sh.rh)}" style="--rh:${sh.rh.toFixed(3)}mm"><colgroup><col style="width:6%"><col style="width:22%"><col style="width:8%"><col style="width:8%"><col style="width:10%"><col style="width:10%"><col style="width:9%"><col style="width:8%"><col style="width:9.5%"><col style="width:9.5%"></colgroup>
         <tr class="an-h"><th rowspan="2" class="an-no">ลำดับที่</th><th rowspan="2">รายละเอียด</th><th colspan="4">งานตามสัญญา</th><th rowspan="2" class="an-wrap">วันที่ผลงานถึงเกณฑ์ที่กำหนดแต่ละงวด</th><th colspan="2">ผลงานครั้งนี้</th><th class="an-wrap">เบิกสะสม (รวมครั้งนี้)</th></tr>
         <tr class="an-h"><th>ร้อยละของงาน</th><th>ร้อยละการเบิก</th><th>ราคาต่องวด (บาท)</th><th>ราคางานสะสม (บาท)</th><th>ร้อยละของงาน</th><th>ราคาต่องวด (บาท)</th><th class="an-wrap">รวมภาษีมูลค่าเพิ่ม</th></tr>
-        <tbody class="an-rows">${rows}</tbody>
+        <tbody class="an-rows">${rowsOf(sh)}</tbody>
       </table>
       <table class="an an-con an-payfoot"><colgroup><col style="width:28%"><col style="width:16%"><col style="width:23%"><col style="width:14%"><col style="width:19%"></colgroup>
-        <tr><td rowspan="3"><div class="lf an-sgl"><span>ลงชื่อ</span><span class="dl">${SG('sg-in')}</span><span>ผู้รับจ้าง</span></div>${lf('บริษัท/หจก./ร้าน', p?.contractor || '', 'contractor')}${lfd('วันที่', '')}</td>
-          <td rowspan="3" class="c">ราคาตามสัญญา<br>(รวมภาษีมูลค่าเพิ่ม)</td><td rowspan="3" class="c f an-big" data-f>${e(moneyOr(p?.contractValue))}</td><td class="c">รวมทั้งสิ้น</td>${TD(moneyOr(amt), 'class="r"')}</tr>
-        <tr><td class="c">หัก 10%</td>${TD(amt == null ? '' : money(Math.round(amt * 10) / 100), 'class="r"')}</tr>
-        <tr><td class="c">คงเหลือเบิก</td>${TD(amt == null ? '' : money(Math.round(amt * 90) / 100), 'class="r"')}</tr>
+        <tr><td rowspan="3"><div class="lf an-sgl"><span>ลงชื่อ</span><span class="dl">${SG('sg-in')}</span><span>ผู้รับจ้าง</span></div>${lf('บริษัท/หจก./ร้าน', h.contractor, 'contractor')}${lfd('วันที่', '')}</td>
+          <td rowspan="3" class="c">ราคาตามสัญญา<br>(รวมภาษีมูลค่าเพิ่ม)</td><td rowspan="3" class="c f an-big" data-f>${e(moneyOr(h.contractValue))}</td><td class="c">รวมทั้งสิ้น</td>${TD(moneyOr(c.amt), 'class="r"')}</tr>
+        <tr><td class="c">หัก ${e(pctTxt(c.ret))}%</td>${TD(c.retAmt == null ? '' : money(c.retAmt), 'class="r"')}</tr>
+        <tr><td class="c">คงเหลือเบิก</td>${TD(c.net == null ? '' : money(c.net), 'class="r"')}</tr>
         <tr><td colspan="5" class="c an-for">สำหรับผู้รับจ้าง</td></tr>
       </table>
     </div>
-    <div class="an-right an-payright">
+    <div class="an-right an-payright${nSign > 8 ? ' an-many' : ''}">
       ${approvalBox('เสนอ กรรมการตรวจรับงานจ้าง', [
         '<div class="an-txt">ผลงานที่เสนอถูกต้องครบถ้วนเป็นไปตามรูปแบบ รายละเอียดและข้อกำหนดในสัญญาทุกประการ</div>',
         lfd('งานแล้วเสร็จเมื่อวันที่', ''),
-        `<div class="lf an-sgl"><span>ผู้ควบคุมงาน</span><span class="dl">${SG('sg-in')}</span>${FD('', 'slash', { cls: 'dl an-dshort', ph: '……/……/……' })}</div><div class="an-nm">(${F(sups[0] || '', { cls: 'nm', ph: '………………………………' })})</div>`,
-        `<div class="lf an-sgl"><span>ผู้ควบคุมงาน</span><span class="dl">${SG('sg-in')}</span>${FD('', 'slash', { cls: 'dl an-dshort', ph: '……/……/……' })}</div><div class="an-nm">(${F(sups[1] || '', { cls: 'nm', ph: '………………………………' })})</div>`,
-        `<div class="lf an-sgl"><span>ลงชื่อ</span><span class="dl">${SG('sg-in')}</span>${FD('', 'slash', { cls: 'dl an-dshort', ph: '……/……/……' })}</div><div class="an-nm">(${F('', { cls: 'nm', ph: '………………………………' })}) แผนก</div>`,
-        `<div class="lf an-sgl"><span>ลงชื่อ</span><span class="dl">${SG('sg-in')}</span>${FD('', 'slash', { cls: 'dl an-dshort', ph: '……/……/……' })}</div><div class="an-nm">(${F('', { cls: 'nm', ph: '………………………………' })}) กอง</div>`,
+        ...a.sups.map((x) => sgRow('ผู้ควบคุมงาน', x.name)),
+        ...a.checks.map((x) => sgRow('ลงชื่อ', x.name, x.unit || '')),
       ])}
       ${approvalBox('เสนอ หน่วยงานตรวจจ่าย', [
         '<div class="an-txt">กรรมการฯ ได้ตรวจรับมอบงานนี้เรียบร้อยแล้ว</div>',
         `<div class="an-txt" data-ckg>${CK(false, 'late')} งานแล้วเสร็จภายในกำหนดสัญญา</div>`,
         `<div class="an-txt" data-ckg>${CK(false, 'late')} งานแล้วเสร็จล่าช้าเกินกำหนดสัญญา <span class="f an-inl" data-f></span> วัน</div>`,
-        ...[0, 1, 2, 3].map((i) => `<div class="lf an-sgl"><span>ลงชื่อ</span><span class="dl">${SG('sg-in')}</span><span>กรรมการ</span></div><div class="an-nm">(${F(com[i] || '', { cls: 'nm', ph: '………………………………' })})</div>`),
+        ...a.com.map((x) => `<div class="lf an-sgl"><span>ลงชื่อ</span><span class="dl">${SG('sg-in')}</span><span>${e(x.label || 'กรรมการ')}</span></div><div class="an-nm">(${F(x.name || '', { cls: 'nm', ph: '………………………………' })})</div>`),
       ])}
       <div class="an-for c">สำหรับ กฟผ.</div>
     </div>
   </div>
-  ${annexFoot('pay', 'แก้ไขครั้งที่ 1 ประกาศใช้ 30/04/64')}`;
+  ${annexFoot('pay', 'แก้ไขครั้งที่ 1 ประกาศใช้ 30/04/64')}` }));
 }
 
 // ----- 1.0.18 รายงานการคำนวณค่า K (แนวนอน · ตัวเลขจากระบบ แก้ในหน้าแบบฟอร์มไม่ได้ เพื่อไม่ให้รายงานต่างจากที่คำนวณ) -----
@@ -1312,20 +1424,17 @@ table.an-top .lf { margin: 1px 0; }
 .an-gwrap { position: relative; flex: 0 0 auto; }
 table.an-con { margin-top: auto !important; }
 table.an-grid tr.an-h th { height: 5mm; }
-table.an-grid td { height: 4.55mm; font-size: 10px; white-space: nowrap; text-overflow: ellipsis; }
+table.an-grid td { height: var(--rh, 4.55mm); font-size: 10px; white-space: nowrap; text-overflow: ellipsis; }
 table.an-grid td.an-desc, table.an-paygrid td.an-desc { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 table.an-grid td.gc { padding: 0; position: relative; border-top-color: #bbb; border-bottom-color: #bbb; }
-.gk { position: absolute; inset: 0.9mm 0; display: block; cursor: pointer; color: transparent; font-size: 1px; }
-.gk:not(:empty) { background: #1D4F91; }
-@media screen { body.ed .gk:empty:hover { background: rgba(29,79,145,.18); } }
 .an-sc { border-top-color: transparent !important; border-bottom-color: transparent !important; }
 table.an-grid tr.an-sum td { height: 5mm; font-size: 9.5px; }
 .an-mv { font-size: 8.5px !important; padding: 0 1px !important; }
 .an-mini { font-size: 8.5px; padding: 0 1px !important; letter-spacing: -.2px; }
 .an-tot { font-weight: 700; }
-.an-scale { position: absolute; left: 57mm; width: 13mm; top: 10mm; height: calc(var(--n, 23) * 4.55mm); pointer-events: none; }
+.an-scale { position: absolute; left: 57mm; width: 13mm; top: 10mm; height: calc(var(--n, 23) * var(--rh, 4.55mm)); pointer-events: none; }
 .an-scale span { position: absolute; right: 1.5mm; transform: translateY(-50%); font-size: 9px; }
-.an-curve { position: absolute; left: 70mm; top: 10mm; height: calc(var(--n, 23) * 4.55mm); width: calc(100% - 83mm); pointer-events: none; overflow: visible; }
+.an-curve { position: absolute; left: 70mm; top: 10mm; height: calc(var(--n, 23) * var(--rh, 4.55mm)); width: calc(100% - 83mm); pointer-events: none; overflow: visible; }
 table.an-con { position: relative; top: -1px; }
 table.an-con td { height: 5mm; padding: 1px 6px; vertical-align: top; }
 table.an-con .lf { margin: 0.5mm 0; }
@@ -1337,7 +1446,13 @@ table.an-con .lf { margin: 0.5mm 0; }
 .an-dshort { flex: 0 0 15mm !important; text-align: center; font-size: 9.5px; }
 table.an-paygrid tr.an-h th { height: 7mm; font-size: 9.5px; }
 table.an-paygrid th.an-wrap { white-space: normal; }
-table.an-paygrid td { height: 5.6mm; font-size: 10px; white-space: nowrap; }
+table.an-paygrid td { height: var(--rh, 5.6mm); font-size: 10px; white-space: nowrap; }
+.an-tight table.an-grid td, table.an-paygrid.an-tight td { font-size: 8.5px; line-height: 1; }
+/* 1.0.19 บาร์ยาวตามวันจริง · ผู้ลงนามหลายคน */
+table.an-grid td.gc .gb { position: absolute; top: 0.9mm; bottom: 0.9mm; background: #1D4F91; display: block; }
+.an-right.an-many .an-aph { padding: 0.6mm 0; font-size: 10px; }
+.an-right.an-many .an-apb { padding: 0.8mm 2mm; gap: 0.4mm; font-size: 10px; }
+.an-right.an-many .an-sgl .dl { min-height: 5mm; }
 .an-payfoot td { vertical-align: middle !important; }
 .an-big { font-weight: 700; font-size: 11.5px; }
 .an-payright .an-apb { gap: 0.4mm; justify-content: flex-start; font-size: 10px; }
@@ -1384,7 +1499,7 @@ const EXTRA_CSS = { kreport: K_CSS, sub: SUB_CSS, cdaily: CDAILY_CSS + PHOTO_CSS
 /** คีย์จำร่างที่กรอก: แบบฟอร์ม + โครงการ + เรื่อง/รายงาน/วันที่ (รายงานประจำสัปดาห์: สัปดาห์ที่) */
 function draftKey(kind, ctx) {
   const rec = ctx.sub?.id || ctx.daily?.id || ctx.m?.id || (kind === 'weekly' && ctx.week ? `w${ctx.week}` : '')
-    || (kind === 'pay' ? `i${+ctx.inst || currentInstallment(ctx.p, ctx.today || todayTh()) || 0}` : '')
+    || (kind === 'pay' ? `i${ctx.annex ? payCalc(ctx.annex).k : +ctx.inst || currentInstallment(ctx.p, ctx.today || todayTh()) || 0}` : '')
     || (kind === 'plan' || kind === 'safety' || kind === 'engineer' || kind === 'kreport' ? 'main' : '') || ctx.date || ctx.to || 'blank';
   // 1.0.16 สำเนาใช้ภายนอก (ctx.copy) จำร่างแยกจากฉบับของโครงการ
   return `${kind}|${ctx.p?.id || '-'}|${rec}${ctx.copy ? '|x' : ''}`;
@@ -1447,7 +1562,7 @@ function renderPages(kind, ctx) {
     const wk = ctx.week || weekNo(ctx.p, ctx.to || ctx.today);
     if (wk) dateKey = `สัปดาห์ที่ ${wk}`;
   }
-  if (kind === 'pay') { const k = installmentPlan(ctx.p).length ? (+ctx.inst || currentInstallment(ctx.p, ctx.today)) : 0; dateKey = k ? `งวดที่ ${k}` : ''; }
+  if (kind === 'pay') { const k = ctx.annex ? payCalc(ctx.annex).k : installmentPlan(ctx.p).length ? (+ctx.inst || currentInstallment(ctx.p, ctx.today)) : 0; dateKey = k ? `งวดที่ ${k}` : ''; }
   if (kind === 'plan' || kind === 'safety' || kind === 'engineer') dateKey = '';
   if (kind === 'kreport') dateKey = ctx.today ? fmtDate(ctx.today, 'med') : '';
   const title = `${f.short || f.code} ${f.title}${ctx.p ? ` ${ctx.p.code || ctx.p.name}` : ''} ${dateKey || ''}`.trim();
@@ -1472,8 +1587,9 @@ export function formHtml(kind, ctx = {}, { inline = false, editor = '', annotate
   const weeks = kind === 'weekly' && ctx.p ? weekOptions(ctx.p, ctx.today) : [];
   const curWeek = kind === 'weekly' && ctx.p?.startDate ? (ctx.week || weekNo(ctx.p, ctx.to || ctx.today)) : null;
   // 1.0.17 ใบส่งงวดงาน: เลือกงวดที่บนแถบด้านบน
-  const insts = kind === 'pay' && ctx.p ? installmentPlan(ctx.p) : [];
-  const curInst = insts.length ? (+ctx.inst || currentInstallment(ctx.p, ctx.today)) : 0;
+  const pc = kind === 'pay' && ctx.annex ? payCalc(ctx.annex) : null;
+  const insts = pc ? pc.rows : kind === 'pay' && ctx.p ? installmentPlan(ctx.p) : [];
+  const curInst = pc ? pc.k : insts.length ? (+ctx.inst || currentInstallment(ctx.p, ctx.today)) : 0;
   const instSel = insts.length ? `<label class="bar-week"><span class="sr">เลือกงวดที่</span><select data-pt="inst" aria-label="เลือกงวดที่">${insts.map((x) => `<option value="${x.no}" ${x.no === curInst ? 'selected' : ''}>งวดที่ ${x.no}${x.desc ? ` — ${e(x.desc.slice(0, 40))}` : ''}</option>`).join('')}</select></label>` : '';
   const weekSel = weeks.length ? `<label class="bar-week"><span class="sr">เลือกสัปดาห์</span><select data-pt="week" aria-label="เลือกสัปดาห์ที่">${weeks.map((w) => `<option value="${w.week}" ${w.week === curWeek ? 'selected' : ''}>${e(w.label)}</option>`).join('')}</select></label>` : '';
   return `<!DOCTYPE html><html lang="th"><head><meta charset="utf-8"><title>${e(title)}</title><style>${CSS}${f.official ? OFFICIAL_CSS : ''}${EXTRA_CSS[kind] || ''}${EDIT_CSS}</style></head>
@@ -1492,6 +1608,8 @@ export function dailyPhotos(dy) {
 export function openForm(kind, ctx = {}) {
   // 1.0.17 ป้ายโครงการไม่ใช่หน้าแบบฟอร์ม — เปิดหน้าต่างทำป้ายแทน
   if (FORMS[kind]?.maker) { import('./sign.js').then((m) => m.openSignMaker(ctx.p || null)); return null; }
+  // 1.0.19 แบบผนวกแผนงาน/ความปลอดภัย/งวดงาน — เปิดตัวช่วยกรอกก่อน (ปุ่มพิมพ์ในตัวช่วยกรอกส่ง ctx.annex กลับมา)
+  if (FORMS[kind]?.editor && !ctx.annex) { import('./annex.js').then((m) => m.openAnnex(kind, ctx)); return null; }
   ctx = { today: todayTh(), ...ctx };
   const editor = new URL(`assets/js/form-editor.js?v=${APP_VERSION}`, location.href).href;
   const annotate = new URL(`assets/js/annotate.js?v=${APP_VERSION}`, location.href).href;
@@ -1504,7 +1622,7 @@ export function openForm(kind, ctx = {}) {
   try { w.ptSug = allSuggestions(ctx.p?.id); } catch { /* ไม่มีคำแนะนำก็กรอกได้ */ }
   if (kind === 'pay') {
     w.ptRebuild = ({ inst } = {}) => {
-      const r = renderPages(kind, { ...ctx, inst: +inst || null });
+      const r = renderPages(kind, { ...ctx, inst: +inst || null, annex: ctx.annex ? { ...ctx.annex, cur: +inst || ctx.annex.cur } : undefined });
       return { html: r.sheets, key: r.key, title: r.title, msg: `งวดที่ ${inst} — ราคาต่องวด ยอดสะสม และผลงานครั้งนี้ตามตารางงวดงานของโครงการ` };
     };
   }

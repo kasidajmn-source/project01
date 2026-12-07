@@ -646,6 +646,59 @@ export const store = {
     this.kCache.set(pid, { rec, index: prev?.index || {} });
     return rec;
   },
+  /**
+   * 1.0.19 ดึงดัชนีจาก Open API ของ สนค. → { index, filled: { 'YYYY-MM': [ตัวย่อ] }, missing: [เดือน], errors }
+   * Google: ระบบหลังบ้านดึงให้และบันทึกเป็นตารางกลาง · โหมดอื่น: ลองดึงจากเบราว์เซอร์ (ถ้า สนค. ไม่อนุญาตข้ามโดเมนจะดึงไม่ได้)
+   */
+  async kIndexFetch(months, { overwrite = false } = {}) {
+    if (!this.me.isAdmin && !this.data.projects.some((p) => this.canK(p))) throw permError('ดึงดัชนีราคาได้เฉพาะผู้ควบคุมงานและคณะกรรมการตรวจรับ');
+    const max = this.thaiNow().date.slice(0, 7);
+    const list = [...new Set((months || []).filter((m) => R.K_MONTH_RE.test(m) && m <= max))].slice(0, 36);
+    if (!list.length) return { index: null, filled: {}, missing: [], errors: [] };
+    if (this.mode === 'gas') {
+      this._assertNewServer('1.0.19', 'การดึงดัชนีจาก สนค.');
+      const r = await this.backend.kIndexFetch(list, overwrite);
+      this.kCache.forEach((v) => { v.index = r.index || v.index; });
+      return r;
+    }
+    const get = async (url, body) => {
+      const res = await fetch(url, body ? { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(body) } : { headers: { Accept: 'application/json' } });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.json();
+    };
+    let plan;
+    try { plan = R.kTpsoPlan(await get(`${R.K_TPSO_URL}/MasterData`)); } catch (e) {
+      throw new Error('ดึงจากเบราว์เซอร์ไม่ได้ (เว็บไซต์ สนค. ไม่อนุญาตให้เรียกข้ามโดเมน) — ใช้ระบบของทีมบน Google เพื่อดึงอัตโนมัติ หรือคัดลอกตารางดัชนีมาวาง');
+    }
+    const rows = {}, errors = [];
+    for (const mo of list) {
+      for (const t of plan) {
+        try {
+          const got = R.kTpsoRows(await get(R.K_TPSO_URL, { yearBase: t.yearBase, year: +mo.slice(0, 4) + 543, month: +mo.slice(5, 7), type: t.type, commodities: [] }), mo)[mo];
+          if (got) rows[mo] = { ...got, ...(rows[mo] || {}) };
+        } catch (e) { errors.push(`${mo}: ${e.message}`); }
+      }
+    }
+    const db = kLocal();
+    const now = nowIso();
+    const filled = {};
+    Object.entries(rows).forEach(([m, v]) => {
+      const cur = { ...(db.index[m]?.values || {}) };
+      const keys = Object.keys(v).filter((k) => overwrite || cur[k] == null);
+      if (!keys.length) return;
+      keys.forEach((k) => { cur[k] = v[k]; });
+      filled[m] = keys;
+      db.index[m] = { values: R.cleanKIndexRow(cur), updatedAt: now, updatedBy: 'สนค. กระทรวงพาณิชย์ (ดึงอัตโนมัติ)' };
+    });
+    writeJSON(kLocalKey(), db);
+    this.kCache.forEach((v) => { v.index = db.index; });
+    return { index: db.index, filled, missing: list.filter((m) => !rows[m]), errors };
+  },
+  async kTpsoProbe() {
+    if (this.mode !== 'gas') throw new Error('ตรวจการเชื่อมต่อได้เมื่อใช้ระบบของทีมบน Google');
+    this._assertNewServer('1.0.19', 'การดึงดัชนีจาก สนค.');
+    return this.backend.kTpsoProbe();
+  },
   /** ดัชนีราคา (ใช้ร่วมทุกโครงการ): rows = { 'YYYY-MM': { I, C, ... } } — แถวว่าง = ลบเดือนนั้น */
   async kIndexSave(rows) {
     if (!this.me.isAdmin && !this.data.projects.some((p) => this.canK(p))) throw permError('บันทึกดัชนีราคาได้เฉพาะผู้ควบคุมงานและคณะกรรมการตรวจรับ');

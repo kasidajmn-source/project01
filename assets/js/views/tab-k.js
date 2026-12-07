@@ -74,7 +74,7 @@ export async function renderK(el, ctx) {
     if (!store.kCache.has(p.id)) el.innerHTML = '<section class="panel k-loading"><span class="spin"></span> กำลังโหลดข้อมูลค่า K…</section>';
     try {
       const r = await store.kLoad(p.id);
-      const ui = st && st.pid === p.id && st.who === who ? { open: st.open, items: st.items, extraMonths: st.extraMonths } : null;
+      const ui = st && st.pid === p.id && st.who === who ? { open: st.open, items: st.items, extraMonths: st.extraMonths, autoFetched: st.autoFetched, fetch: st.fetch?.busy ? null : st.fetch } : null;
       st = fresh(p, r);
       if (ui) Object.assign(st, ui);
     } catch (e) {
@@ -85,6 +85,61 @@ export async function renderK(el, ctx) {
   }
   if (!el.isConnected) return;
   draw(el, ctx);
+  // 1.0.19 ระบบหลังบ้าน Google: ขาดดัชนีเดือนใด ดึงจาก สนค. ให้เองหนึ่งครั้งต่อการเปิดแท็บ
+  if (store.mode === 'gas' && !store.serverOutdated('1.0.19') && !st.autoFetched && fetchMonths(model(ctx)).length) {
+    st.autoFetched = true;
+    fetchIdx(el, ctx, { auto: true });
+  }
+}
+
+/** เดือนที่ควรดึงดัชนี: เดือนที่ต้องใช้แต่ยังขาด + 2 เดือนล่าสุด (ใช้ประมาณการงวดที่ยังไม่ส่ง) */
+function fetchMonths(m) {
+  const idx = indexMap();
+  const keys = m.keys;
+  const need = m.months.filter((x) => x.missing.length).map((x) => x.m);
+  st.extraMonths.forEach((x) => { if (keys.some((k) => !(idx[x] && idx[x][k]))) need.push(x); });
+  if (keys.length && m.inst.some((x) => !x.date)) {
+    const now = store.thaiNow().date.slice(0, 7);
+    const p1 = R.prevMonth(now), p2 = R.prevMonth(p1);
+    if (!Object.keys(idx).some((mo) => mo >= p2 && keys.every((k) => idx[mo][k]))) need.push(p1, p2);
+  }
+  return [...new Set(need)].sort();
+}
+
+async function fetchIdx(el, ctx, { auto = false, months = null } = {}) {
+  const m = model(ctx);
+  const list = months || fetchMonths(m);
+  if (!list.length) { st.fetch = { tone: 'ok', msg: 'ดัชนีของเดือนที่ต้องใช้ครบแล้ว' }; if (el.isConnected) redraw(el, ctx); return; }
+  st.fetch = { busy: true, msg: `กำลังดึงดัชนี ${list.length} เดือนจาก สนค. กระทรวงพาณิชย์…` };
+  if (el.isConnected) redraw(el, ctx);
+  try {
+    const r = await store.kIndexFetch(list);
+    if (r.index) st.index = r.index;
+    const got = Object.keys(r.filled || {});
+    const wait = (r.missing || []).filter((x) => !(st.index[x]?.values && Object.keys(st.index[x].values).length));
+    st.fetch = {
+      tone: got.length ? 'ok' : wait.length ? 'warn' : 'ok',
+      msg: `${got.length ? `ดึงดัชนีจาก สนค. แล้ว ${got.length} เดือน (${got.map(monthTh).join(', ')})` : 'ไม่มีค่าใหม่ให้เติม'}${wait.length ? ` · สนค. ยังไม่มีข้อมูล ${wait.map(monthTh).join(', ')} (ประกาศหลังสิ้นเดือน)` : ''}`,
+    };
+  } catch (e) {
+    st.fetch = { tone: 'bad', msg: e.message || String(e), auth: e.code === 'auth' };
+    if (!auto) toast(`ดึงดัชนีไม่สำเร็จ: ${e.message}`, 'bad', 7000);
+  }
+  if (el.isConnected && st) redraw(el, ctx);
+}
+
+/** สิ่งที่ยังขาด ทำให้คำนวณไม่ได้/ไม่ครบ */
+function blockers(m, d) {
+  const out = [];
+  if (!m.base.month) out.push({ jump: 'k-s1', text: 'ใส่วันเปิดซองประกวดราคา (ขั้นที่ 1)' });
+  if (!m.inst.length) out.push({ jump: 'k-s4', text: 'ยังไม่มีงวดงาน — กำหนดที่ตั้งค่าโครงการ หรือกด "เพิ่มงวด" (ขั้นที่ 4)' });
+  const noAmt = m.inst.filter((x) => x.status === 'noamount');
+  if (noAmt.length) out.push({ jump: 'k-s4', text: `ใส่ค่างานของงวดที่ ${noAmt.map((x) => x.no).join(', ')}` });
+  if (m.inst.length && !m.inst.some((x) => x.date)) out.push({ jump: 'k-s4', text: 'ใส่วันที่ส่งมอบจริงของงวดที่ส่งแล้ว — งวดที่ยังไม่ส่งจะเป็นประมาณการ' });
+  const miss = m.months.filter((x) => x.missing.length);
+  if (miss.length) out.push({ jump: 'k-s3', fetch: true, text: `ขาดดัชนี ${miss.length} เดือน: ${miss.map((x) => monthTh(x.m)).join(', ')}` });
+  if (m.base.warn && m.base.month) out.push({ jump: 'k-s1', text: m.base.warn });
+  return out;
 }
 
 function fresh(p, r) {
@@ -169,6 +224,7 @@ function hero(m, d, steps, where) {
         <div class="k-fig"><span class="lbl">สุทธิ (งวดที่ส่งมอบและคำนวณครบ ${t.ok}/${t.count} งวด)</span><b class="num ${t.net > 0 ? 'is-up' : t.net < 0 ? 'is-down' : ''}">${signed(t.net)}</b><small>บาท${vat ? ' รวมภาษีมูลค่าเพิ่ม' : ''}</small></div>
       </div>
       ${t.estPay || t.estBack ? `<p class="k-estline">${icon('chart')}<span>ประมาณการงวดที่ยังไม่ส่งมอบ <b class="num">≈ ${signed(t.estNet)}</b> บาท <small>— คิดด้วยดัชนีล่าสุดที่มี (${esc(monthTh(m.latest))}) ใช้วางแผนเท่านั้น ไม่รวมในยอดข้างบน</small></span></p>` : ''}
+      ${(() => { const bl = blockers(m, d); return bl.length ? `<div class="notice notice-warn k-block">${icon('alert')}<div><b>${t.ok ? 'ยังคำนวณไม่ครบทุกงวด' : 'ยังคำนวณไม่ได้'} — ทำต่ออีก ${bl.length} อย่าง</b><ul>${bl.map((x) => `<li><a href="#${x.jump}" data-jump="${x.jump}">${esc(x.text)}</a>${x.fetch ? ` <button type="button" class="btn btn-sm" data-act="fetch"${st.fetch?.busy ? ' disabled' : ''}>${icon('download')}ดึงจาก สนค.</button>` : ''}</li>`).join('')}</ul></div></div>` : ''; })()}
       ${t.extra ? `<p class="hint">${icon('flag')}ในยอดนี้เป็นส่วนเพิ่มจากมาตรการ ว 190 (±2% แทน ±4%) <b class="num">${signed(t.extra)}</b> บาท — ถ้าผู้รับจ้างยื่นตามเกณฑ์ ±4% ไปแล้ว ให้ขอเฉพาะส่วนต่างนี้</p>` : ''}
       ${dl}
       <p class="hint k-where">${where}</p>
@@ -258,7 +314,13 @@ function secIndex(m, idx) {
   return `<section class="panel k-sec" id="k-s3">
     <header class="panel-head"><h2><span class="k-n">3</span>ดัชนีราคา (กระทรวงพาณิชย์)</h2>
       <div class="row-actions k-addm"><input type="month" data-act="month" aria-label="เดือนที่ต้องการเพิ่ม"><button type="button" class="btn btn-sm" data-act="addmonth">${icon('plus')}เพิ่มเดือน</button></div></header>
-    <p class="hint">ใส่ค่าดัชนีของเดือนฐานและเดือนที่ส่งงานแต่ละงวด จาก <a class="link" href="${TPSO_URL}" target="_blank" rel="noopener noreferrer">สำนักงานนโยบายและยุทธศาสตร์การค้า (สนค.) กระทรวงพาณิชย์ ${icon('external')}</a> — วางจาก Excel ได้ทั้งแถว · ดัชนีใช้ร่วมกันทุกโครงการ ใส่ครั้งเดียวโครงการอื่นใช้ต่อได้</p>
+    <div class="k-fetch">
+      <button type="button" class="btn ${m.months.some((x) => x.missing.length) ? 'btn-primary' : ''}" data-act="fetch"${st.fetch?.busy || !keys.length ? ' disabled' : ''}>${st.fetch?.busy ? '<span class="spin"></span>' : icon('download')}ดึงดัชนีจาก สนค. อัตโนมัติ</button>
+      ${st.fetch ? `<span class="k-fmsg ${st.fetch.tone ? `is-${st.fetch.tone}` : ''}" role="status">${esc(st.fetch.msg)}</span>` : ''}
+      ${store.mode === 'gas' ? '<button type="button" class="link-btn small" data-act="probe">ตรวจการเชื่อมต่อ สนค.</button>' : ''}
+    </div>
+    ${st.fetch?.auth ? `<p class="notice notice-warn">${icon('lock')}<span>ผู้ดูแลระบบทำครั้งเดียว: เปิด Apps Script → เลือกฟังก์ชัน <b>testKIndex</b> → กด <b>เรียกใช้</b> → อนุญาตสิทธิ์ "เชื่อมต่อกับบริการภายนอก" แล้วกลับมากดดึงอีกครั้ง</span></p>` : ''}
+    <p class="hint">ระบบดึงจาก Open API ของ<a class="link" href="${TPSO_URL}" target="_blank" rel="noopener noreferrer">สำนักงานนโยบายและยุทธศาสตร์การค้า (สนค.) กระทรวงพาณิชย์ ${icon('external')}</a> (ดัชนีปีฐาน 2530) เติมเฉพาะช่องที่ว่าง — แก้เองหรือวางจาก Excel ได้ · ดัชนีใช้ร่วมกันทุกโครงการ</p>
     ${body}
   </section>`;
 }
@@ -492,6 +554,8 @@ function bind(el, ctx, m) {
       re(); return;
     }
     if (act === 'save') { await save(el, ctx, b); return; }
+    if (act === 'fetch') { await fetchIdx(el, ctx); return; }
+    if (act === 'probe') { await probe(b); return; }
     if (act === 'reload') {
       if ((st.dirty || Object.keys(st.idxEdits).length) && !(await confirmBox({ title: 'ทิ้งการแก้ไขที่ยังไม่บันทึก?', message: 'ดึงข้อมูลล่าสุดจากระบบ ข้อมูลที่ยังไม่บันทึกจะหายไป', ok: 'โหลดข้อมูลล่าสุด', danger: true }))) return;
       setBusy(b, true, 'กำลังโหลด…');
@@ -537,6 +601,21 @@ function openReport(ctx) {
   const m = model(ctx);
   if (st.dirty || Object.keys(st.idxEdits).length) toast('รายงานใช้ข้อมูลบนหน้าจอ (ยังไม่ได้บันทึก) — อย่าลืมกดบันทึก', 'warn', 6000);
   openForm('kreport', { p, k: m, kd: st.d, krec: st.rec, today: store.thaiNow().date });
+}
+
+async function probe(btn) {
+  setBusy(btn, true, 'กำลังตรวจ…');
+  try {
+    const r = await store.kTpsoProbe();
+    const rows = (r.plan || []).flatMap((t) => t.names.map((x) => `<tr><td><b>${esc(x.key)}</b></td><td>${esc(x.name)}</td><td class="muted small">${esc(x.code)}</td><td class="r num">${r.values?.[x.key] ?? '–'}</td></tr>`)).join('');
+    openModal({
+      title: 'การเชื่อมต่อ API ของ สนค.',
+      body: `<p>${icon('check')}เชื่อมต่อได้ · ปีฐาน ${esc((r.plan || []).map((t) => t.yearBase).join(', '))} · มีข้อมูลถึง ${esc(monthTh((r.plan || [])[0]?.end))}</p>
+        <div class="table-wrap"><table class="pp"><thead><tr><th>ตัวย่อ</th><th>ชื่อหมวดของ สนค.</th><th>รหัส</th><th class="r">${esc(monthTh(r.month))}</th></tr></thead><tbody>${rows || '<tr><td colspan="4">ไม่พบหมวดที่รู้จัก</td></tr>'}</tbody></table></div>
+        ${(r.errors || []).length ? `<p class="hint is-bad">${esc(r.errors.join(' · '))}</p>` : ''}`,
+      footer: '<button class="btn" data-close>ปิด</button>',
+    });
+  } catch (e) { toast(e.message, 'bad', 8000); } finally { setBusy(btn, false); }
 }
 
 function openReference() {

@@ -56,7 +56,7 @@ var CONFIG = {
   MAIL_RESERVE: 15,
 };
 
-var VERSION = '1.0.18';
+var VERSION = '1.0.19';
 var LIBRARY_FOLDER = 'คลังแบบฟอร์มและระเบียบ';
 var DAILY_FILE_CATEGORY = 'รูปถ่ายความคืบหน้า';
 var SUB_FILE_CATEGORY = 'เอกสารแนบเรื่องขออนุมัติ';
@@ -966,6 +966,48 @@ var ACTIONS = {
     return { index: kIndex_() };
   },
 
+  /** 1.0.19 ดึงดัชนีค่า K จาก Open API ของ สนค. แล้วเติมเฉพาะช่องที่ยังว่าง (ค่าที่ใส่เองไม่ถูกทับ เว้นแต่ overwrite) */
+  kIndexFetch: function (b, ctx) {
+    var R = R_();
+    var me = ctx.me;
+    if (!me.isAdmin && !readTable_('Projects').some(function (p) { return R.canK(p, me); })) forbid_('ดึงดัชนีราคาได้เฉพาะผู้ควบคุมงานและคณะกรรมการตรวจรับ');
+    var maxMonth = localNow_().date.slice(0, 7);
+    var months = [];
+    (Array.isArray(b.months) ? b.months : []).forEach(function (m) {
+      m = String(m || '');
+      if (R.K_MONTH_RE.test(m) && m <= maxMonth && months.indexOf(m) < 0 && months.length < 36) months.push(m);
+    });
+    if (!months.length) fail_('ไม่มีเดือนที่ต้องดึง (เดือนต้องไม่เกินเดือนปัจจุบัน)', 'invalid');
+    var got = kTpsoFetch_(months);
+    if (!Object.keys(got.rows).length && got.errors.length) fail_('API ของ สนค. ไม่ตอบ (' + got.errors.slice(0, 2).join(' · ') + ') — ลองใหม่ภายหลัง หรือใส่ค่าเอง', 'tpso');
+    var cur = Object.create(null);
+    readTable_('KIndex').forEach(function (r) { if (r.month) cur[r.month] = r; });
+    var now = nowIso_();
+    var filled = {};
+    Object.keys(got.rows).forEach(function (m) {
+      var old = cur[m];
+      var vals = R.cleanKIndexRow(old ? old.values : {});
+      var add = R.cleanKIndexRow(got.rows[m]);
+      var keys = [];
+      Object.keys(add).forEach(function (k) { if (b.overwrite === true || vals[k] == null) { if (vals[k] !== add[k]) keys.push(k); vals[k] = add[k]; } });
+      if (!keys.length) return;
+      filled[m] = keys;
+      var prev = old ? [{ at: old.updatedAt, by: old.updatedBy, values: old.values }].concat(Array.isArray(old.prev) ? old.prev : []).slice(0, 5) : [];
+      upsertKey_('KIndex', 'month', { month: m, values: vals, updatedAt: now, updatedBy: 'สนค. กระทรวงพาณิชย์ (ดึงอัตโนมัติ)', updatedByEmail: me.email, prev: prev });
+    });
+    return { index: kIndex_(), filled: filled, missing: months.filter(function (m) { return !got.rows[m]; }), errors: got.errors.slice(0, 5), yearBase: got.yearBase, latest: got.latest };
+  },
+  /** ตรวจการเชื่อมต่อ API ของ สนค.: ชื่อหมวดที่ได้ ↔ ตัวย่อในสูตร (ข้อมูลสาธารณะ) */
+  kTpsoProbe: function (b, ctx) {
+    var R = R_();
+    var me = ctx.me;
+    if (!me.isAdmin && !readTable_('Projects').some(function (p) { return R.canK(p, me); })) forbid_('ตรวจการเชื่อมต่อได้เฉพาะผู้ควบคุมงานและคณะกรรมการตรวจรับ');
+    var plan = R.kTpsoPlan(JSON.parse(kTpsoMaster_()));
+    var month = plan.length && plan[0].end ? plan[0].end : R.prevMonth(localNow_().date.slice(0, 7));
+    var got = kTpsoFetch_([month]);
+    return { plan: plan.map(function (t) { return { type: str_(t.type, 60), yearBase: t.yearBase, end: t.end, names: t.names.slice(0, 40) }; }), month: month, values: got.rows[month] || {}, errors: got.errors.slice(0, 5) };
+  },
+
   // ---------- คลังแบบฟอร์มและระเบียบ (ผู้ดูแลระบบ) ----------
   uploadLibraryFile: function (b, ctx) {
     if (!ctx.me.isAdmin) forbid_('เฉพาะผู้ดูแลระบบเท่านั้นที่จัดการคลังแบบฟอร์มได้');
@@ -1702,6 +1744,55 @@ function kIndex_() {
   return out;
 }
 
+// ---------- 1.0.19 Open API ของ สนค. ----------
+var K_AUTH_MSG = 'ระบบหลังบ้านยังไม่ได้รับอนุญาตให้ดึงข้อมูลจากภายนอก — ผู้ดูแลระบบเปิด Apps Script เลือกฟังก์ชัน testKIndex แล้วกด "เรียกใช้" และอนุญาตสิทธิ์ (ครั้งเดียว)';
+function tpsoErr_(e) {
+  var m = String(e && e.message || e);
+  if (/permission|external_request|ไม่มีสิทธิ์|authoriz/i.test(m)) fail_(K_AUTH_MSG, 'auth');
+  fail_('เชื่อมต่อ API ของ สนค. ไม่ได้: ' + m.slice(0, 200), 'tpso');
+}
+function kTpsoMaster_() {
+  var cache = CacheService.getScriptCache();
+  var hit = cache.get('tpsoKMaster');
+  if (hit) return hit;
+  var r;
+  try { r = UrlFetchApp.fetch(R_().K_TPSO_URL + '/MasterData', { method: 'get', muteHttpExceptions: true, headers: { Accept: 'application/json' } }); } catch (e) { tpsoErr_(e); }
+  if (r.getResponseCode() !== 200) fail_('API ของ สนค. ตอบกลับ HTTP ' + r.getResponseCode(), 'tpso');
+  var txt = r.getContentText();
+  try { JSON.parse(txt); } catch (e) { fail_('API ของ สนค. ส่งข้อมูลที่อ่านไม่ได้', 'tpso'); }
+  try { if (txt.length < 90000) cache.put('tpsoKMaster', txt, 21600); } catch (e) { /* ใหญ่เกินแคช */ }
+  return txt;
+}
+/** ดึงดัชนีค่า K ของหลายเดือนพร้อมกัน → { rows: { 'YYYY-MM': { I, … } }, errors, yearBase, latest } */
+function kTpsoFetch_(months) {
+  var R = R_();
+  var plan = R.kTpsoPlan(JSON.parse(kTpsoMaster_()));
+  if (!plan.length) fail_('API ของ สนค. ไม่มีหมวดดัชนีค่า K ที่ระบบรู้จัก — ใส่ค่าเองได้', 'tpso');
+  var reqs = [], meta = [];
+  months.forEach(function (mo) {
+    plan.forEach(function (t) {
+      reqs.push({ url: R.K_TPSO_URL, method: 'post', contentType: 'application/json', muteHttpExceptions: true, headers: { Accept: 'application/json' },
+        payload: JSON.stringify({ yearBase: t.yearBase, year: +mo.slice(0, 4) + 543, month: +mo.slice(5, 7), type: t.type, commodities: [] }) });
+      meta.push(mo);
+    });
+  });
+  var resps;
+  try { resps = UrlFetchApp.fetchAll(reqs); } catch (e) { tpsoErr_(e); }
+  var rows = {}, errors = [];
+  resps.forEach(function (r, i) {
+    var mo = meta[i];
+    if (r.getResponseCode() !== 200) { errors.push(mo + ': HTTP ' + r.getResponseCode()); return; }
+    var got;
+    try { got = R.kTpsoRows(JSON.parse(r.getContentText()), mo); } catch (e) { errors.push(mo + ': อ่านข้อมูลไม่ได้'); return; }
+    var v = got[mo];
+    if (!v) return;
+    rows[mo] = rows[mo] || {};
+    Object.keys(v).forEach(function (k) { if (rows[mo][k] == null) rows[mo][k] = v[k]; });
+  });
+  var latest = plan.map(function (t) { return t.end; }).filter(Boolean).sort().pop() || '';
+  return { rows: rows, errors: errors, yearBase: plan[0].yearBase, latest: latest };
+}
+
 function requireProject_(id) {
   var p = findById_('Projects', id);
   if (!p) fail_('ไม่พบโครงการ (อาจถูกลบไปแล้ว)');
@@ -1944,6 +2035,24 @@ function extractId_(s) {
 // =============================================================
 // ติดตั้งครั้งแรก / อัปเดตเวอร์ชัน: เลือกฟังก์ชันนี้แล้วกด "เรียกใช้"
 // =============================================================
+/**
+ * 1.0.19 เลือกฟังก์ชันนี้แล้วกด "เรียกใช้" หนึ่งครั้ง เพื่ออนุญาตให้ระบบดึงดัชนีค่า K จาก สนค. (UrlFetchApp)
+ * แล้วดูผลใน "บันทึกการดำเนินการ": ชื่อหมวดของ สนค. ↔ ตัวย่อในสูตร และค่าดัชนีเดือนล่าสุด
+ */
+function testKIndex() {
+  var R = R_();
+  var plan = R.kTpsoPlan(JSON.parse(kTpsoMaster_()));
+  plan.forEach(function (t) {
+    Logger.log('ประเภท ' + t.type + ' · ปีฐาน ' + t.yearBase + ' · มีข้อมูลถึง ' + t.end);
+    t.names.forEach(function (x) { Logger.log('  ' + x.key + ' ← ' + x.code + ' ' + x.name); });
+  });
+  var month = plan.length && plan[0].end ? plan[0].end : R.prevMonth(localNow_().date.slice(0, 7));
+  var got = kTpsoFetch_([month]);
+  Logger.log('ดัชนีเดือน ' + month + ': ' + JSON.stringify(got.rows[month] || {}));
+  if (got.errors.length) Logger.log('ข้อผิดพลาด: ' + got.errors.join(' | '));
+  return got.rows[month] || {};
+}
+
 function setup() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   if (!ss) {
@@ -3217,7 +3326,7 @@ return { METHODS: METHODS, PRICE_BASIS: PRICE_BASIS, PLAN_MODES: PLAN_MODES, STA
   function pctNum(v) {
     if (v === '' || v == null) return '';
     var n = Number(String(v).replace(/[,%\s]/g, ''));
-    return isFinite(n) ? Math.round(Math.min(100, Math.max(0, n)) * 10000) / 10000 : '';
+    return isFinite(n) ? Math.round(Math.min(100, Math.max(0, n)) * 1e8) / 1e8 : '';
   }
   /** [{ desc, workPct, payPct, due }] — งวดที่ = ลำดับในรายการ · due = วันที่ผลงานถึงเกณฑ์ (ISO) */
   function cleanInstallments(list) {
@@ -4565,6 +4674,7 @@ return { METHODS: METHODS, PRICE_BASIS: PRICE_BASIS, PLAN_MODES: PLAN_MODES, STA
     desc = String(desc || ''); group = String(group || ''); ptype = String(ptype || '');
     if (K_NO_RE.test(desc) || K_NO_RE.test(group)) return { id: K_NONE, why: 'ครุภัณฑ์ ไม่เข้าเงื่อนไขค่า K', sure: true };
     if (K_MAYBE_NO_RE.test(desc)) return { id: K_NONE, why: 'ค่าใช้จ่ายที่ไม่ใช่ค่างานก่อสร้างโดยตรง — ตรวจกับเงื่อนไขในสัญญา', sure: false };
+    if (/ไม่รวม\s*(?:factor\s*)?f\b/i.test(group)) return { id: K_NONE, why: 'ค่าใช้จ่ายที่ไม่รวม Factor F — ตรวจกับเงื่อนไขในสัญญาว่าคิดค่า K หรือไม่', sure: false };
     var site = /ถนน|ทาง|ระบายน้ำ|ภายนอก|site|รั้ว/i;
     // งานในหมวดของอาคาร (สถาปัตย์ งานระบบในอาคาร) ใช้สูตรงานอาคาร
     if (K_BUILD_RE.test(group) && !site.test(group)) return { id: '1', why: 'อยู่ในหมวดงานอาคาร', sure: true };
@@ -4663,6 +4773,88 @@ return { METHODS: METHODS, PRICE_BASIS: PRICE_BASIS, PLAN_MODES: PLAN_MODES, STA
     return out;
   }
 
+  // ---------- 1.0.19 ดึงดัชนีค่า K จาก Open API ของ สนค. (index-api.tpso.go.th) ----------
+  // GET {URL}/MasterData → ประเภท/หมวดดัชนี/ปีฐาน · POST {URL} { yearBase, year (พ.ศ.), month, type, commodities: [] } → ค่าดัชนีรายเดือน
+  var K_TPSO_URL = 'https://index-api.tpso.go.th/OpenApi/K/Month';
+  // ชื่อหมวดของ สนค. → ตัวย่อในสูตร (เรียงจากชื่อเฉพาะไปกว้าง: "วัสดุก่อสร้าง (ไม่รวมเหล็กและซีเมนต์)" ต้องมาก่อนซีเมนต์/เหล็ก)
+  var K_TPSO_RULES = [
+    ['G', /แผ่นเรียบ/], ['AC', /ใยหิน/], ['PVC', /p\.?\s*v\.?\s*c|พี\s*วี\s*ซี/i], ['GIP', /อาบสังกะสี|g\.?\s*i\.?\s*p\b|galvani/i],
+    ['PE', /hdpe|h\.d\.p\.e|โพลี\s*เอทิลีน|พอลิเอทิลีน|พีอี/i], ['W', /สายไฟ/], ['A', /แอสฟัล|ยางมะตอย|asphalt/i], ['E', /เครื่องจักร|บริภัณฑ์/],
+    ['F', /ดีเซล|diesel/i], ['I', /ผู้บริโภค|cpi/i], ['M', /วัสดุก่อสร้าง/], ['C', /ซีเมนต์|cement/i], ['S', /เหล็ก|steel/i],
+  ];
+  function kNorm(s) { return String(s == null ? '' : s).replace(/[\s()（）]/g, ''); }
+  /** รหัส/ชื่อหมวดของ สนค. → ตัวย่อดัชนี (I C M S …) หรือ '' */
+  function kTpsoKey(code, name) {
+    var c = String(code == null ? '' : code).trim().toUpperCase();
+    if (K_KEYS.indexOf(c) >= 0) return c;
+    var n = String(name == null ? '' : name);
+    for (var i = 0; i < K_TPSO_RULES.length; i++) if (K_TPSO_RULES[i][1].test(n)) return K_TPSO_RULES[i][0];
+    return '';
+  }
+  function kList(json) {
+    if (Array.isArray(json)) return json;
+    if (json && typeof json === 'object') {
+      var ks = ['data', 'result', 'results', 'items', 'value', 'values'];
+      for (var i = 0; i < ks.length; i++) if (Array.isArray(json[ks[i]])) return json[ks[i]];
+    }
+    return [];
+  }
+  /** MasterData → [{ type, yearBase, end: 'YYYY-MM' (ค.ศ.), names: [{ code, name, key }] }] (เฉพาะประเภทที่มีดัชนีค่า K ที่รู้จัก) */
+  function kTpsoPlan(master) {
+    var out = [];
+    kList(master).forEach(function (t) {
+      if (!isPlainObj(t)) return;
+      var names = [], ends = {};
+      (Array.isArray(t.commodities) ? t.commodities : []).forEach(function (c) {
+        if (!isPlainObj(c)) return;
+        var key = kTpsoKey(c.code, c.name);
+        if (!key) return;
+        var nm = cut(String(c.name == null ? '' : c.name), 200);
+        var score = (kNorm(nm) === kNorm(K_INDEX[key]) ? 0 : 1000) + (+c.level || 9) * 10 + Math.min(9, Math.floor(nm.length / 10));
+        var have = -1;
+        for (var q = 0; q < names.length; q++) if (names[q].key === key) have = q;
+        if (have >= 0 && names[have].score <= score) return;
+        var row = { code: c.code == null ? '' : String(c.code), name: nm, key: key, score: score };
+        if (have >= 0) names[have] = row; else names.push(row);
+        (Array.isArray(c.dataAvailablePeriods) ? c.dataAvailablePeriods : []).forEach(function (d) {
+          if (!isPlainObj(d) || (d.periodType && !/month/i.test(String(d.periodType))) || !(+d.yearBase)) return;
+          var end = (+d.endYear || 0) * 100 + (+d.endPeriod || 0);
+          ends[+d.yearBase] = Math.max(ends[+d.yearBase] || 0, end);
+        });
+      });
+      if (!names.length) return;
+      names = names.map(function (x) { return { code: x.code, name: x.name, key: x.key }; }).sort(function (a, b) { return K_KEYS.indexOf(a.key) - K_KEYS.indexOf(b.key); });
+      var ybs = Object.keys(ends).map(Number);
+      // ค่า K ใช้ดัชนีปีฐาน 2530 — ถ้า API มีหลายปีฐานเลือก 2530 ก่อน
+      var yb = ybs.indexOf(2530) >= 0 ? 2530 : (ybs.length ? Math.max.apply(null, ybs) : 2530);
+      var e = ends[yb] || 0, ey = Math.floor(e / 100), em = e % 100;
+      out.push({ type: t.type == null ? '' : t.type, yearBase: yb, end: ey && em ? (ey > 2400 ? ey - 543 : ey) + '-' + (em < 10 ? '0' : '') + em : '', names: names });
+    });
+    return out;
+  }
+  /** ผลรายเดือนจาก API → { 'YYYY-MM': { I: 123.4, … } } — หมวดซ้ำตัวย่อเดียวกันเลือกชื่อตรงทางการ/ระดับบนสุด */
+  function kTpsoRows(json, fallbackMonth) {
+    var out = {}, pick = {};
+    kList(json).forEach(function (r) {
+      if (!isPlainObj(r)) return;
+      var nm = r.commodityNameTH != null ? r.commodityNameTH : (r.commodityName != null ? r.commodityName : r.name);
+      var key = kTpsoKey(r.commodityCode != null ? r.commodityCode : r.code, nm);
+      if (!key) return;
+      var v = r.index != null ? r.index : (r.indexValue != null ? r.indexValue : r.value);
+      var x = typeof v === 'number' ? v : Number(String(v == null ? '' : v).replace(/,/g, ''));
+      if (!isFinite(x) || x <= 0 || x >= 100000) return;
+      var y = +(r.year || r.curYear || 0), m = +(r.month || r.curMonth || 0);
+      var mo = y && m >= 1 && m <= 12 ? (y > 2400 ? y - 543 : y) + '-' + (m < 10 ? '0' : '') + m : fallbackMonth;
+      if (!K_MONTH_RE.test(String(mo || ''))) return;
+      var score = (kNorm(nm) === kNorm(K_INDEX[key]) ? 0 : 1000) + (+r.level || 9) * 10 + Math.min(9, Math.floor(String(nm || '').length / 10));
+      var id = mo + '|' + key;
+      if (pick[id] != null && pick[id] <= score) return;
+      pick[id] = score;
+      (out[mo] = out[mo] || {})[key] = Math.round(x * 10000) / 10000;
+    });
+    return out;
+  }
+
   root.PTRules = {
     approvalOn: approvalOn, ACCESS_ROLES: ACCESS_ROLES, ACCESS_STATUS: ACCESS_STATUS, cleanAccessRequest: cleanAccessRequest, canDecideAccess: canDecideAccess,
     projectByCode: projectByCode, joinableProjects: joinableProjects, accessRequestEmail: accessRequestEmail, accessResultEmail: accessResultEmail, pageLink: pageLink,
@@ -4698,6 +4890,7 @@ return { METHODS: METHODS, PRICE_BASIS: PRICE_BASIS, PLAN_MODES: PLAN_MODES, STA
     K_BASIS: K_BASIS, K_CLAIM_DAYS: K_CLAIM_DAYS, K_INST_MAX: K_INST_MAX, K_MONTH_RE: K_MONTH_RE,
     k3: k3, kFormulaText: kFormulaText, kRatio: kRatio, kCalc: kCalc, kMoney: kMoney, kComp: kComp, kThreshold: kThreshold, kBase: kBase, kClaimBy: kClaimBy, kMonthTh: kMonthTh,
     canK: canK, kSuggest: kSuggest, cleanK: cleanK, cleanKIndex: cleanKIndex, cleanKIndexRow: cleanKIndexRow,
+    K_TPSO_URL: K_TPSO_URL, kTpsoKey: kTpsoKey, kTpsoPlan: kTpsoPlan, kTpsoRows: kTpsoRows,
   };
 })(typeof globalThis !== 'undefined' ? globalThis : this);
 // ===================== RULES END =====================

@@ -187,6 +187,7 @@ Projects เพิ่ม `ownerEmail, ownerName, ownerRole, members[], rolePerms
 - **OneDrive**: `daily` อยู่ในไฟล์โครงการ (ตรวจวันซ้ำภายใน mutate) · `_data/library.json` · ไฟล์คลังที่ `<โฟลเดอร์หลัก>/คลังแบบฟอร์มและระเบียบ/`
 - **หน้าเว็บ**: `forms.js` (PT-F01–F06 เปิดเป็นหน้าพิมพ์ A4 ในแท็บใหม่) · `views/library.js` (หน้าแบบฟอร์มและระเบียบ + `libraryBox()` สำหรับวางในหน้าต่างๆ) · `views/tab-daily.js` · `views/reports.js` (ตัวอย่าง/ส่งอีเมล)
   · `store.reportPlan/reportPreview/sendReport/pendingJobs/runPendingJobs` — Microsoft 365/โหมดทดลองเก็บบันทึกการส่งใน `settings.jobLog`
+- **1.0.19 ตัวช่วยกรอกแบบผนวก**: `annex.js` (หน้ากรอก F-04-03-07/08/09: เลือกโครงการ วาดบาร์ ผู้ลงนาม บันทึกกลับเข้าโครงการ · ร่างใน localStorage `pt.annex.v1`) → ส่ง `ctx.annex` ให้ `forms.js` (`annexDefaults` / `annexCalc` / `payCalc` / `cellFill` คำนวณเดียวกันทั้งหน้ากรอกและหน้าพิมพ์ · `openForm` ของ 3 แบบนี้เปิดหน้ากรอกก่อนเสมอ)
 
 
 ### 1.0.6 — หน้าแนะนำและภาพเคลื่อนไหว

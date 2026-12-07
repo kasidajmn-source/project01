@@ -2510,3 +2510,124 @@ table.boq .c-desc .tag-auto { display: table; margin: 3px 0 0; }
 .k-ftab td:first-child b { font-weight: 600; }
 .k-sec .pp, .k-ref .pp { max-width: none; }
 .k-itab { width: auto !important; }
+/* 1.0.19 ค่า K: สิ่งที่ยังขาด + ดึงดัชนี */
+.k-block { margin-top: 12px; align-items: flex-start; }
+.k-block ul { margin: 4px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
+.k-block li .btn { margin-left: 6px; vertical-align: middle; }
+.k-fetch { display: flex; align-items: center; gap: 10px 14px; flex-wrap: wrap; margin-bottom: 8px; }
+.k-fmsg { font-size: 13.5px; color: var(--ink-2); }
+.k-fmsg.is-ok { color: var(--ok); }
+.k-fmsg.is-warn { color: var(--warn); }
+.k-fmsg.is-bad { color: var(--bad); }
+
+/* ---------- 1.0.19 เทียบยอด BOQ กับมูลค่าสัญญา ---------- */
+.boq-recon { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); margin-bottom: 14px; overflow: hidden; }
+.br-figs { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+.br-fig { padding: 10px 14px; border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.br-fig:last-child { border-right: 0; }
+.br-fig span { font-size: 12.5px; color: var(--ink-3); }
+.br-fig b { font-family: var(--font-num); font-size: 19px; font-weight: 600; white-space: nowrap; }
+.br-fig small { font-size: 12px; color: var(--ink-3); }
+.br-fig.is-warn b { color: var(--warn); }
+.br-fig.is-bad b { color: var(--bad); }
+.br-fig.is-main b { color: var(--actual); }
+.br-msg { margin: 0; padding: 9px 14px; border-top: 1px solid var(--line); display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 14px; }
+.br-msg .ic { width: 16px; height: 16px; flex: none; }
+.br-msg.is-ok { color: var(--ok); }
+.br-msg.is-warn { background: var(--warn-soft); }
+.br-msg.is-warn > .ic { color: var(--warn); }
+.br-msg.is-bad { background: var(--bad-soft, var(--warn-soft)); }
+.br-msg.is-bad > .ic { color: var(--bad); }
+.br-msg .btn { margin-left: 4px; }
+.be-left .num { font-family: var(--font-num); }
+.be-left.br-under { color: var(--warn); }
+.be-left.br-over { color: var(--bad); }
+.be-left.br-ok { color: var(--ok); }
+.be-left .ic { width: 14px; height: 14px; vertical-align: -2px; }
+.bx-figs { border: 1px solid var(--line); border-radius: var(--r); margin-bottom: 10px; }
+.bx-tab { width: 100%; max-width: none; }
+.bx-tab td:first-child input { min-width: 190px; }
+.bx-tab td:nth-child(2) input { min-width: 130px; text-align: right; }
+.bx-tab .row-tools { white-space: nowrap; }
+.bx-sum { margin: 10px 0 0; font-size: 14.5px; }
+.bx-sum .is-ok { color: var(--ok); } .bx-sum .is-warn { color: var(--warn); } .bx-sum .is-bad { color: var(--bad); }
+.bx-sum .ic { width: 15px; height: 15px; vertical-align: -2px; }
+@media (max-width: 700px) { .br-fig { border-right: 0; border-bottom: 1px solid var(--line); } }
+.br-msg.br-f { background: var(--surface-2); color: var(--ink-2); }
+
+/* ---------- 1.0.19 ตัวช่วยกรอกแบบผนวก (แผนงาน/ความปลอดภัย/งวดงาน) ---------- */
+.modal-annex { max-width: min(1400px, calc(100vw - 32px)); }
+.modal-annex .modal-foot { flex-wrap: wrap; }
+.ax-foot-l { margin-right: auto; }
+.ax-top { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; margin-bottom: 12px; }
+.ax-proj { flex: 1 1 360px; }
+.ax-level { flex: 0 1 220px; }
+.ax-head { border: 1px solid var(--line); border-radius: var(--r); padding: 8px 12px; margin-bottom: 14px; background: var(--surface); }
+.ax-head > summary { cursor: pointer; font-weight: 600; font-family: var(--font-head); }
+.ax-head > summary small { font-weight: 400; margin-left: 6px; }
+.ax-hgrid { grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); margin-top: 10px; }
+.ax-sec { margin: 0 0 18px; }
+.ax-sec h3 { font-size: 15px; margin: 0 0 8px; }
+.ax-ctl { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin-bottom: 4px; }
+.ax-ctl .field-inline { gap: 6px; }
+.ax-ctl input[type="month"] { width: 150px; }
+.ax-step { display: inline-flex; gap: 4px; }
+.ax-how { display: flex; gap: 6px; align-items: flex-start; }
+.ax-how .ic { flex: none; width: 15px; height: 15px; margin-top: 2px; }
+.ax-gwrap { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--r); }
+.ax-grid { border-collapse: collapse; font-size: 13px; min-width: 100%; }
+.ax-grid th, .ax-grid td { border: 1px solid var(--line); padding: 0; height: 30px; }
+.ax-grid thead th { background: var(--surface-2); font-weight: 600; font-size: 12px; padding: 3px 6px; position: sticky; top: 0; }
+.ax-grid th.ax-y, .ax-grid th.ax-m { text-align: center; padding: 3px 0; }
+.ax .ax-grid input:not([type=checkbox]):not([type=radio]) { border: 0; background: transparent; width: 100%; height: 29px; padding: 0 6px; font: inherit; color: inherit; border-radius: 0; }
+.ax .ax-grid input:not([type=checkbox]):not([type=radio]):focus { box-shadow: none;  outline: 2px solid var(--focus); outline-offset: -2px; background: var(--surface); }
+.ax .ax-grid input[type="date"]:not([type=checkbox]):not([type=radio]) { width: 132px; font-size: 12px; }
+.ax-grid .ax-no { width: 34px; color: var(--ink-3); text-align: center; }
+.ax-grid .ax-desc { min-width: 220px; }
+.ax-grid.is-plan td:nth-child(3) { width: 120px; }
+
+.ax-grid .ax-pct { width: 70px; padding: 0 6px; text-align: right; }
+.ax .ax-grid .ax-pct input:not([type=checkbox]):not([type=radio]) { text-align: right; padding: 0; }
+.ax-grid td.axc { position: relative; min-width: 16px; cursor: crosshair; background: var(--surface); touch-action: pan-y; user-select: none; }
+.ax-grid td.axc.odd { background: var(--surface-2); }
+.ax-grid td.axc.mend { border-right-color: var(--line-strong); }
+.ax-grid td.axc i { position: absolute; top: 8px; bottom: 8px; background: var(--actual); pointer-events: none; }
+.ax-grid td.axc:hover { box-shadow: inset 0 0 0 1px var(--actual); }
+.ax-grid.is-painting td.axc.sel { background: var(--actual-soft); }
+.ax-grid.is-erasing td.axc.sel { background: var(--bad-soft); }
+.ax-grid.is-erasing td.axc.sel i { opacity: .35; }
+.ax-grid tfoot td { padding: 3px 6px; font-size: 12px; background: var(--surface-2); white-space: nowrap; }
+.ax-grid tfoot .ax-cum { font-weight: 600; color: var(--actual); }
+.ax-grid .row-tools { padding: 0 4px; }
+.ax-total { margin: 8px 0 0; font-size: 14px; }
+.ax-total .is-ok { color: var(--ok); }
+.ax-warn { list-style: none; margin: 8px 0 0; padding: 8px 12px; background: var(--warn-soft); color: var(--warn); border-radius: var(--r); font-size: 13.5px; }
+.ax-warn li { display: flex; gap: 6px; align-items: flex-start; }
+.ax-warn .ic { flex: none; width: 15px; height: 15px; margin-top: 2px; }
+.ax .pp.ax-pay { max-width: none; }
+.ax-pay input { min-width: 0; }
+.ax-pay td:nth-child(2) input { min-width: 220px; }
+.ax-paysum .field-inline input { width: 80px; }
+.ax .ax-pay td:nth-child(3) input:not([type=checkbox]):not([type=radio]), .ax .ax-pay td:nth-child(4) input:not([type=checkbox]):not([type=radio]) { width: 80px; text-align: right; }
+.ax .ax-pay td:nth-child(5) input:not([type=checkbox]):not([type=radio]) { width: 130px; text-align: right; }
+.ax-pay tr.is-cur td { background: var(--actual-soft); }
+.ax-pay tfoot td { font-weight: 600; }
+.ax-paysum { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; padding: 12px; border: 1px solid var(--line); border-radius: var(--r); }
+.ax-dl { display: flex; flex-wrap: wrap; gap: 6px 22px; margin: 0; }
+.ax-dl div { display: flex; flex-direction: column; }
+.ax-dl dt { font-size: 12px; color: var(--ink-3); }
+.ax-dl dd { margin: 0; font-family: var(--font-num); font-size: 16px; }
+.ax-boxes, .ax-signs { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 10px; margin-bottom: 8px; }
+.ax-box { display: grid; grid-template-columns: 1fr auto; gap: 6px; padding: 10px; border: 1px solid var(--line); border-radius: var(--r); }
+.ax-box input { grid-column: 1; }
+.ax-box .ax-bh { font-weight: 600; }
+.ax-btools { grid-column: 2; grid-row: 1 / span 3; display: flex; flex-direction: column; gap: 2px; }
+.ax-slist { padding: 10px; border: 1px solid var(--line); border-radius: var(--r); }
+.ax-slist h4 { margin: 0 0 6px; font-size: 13.5px; }
+.ax-srow { display: flex; gap: 6px; margin-bottom: 6px; align-items: center; }
+.ax-srow input { flex: 1 1 auto; min-width: 0; }
+.ax-srow .ax-unit { flex: 0 0 130px; }
+.ax-grid td.ax-val { min-width: 120px; }
+.ax .ax-grid input[type="date"]:not([type=checkbox]):not([type=radio]) { width: 124px; }
+@media (max-width: 700px) { .modal-annex { max-width: none; } .ax-grid .ax-desc { min-width: 160px; } .ax-foot-l { display: none; } }
+.ax .ax-grid input.r:not([type=checkbox]):not([type=radio]) { text-align: right; }

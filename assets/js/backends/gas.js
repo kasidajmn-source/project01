@@ -119,6 +119,9 @@ export const gasBackend = {
   kGet: (projectId) => api('kGet', { projectId }),
   kSave: (o) => api('kSave', o),
   kIndexSave: (rows) => api('kIndexSave', { rows }),
+  // 1.0.19 ดึงดัชนีจาก Open API ของ สนค. ผ่านระบบหลังบ้าน (UrlFetchApp)
+  kIndexFetch: (months, overwrite = false) => api('kIndexFetch', { months, overwrite }),
+  kTpsoProbe: () => api('kTpsoProbe', {}),
   deleteDaily: (id) => api('deleteDaily', { id }),
   async uploadLibraryFile(file) {
     const base64 = await readAsBase64(file);

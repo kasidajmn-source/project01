@@ -165,7 +165,6 @@ export function renderLibrary(el) {
     if (p && (k === 'daily' || k === 'cdaily')) { chooseDailySource(p, k, day); return; }
     // 1.0.17 ป้ายโครงการ: หน้าต่างทำป้าย (ข้อมูลจากโครงการ)
     if (k === 'sign') { openSignMaker(p); return; }
-    if (k === 'pay' && p && !(p.installments || []).length) toast('โครงการนี้ยังไม่มีตารางงวดงาน — ใส่ได้ที่ ตั้งค่าโครงการ › งวดงานและแผนการเบิกจ่าย (ระบบจะคำนวณราคาต่องวดให้)', 'info', 7000);
     const dy = p && DAILY_FORMS.includes(k) ? store.dailyAt(p.id, day) : null;
     openForm(k, { p, daily: dy, date: day, to: day });
   }));

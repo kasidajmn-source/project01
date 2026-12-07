@@ -1,7 +1,7 @@
 // แท็บ BOQ: ดู / แก้ไข / นำเข้า / ส่งออก
 import { store } from '../store.js';
-import { amount, unitPrice, boqTotal, num, PRICE_BASIS, METHODS, isAutoItem, itemRatioFn, attendDays, todayISO } from '../calc.js';
-import { esc, fmt, icon, emptyState, toast, confirmBox, promptBox, setBusy, guard, uid, menu } from '../ui.js';
+import { amount, unitPrice, boqTotal, num, PRICE_BASIS, METHODS, isAutoItem, itemRatioFn, attendDays, todayISO, dayOf, dayToIso } from '../calc.js';
+import { esc, fmt, icon, emptyState, toast, confirmBox, promptBox, setBusy, guard, uid, menu, openModal } from '../ui.js';
 import { openBoqImport } from './boq-import.js';
 import { renderPlan } from './tab-plan.js';
 import { exportWorkbook, parseDelimited } from '../excel.js';
@@ -9,6 +9,107 @@ import { exportWorkbook, parseDelimited } from '../excel.js';
 let closeImportTip = null;
 
 const st = { pid: null, editing: false, draft: [] };
+
+// ---------- 1.0.19 เทียบยอด BOQ กับมูลค่าสัญญา + ค่าใช้จ่ายที่ไม่รวม Factor F ----------
+/** หมวดของรายการที่เติมจากส่วนต่าง (ค่าเครื่องจักร ค่าเดินทาง ค่าที่พัก ฯลฯ ที่ไม่คิด Factor F) */
+export const EXTRA_GROUP = 'ค่าใช้จ่ายที่ไม่รวม Factor F';
+const EXTRA_SUGGEST = ['ค่าเครื่องจักร', 'ค่าเดินทาง', 'ค่าที่พัก', 'ค่าเบี้ยเลี้ยง', 'ค่าดำเนินการและค่าใช้จ่ายทั่วไป', 'ค่าประกันภัย', 'ค่าขนส่ง'];
+const r2 = (v) => Math.round((Number(v) || 0) * 100) / 100;
+/** สถานะยอด: ok = ตรง (ต่างไม่เกิน 1 บาท) · under = BOQ น้อยกว่าสัญญา · over = BOQ เกินสัญญา · nocv = ไม่มีมูลค่าสัญญา */
+export function boqCheck(p, total) {
+  const cv = num(p.contractValue);
+  if (!cv) return { state: 'nocv', cv: 0, total: r2(total), diff: 0 };
+  const diff = r2(cv - total);
+  return { state: Math.abs(diff) <= 1 ? 'ok' : diff > 0 ? 'under' : 'over', cv, total: r2(total), diff };
+}
+function reconHtml(p, total, earned, { edit = false, canEdit = false } = {}) {
+  const c = boqCheck(p, total);
+  const base = c.cv || c.total;
+  const fig = (label, v, cls = '', sub = '') => `<div class="br-fig ${cls}"><span>${label}</span><b class="num">${fmt.money(v)}</b>${sub ? `<small>${sub}</small>` : ''}</div>`;
+  const msg = c.state === 'ok' ? `<p class="br-msg is-ok">${icon('check')}ยอด BOQ ตรงกับมูลค่าสัญญา</p>`
+    : c.state === 'nocv' ? `<p class="br-msg">${icon('alert')}ยังไม่ได้ใส่มูลค่าสัญญาในตั้งค่าโครงการ — ใส่แล้วระบบจะเทียบยอดให้</p>`
+      : c.state === 'under' ? `<p class="br-msg is-warn">${icon('alert')}<span>ยอด BOQ น้อยกว่ามูลค่าสัญญา <b class="num">${fmt.money(c.diff)}</b> บาท — ถ้าเป็นค่าใช้จ่ายที่ไม่รวม Factor F (ค่าเครื่องจักร ค่าเดินทาง ค่าที่พัก ฯลฯ) ใส่เป็นรายการพร้อมจำนวนเงินและช่วงเวลาที่แบ่งจ่าย เพื่อให้แผนงานและผลงานครบทั้งสัญญา${canEdit ? ` <button type="button" class="btn btn-sm" data-act="extras">${icon('plus')}เติมส่วนต่าง</button>` : ''}</span></p>
+        ${c.total && c.cv / c.total > 1.03 && c.cv / c.total < 1.6 ? `<p class="br-msg br-f">${icon('info')}<span>มูลค่าสัญญา ÷ ยอด BOQ ≈ <b class="num">${(c.cv / c.total).toFixed(4)}</b> — ถ้าราคาใน BOQ เป็นราคาต้นทุน (ปร.4) ที่ยังไม่คูณ Factor F ให้คูณ Factor F ก่อน${canEdit ? ` <button type="button" class="btn btn-sm" data-act="factor">คูณ Factor F ให้ราคาต่อหน่วย</button>` : ''}</span></p>` : ''}`
+        : `<p class="br-msg is-bad">${icon('alert')}<span>ยอด BOQ เกินมูลค่าสัญญา <b class="num">${fmt.money(-c.diff)}</b> บาท — ตรวจราคาต่อหน่วย ปริมาณ หรือภาษีมูลค่าเพิ่มที่ซ้ำ${canEdit ? ` <button type="button" class="btn btn-sm" data-act="extras">${icon('edit')}ดูค่าใช้จ่ายที่ไม่รวม F</button>` : ''}</span></p>`;
+  return `<div class="boq-recon br-${c.state}" id="boq-recon">
+    <div class="br-figs">
+      ${fig('มูลค่าสัญญา', c.cv)}
+      ${fig('ยอด BOQ', c.total, '', c.cv ? `${((c.total / c.cv) * 100).toFixed(2)}% ของสัญญา` : '')}
+      ${fig(c.diff >= 0 ? 'ยังไม่อยู่ใน BOQ' : 'BOQ เกินสัญญา', Math.abs(c.diff), c.state === 'ok' || c.state === 'nocv' ? '' : c.state === 'under' ? 'is-warn' : 'is-bad')}
+      ${edit ? '' : `${fig('ผลงานที่ทำแล้ว', earned, '', base ? `${((earned / base) * 100).toFixed(2)}%` : '')}${fig('มูลค่างานคงเหลือ', Math.max(0, base - earned), 'is-main', c.cv ? 'เทียบมูลค่าสัญญา' : 'เทียบยอด BOQ')}`}
+    </div>
+    ${msg}
+  </div>`;
+}
+
+/** หน้าต่างเติมส่วนต่าง: รายการไม่รวม F + จำนวนเงิน + ช่วงเวลาที่แบ่งจ่าย → เป็นรายการ BOQ หมวด EXTRA_GROUP (มีแผนเวลา) */
+function openExtras(p, draft, onApply) {
+  const others = draft.filter((d) => d.group !== EXTRA_GROUP);
+  const baseTotal = r2(others.reduce((a, i) => a + amount(i, 'total'), 0));
+  const cv = num(p.contractValue);
+  const need = r2(cv - baseTotal);
+  const today = todayISO();
+  let rows = draft.filter((d) => d.group === EXTRA_GROUP).map((d) => ({
+    id: d.id, desc: d.desc, amount: r2(amount(d, 'total')), from: d.ps ? dayToIso(p, num(d.ps)) : p.startDate || today, to: d.pe ? dayToIso(p, num(d.pe)) : p.endDate || today, auto: d.auto === 'off' ? 'off' : 'attend',
+  }));
+  if (!rows.length) rows = [{ id: '', desc: '', amount: need > 0 ? need : '', from: p.startDate || today, to: p.endDate || today, auto: 'attend' }];
+  const sum = () => r2(rows.reduce((a, r) => a + (num(r.amount) || 0), 0));
+  const m = openModal({
+    title: 'ค่าใช้จ่ายที่ไม่รวม Factor F (เติมส่วนต่างให้ครบมูลค่าสัญญา)',
+    size: 'lg',
+    body: `<div class="bx">
+      <div class="br-figs bx-figs"><div class="br-fig"><span>มูลค่าสัญญา</span><b class="num">${fmt.money(cv)}</b></div><div class="br-fig"><span>ยอด BOQ (ไม่รวมหมวดนี้)</span><b class="num">${fmt.money(baseTotal)}</b></div><div class="br-fig is-warn"><span>ส่วนต่างที่ต้องเติม</span><b class="num">${fmt.money(need)}</b></div></div>
+      <p class="hint">ใส่แต่ละรายการตามสัญญา พร้อมช่วงเวลาที่จะแบ่งจ่าย — ระบบกระจายมูลค่าเท่า ๆ กันในช่วงนั้นสำหรับแผนงาน (S-Curve) และคิดผลงานตามการเข้างานหรือปริมาณที่บันทึก</p>
+      <div class="table-wrap"><table class="pp bx-tab"><thead><tr><th>รายการ</th><th class="r">จำนวนเงิน (บาท)</th><th>แบ่งจ่ายตั้งแต่</th><th>ถึง</th><th>คิดผลงาน</th><th></th></tr></thead><tbody id="bx-body"></tbody></table></div>
+      <datalist id="bx-sug">${EXTRA_SUGGEST.map((x) => `<option value="${esc(x)}">`).join('')}</datalist>
+      <div class="row-actions"><button type="button" class="btn btn-sm" data-act="bx-add">${icon('plus')}เพิ่มรายการ</button></div>
+      <p class="bx-sum" id="bx-sum" role="status"></p>
+    </div>`,
+    footer: '<button class="btn" data-close>ยกเลิก</button><button class="btn btn-primary" data-act="bx-ok">ใส่ลงใน BOQ</button>',
+  });
+  const body = m.el.querySelector('#bx-body');
+  const draw = () => {
+    body.innerHTML = rows.map((r, i) => `<tr>
+      <td><input data-bx="desc" data-i="${i}" value="${esc(r.desc)}" list="bx-sug" placeholder="เช่น ค่าเครื่องจักร" aria-label="ชื่อรายการ"></td>
+      <td><input data-bx="amount" data-i="${i}" value="${esc(r.amount === '' ? '' : fmt.money(r.amount))}" inputmode="decimal" class="r" aria-label="จำนวนเงิน"></td>
+      <td><input type="date" data-bx="from" data-i="${i}" value="${esc(r.from)}" aria-label="แบ่งจ่ายตั้งแต่"></td>
+      <td><input type="date" data-bx="to" data-i="${i}" value="${esc(r.to)}" aria-label="แบ่งจ่ายถึง"></td>
+      <td><select data-bx="auto" data-i="${i}" aria-label="วิธีคิดผลงาน"><option value="attend"${r.auto !== 'off' ? ' selected' : ''}>ตามการเข้างาน/เวลา</option><option value="off"${r.auto === 'off' ? ' selected' : ''}>ตามปริมาณที่บันทึก</option></select></td>
+      <td class="row-tools"><button type="button" class="btn btn-sm btn-ghost" data-bx-fill="${i}" title="ใส่ส่วนต่างที่เหลือทั้งหมดให้รายการนี้">ใส่ส่วนที่เหลือ</button><button type="button" class="icon-btn danger" data-bx-del="${i}" aria-label="ลบรายการ">${icon('trash')}</button></td></tr>`).join('');
+    sumLine();
+  };
+  const sumLine = () => {
+    const left = r2(need - sum());
+    m.el.querySelector('#bx-sum').innerHTML = `รวมที่ใส่ <b class="num">${fmt.money(sum())}</b> บาท · ${Math.abs(left) <= 1 ? `<span class="is-ok">${icon('check')}ครบมูลค่าสัญญาแล้ว</span>` : left > 0 ? `<span class="is-warn">ยังขาดอีก <b class="num">${fmt.money(left)}</b> บาท</span>` : `<span class="is-bad">เกินมูลค่าสัญญา <b class="num">${fmt.money(-left)}</b> บาท</span>`}`;
+  };
+  draw();
+  body.addEventListener('change', (e) => {
+    const t = e.target; const i = +t.dataset.i; if (!t.dataset.bx || !rows[i]) return;
+    if (t.dataset.bx === 'amount') { const v = num(t.value); rows[i].amount = t.value.trim() === '' ? '' : r2(v); t.value = rows[i].amount === '' ? '' : fmt.money(rows[i].amount); sumLine(); return; }
+    rows[i][t.dataset.bx] = t.value;
+  });
+  body.addEventListener('input', (e) => { const t = e.target; if (t.dataset.bx === 'desc' && rows[+t.dataset.i]) rows[+t.dataset.i].desc = t.value; });
+  m.el.addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.act === 'bx-add') { const left = r2(need - sum()); rows.push({ id: '', desc: '', amount: left > 0 ? left : '', from: p.startDate || today, to: p.endDate || today, auto: 'attend' }); draw(); body.querySelector(`[data-i="${rows.length - 1}"][data-bx="desc"]`)?.focus(); return; }
+    if (b.dataset.bxFill != null) { const i = +b.dataset.bxFill; const left = r2(need - (sum() - (num(rows[i].amount) || 0))); rows[i].amount = left > 0 ? left : 0; draw(); return; }
+    if (b.dataset.bxDel != null) { rows.splice(+b.dataset.bxDel, 1); draw(); return; }
+    if (b.dataset.act === 'bx-ok') {
+      const ok = rows.filter((r) => String(r.desc || '').trim() || num(r.amount) > 0);
+      const bad = ok.findIndex((r) => !String(r.desc || '').trim() || !(num(r.amount) > 0));
+      if (bad >= 0) { toast(`แถวที่ ${bad + 1}: ใส่ชื่อรายการและจำนวนเงินมากกว่า 0`, 'bad'); return; }
+      const badDate = ok.findIndex((r) => !r.from || !r.to || r.to < r.from);
+      if (badDate >= 0) { toast(`แถวที่ ${badDate + 1}: ช่วงเวลาไม่ถูกต้อง`, 'bad'); return; }
+      const items = ok.map((r, i) => ({
+        id: r.id || '', group: EXTRA_GROUP, no: `F${i + 1}`, desc: String(r.desc).trim(), unit: 'งาน', qty: 1, mat: r2(num(r.amount)), labor: 0, weight: '',
+        auto: r.auto === 'off' ? 'off' : 'attend',
+        ps: p.startDate ? Math.max(1, dayOf(p, r.from)) : '', pe: p.startDate ? Math.max(1, dayOf(p, r.to)) : '',
+      }));
+      m.close();
+      onApply(items);
+    }
+  });
+}
 
 export function renderBoq(host, ctx, sub = '') {
   const { p } = ctx;
@@ -72,6 +173,8 @@ function renderView(el, ctx) {
   const cols = showW ? 11 : 10;
   const att = store.attendanceOf(p.id);
   const rf = itemRatioFn(p, items, a.cum, att, todayISO());
+  const moneyTotal = boqTotal(items, 'total');
+  const earned = items.reduce((s, i) => s + amount(i, 'total') * rf(i), 0);
   const autos = usesBoq(p) ? items.filter(isAutoItem) : [];
 
   el.innerHTML = `
@@ -87,6 +190,7 @@ function renderView(el, ctx) {
       <button class="btn btn-primary" data-act="edit">${icon('edit')}แก้ไข BOQ</button>` : `<button class="btn" data-act="export">${icon('download')}ส่งออก Excel</button>`}
     </div>
   </div>
+  ${reconHtml(p, moneyTotal, earned, { canEdit })}
   <section class="panel panel-flush">
     <div class="table-wrap">
       <table class="boq">
@@ -135,9 +239,36 @@ function renderView(el, ctx) {
 
 function bindView(el, ctx) {
   el.querySelector('[data-act="edit"]')?.addEventListener('click', () => startEdit(el, ctx));
+  el.querySelector('#boq-recon [data-act="factor"]')?.addEventListener('click', async () => {
+    const draft = store.boqOf(ctx.p.id).map((x) => ({ ...x }));
+    const next = await askFactor(ctx.p, draft);
+    if (next) { startEdit(el, ctx, next); toast('คูณ Factor F แล้ว — ตรวจทานแล้วกด "บันทึก BOQ"', 'info', 5000); }
+  });
+  el.querySelector('#boq-recon [data-act="extras"]')?.addEventListener('click', () => {
+    const draft = store.boqOf(ctx.p.id).map((x) => ({ ...x }));
+    openExtras(ctx.p, draft, (extras) => { startEdit(el, ctx, mergeExtras(draft, extras)); toast('ใส่ค่าใช้จ่ายที่ไม่รวม F แล้ว — ตรวจทานแล้วกด "บันทึก BOQ"', 'info', 5000); });
+  });
   el.querySelector('[data-act="import"]')?.addEventListener('click', () => openBoqImport({ mode: 'file', onDone: (items, how) => importDone(el, ctx, items, how) }));
   el.querySelector('[data-act="paste"]')?.addEventListener('click', () => openBoqImport({ mode: 'paste', onDone: (items, how) => importDone(el, ctx, items, how) }));
   el.querySelector('[data-act="export"]')?.addEventListener('click', () => exportBoq(ctx));
+}
+
+/** คูณ Factor F ให้ค่าวัสดุและค่าแรงต่อหน่วยของทุกรายการ (ยกเว้นหมวดที่ไม่รวม F) */
+async function askFactor(p, draft) {
+  const base = draft.filter((d) => d.group !== EXTRA_GROUP);
+  const ex = draft.filter((d) => d.group === EXTRA_GROUP).reduce((a, i) => a + amount(i, 'total'), 0);
+  const tot = base.reduce((a, i) => a + amount(i, 'total'), 0);
+  const guess = tot ? (num(p.contractValue) - ex) / tot : 1;
+  const v = await promptBox({ title: 'คูณ Factor F', label: 'Factor F (เช่น 1.2726 ตามตาราง Factor F ของสัญญา)', value: guess > 0 ? guess.toFixed(4) : '1.0000', ok: 'คูณราคาต่อหน่วย' });
+  if (v == null) return null;
+  const f = num(v);
+  if (!(f > 0.5 && f < 3)) { toast('Factor F ควรอยู่ระหว่าง 0.5–3', 'bad'); return null; }
+  return draft.map((d) => (d.group === EXTRA_GROUP ? d : { ...d, mat: d.mat === '' ? '' : r2(num(d.mat) * f), labor: d.labor === '' ? '' : r2(num(d.labor) * f) }));
+}
+
+/** แทนรายการหมวด EXTRA_GROUP เดิมด้วยชุดใหม่ (ต่อท้าย BOQ) */
+function mergeExtras(draft, extras) {
+  return [...draft.filter((d) => d.group !== EXTRA_GROUP), ...extras];
 }
 
 function importDone(el, ctx, items, how) {
@@ -179,7 +310,7 @@ function renderEdit(el, ctx) {
   const groups = [...new Set(st.draft.map((d) => d.group).filter(Boolean))];
   el.innerHTML = `
   <div class="toolbar sticky-bar">
-    <div class="tb-info">กำลังแก้ไข <b>${st.draft.length}</b> รายการ <span class="sep"></span> ยอดรวม <b class="num" id="be-total"></b> บาท</div>
+    <div class="tb-info">กำลังแก้ไข <b>${st.draft.length}</b> รายการ <span class="sep"></span> ยอดรวม <b class="num" id="be-total"></b> บาท <span class="sep"></span> <span id="be-left"></span></div>
     <div class="tb-actions">
       <button class="btn" data-act="cancel">ยกเลิก</button>
       <button class="btn btn-primary" data-act="save">${icon('check')}บันทึก BOQ</button>
@@ -203,6 +334,8 @@ function renderEdit(el, ctx) {
     <button class="btn" data-act="add">${icon('plus')}เพิ่มรายการ</button>
     <button class="btn" data-act="addgroup">${icon('plus')}เพิ่มหมวดงาน</button>
     ${showW ? `<button class="btn" data-act="autow">คำนวณน้ำหนักจากมูลค่า</button>` : ''}
+    <button class="btn" data-act="extras">${icon('plus')}ค่าใช้จ่ายที่ไม่รวม Factor F / เติมส่วนต่าง</button>
+    <button class="btn btn-ghost" data-act="factor">คูณ Factor F</button>
     <button class="btn btn-ghost" data-act="import">${icon('upload')}นำเข้าเพิ่มจากไฟล์</button>
   </div>`;
   drawRows(el, ctx);
@@ -232,6 +365,15 @@ function renderEdit(el, ctx) {
     st.draft.forEach((i) => { i.weight = +((amount(i, basis) / tot) * 100).toFixed(4); });
     drawRows(el, ctx);
   });
+  el.querySelector('[data-act="factor"]').addEventListener('click', async () => {
+    const next = await askFactor(p, st.draft);
+    if (next) { st.draft = next; renderEdit(el, ctx); toast('คูณ Factor F แล้ว — ตรวจทานแล้วกด "บันทึก BOQ"', 'info', 5000); }
+  });
+  el.querySelector('[data-act="extras"]').addEventListener('click', () => openExtras(p, st.draft, (extras) => {
+    st.draft = mergeExtras(st.draft, extras);
+    renderEdit(el, ctx);
+    toast('ใส่ค่าใช้จ่ายที่ไม่รวม F แล้ว — ตรวจทานแล้วกด "บันทึก BOQ"', 'info', 5000);
+  }));
   el.querySelector('[data-act="import"]').addEventListener('click', () => openBoqImport({
     mode: 'file',
     onDone: (items) => { st.draft.push(...items); renderEdit(el, ctx); toast(`เพิ่ม ${items.length} รายการ`, 'info'); },
@@ -341,6 +483,12 @@ function focusCell(el, i, f) {
 function updateTotal(el, p) {
   const t = el.querySelector('#be-total');
   if (t) t.textContent = fmt.money(st.draft.reduce((s, i) => s + amount(i, p.priceBasis || 'total'), 0));
+  const l = el.querySelector('#be-left');
+  if (l) {
+    const c = boqCheck(p, st.draft.reduce((s, i) => s + amount(i, 'total'), 0));
+    l.className = `be-left br-${c.state}`;
+    l.innerHTML = c.state === 'nocv' ? 'ยังไม่มีมูลค่าสัญญา' : c.state === 'ok' ? `${icon('check')}ตรงกับมูลค่าสัญญา` : c.state === 'under' ? `คงเหลือจากมูลค่าสัญญา <b class="num">${fmt.money(c.diff)}</b>` : `เกินมูลค่าสัญญา <b class="num">${fmt.money(-c.diff)}</b>`;
+  }
 }
 
 async function save(el, ctx, btn) {
