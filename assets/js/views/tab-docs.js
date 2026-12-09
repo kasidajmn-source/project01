@@ -157,7 +157,14 @@ async function loadThumbs(root, files) {
     const u = await store.thumbUrl(f);
     if (!u) continue;
     if (u.startsWith('blob:')) urls.push(u);
-    img.onerror = () => { img.replaceWith(document.createRange().createContextualFragment(fileBadge(f))); };
+    const badge = () => { img.replaceWith(document.createRange().createContextualFragment(fileBadge(f))); };
+    // 1.0.21 รูปย่อของ Drive ไม่ขึ้น → ดึงรูปผ่านระบบแทน
+    img.onerror = async () => {
+      img.onerror = badge;
+      if (!/^image\//.test(f.mime || '')) { badge(); return; }
+      const d = await store.photoSrc(f, { max: 480, thumb: true }).catch(() => '');
+      if (d && d.startsWith('data:')) img.src = d; else badge();
+    };
     img.src = u;
   }
   onCleanup(() => urls.forEach((u) => URL.revokeObjectURL(u)));

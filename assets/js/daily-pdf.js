@@ -234,7 +234,7 @@ export function mountFormPreview(host, p, d) {
   // รูปของรายงานในช่องภาพประกอบ
   dailyPhotos(d).forEach(async ([i, f]) => {
     try {
-      const u = await store.thumbUrl(f);
+      const u = await store.photoSrc(f, { max: 1000 }); // 1.0.21 ไม่พึ่งรูปย่อของ Drive (เบราว์เซอร์กันคุกกี้แล้วรูปไม่ขึ้น)
       const cell = doc.querySelector(`.sheets [data-photo="${i}"]`);
       if (!u || !cell || cell.querySelector('img') || !/^(blob:|data:image\/|https:)/.test(u)) return;
       const img = doc.createElement('img');

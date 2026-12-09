@@ -56,7 +56,7 @@ var CONFIG = {
   MAIL_RESERVE: 15,
 };
 
-var VERSION = '1.0.20';
+var VERSION = '1.0.21';
 var LIBRARY_FOLDER = 'คลังแบบฟอร์มและระเบียบ';
 var DAILY_FILE_CATEGORY = 'รูปถ่ายความคืบหน้า';
 var SUB_FILE_CATEGORY = 'เอกสารแนบเรื่องขออนุมัติ';
@@ -764,7 +764,12 @@ var ACTIONS = {
     if (!R_().canView(p, ctx.me)) forbid_();
     if (!/^image\//.test(String(rec.mime || ''))) fail_('ดึงได้เฉพาะไฟล์รูปภาพ', 'invalid');
     if ((+rec.size || 0) > 10 * 1048576) fail_('รูปใหญ่เกิน 10 MB', 'invalid');
-    var blob = DriveApp.getFileById(rec.driveId).getBlob();
+    var file = DriveApp.getFileById(rec.driveId);
+    // 1.0.21 thumb: รูปย่อจาก Drive (เร็ว ใช้ในรายการรูป) — ยังไม่มีรูปย่อ ส่งรูปเต็มแทน
+    if (b.thumb) {
+      try { var tb = file.getThumbnail(); if (tb && tb.getBytes().length) return { id: rec.id, mime: String(tb.getContentType() || 'image/png'), base64: Utilities.base64Encode(tb.getBytes()), thumb: true }; } catch (e) { /* ใช้รูปเต็ม */ }
+    }
+    var blob = file.getBlob();
     var bytes = blob.getBytes();
     if (bytes.length > 10 * 1048576) fail_('รูปใหญ่เกิน 10 MB', 'invalid');
     return { id: rec.id, mime: String(blob.getContentType() || rec.mime), base64: Utilities.base64Encode(bytes) };

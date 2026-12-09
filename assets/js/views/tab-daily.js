@@ -323,11 +323,18 @@ async function makePdf(p, d, { sign = '' } = {}) {
 function loadThumbs(el, files) {
   el.querySelectorAll('[data-thumb]').forEach(async (img) => {
     const f = files.find((x) => x.id === img.dataset.thumb);
-    img.addEventListener('error', () => {
+    // 1.0.21 รูปย่อของ Drive ไม่ขึ้น (กันคุกกี้/คนละบัญชี) → ดึงรูปผ่านระบบแทน · ยังไม่ได้ → ป้ายชื่อไฟล์
+    const giveUp = () => {
       const ph = document.createElement('span');
       ph.className = 'fthumb-ph';
       ph.innerHTML = `${icon('image')}<small>${esc(f?.name || 'รูปถ่าย')}</small>`;
       img.replaceWith(ph);
+    };
+    img.addEventListener('error', async () => {
+      if (img.dataset.fb || !f) { giveUp(); return; }
+      img.dataset.fb = '1';
+      const u = await store.photoSrc(f, { max: 480, thumb: true }).catch(() => '');
+      if (u && u.startsWith('data:')) { img.addEventListener('error', giveUp, { once: true }); img.src = u; } else giveUp();
     }, { once: true });
     try { const u = await store.thumbUrl(f); if (u) img.src = u; } catch { /* ignore */ }
   });

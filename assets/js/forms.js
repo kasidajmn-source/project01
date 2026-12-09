@@ -1648,8 +1648,16 @@ export function openForm(kind, ctx = {}) {
     try { const rec = await w.ptSaveDoc((t) => { if (m) m.textContent = `${t}…`; }); if (m) m.textContent = `บันทึกไฟล์ "${rec?.name || 'PDF'}" ในแท็บเอกสารแล้ว`; } catch (e) { if (m) m.textContent = `บันทึกเข้าเอกสารไม่สำเร็จ: ${e.message}`; }
   }));
   const photos = kind === 'cdaily' || kind === 'daily' ? dailyPhotos(ctx.daily) : [];
+  // 1.0.21 รูปจากระบบ: ดึงเนื้อรูปผ่านระบบแล้วย่อเป็น data URL (รูปย่อของ Google Drive ไม่ขึ้นในหน้าต่างนี้ถ้าเบราว์เซอร์กันคุกกี้/ไม่ได้ล็อกอินบัญชีเจ้าของไฟล์)
   const fillPhotos = () => photos.forEach(async ([i, f]) => {
-    try { const u = await store.thumbUrl(f); if (u && w.ptForm) w.ptForm.setPhoto(i, u); } catch { /* ไม่มีรูปก็กรอกเองได้ */ }
+    const cell = () => w.document.querySelectorAll('.sheets [data-photo]')[i];
+    const hint = (t) => { const h = cell()?.querySelector('.ph-hint'); if (h) { if (!h.dataset.orig) h.dataset.orig = h.textContent; h.textContent = t || h.dataset.orig; } };
+    if (cell() && !cell().classList.contains('has-img')) hint('กำลังโหลดรูปจากระบบ…');
+    try {
+      const u = await store.photoSrc(f, { max: 1600 });
+      if (w.closed) return;
+      if (u && w.ptForm) { w.ptForm.setPhoto(i, u); hint(''); } else hint('โหลดรูปไม่ได้ — คลิกเพื่อเลือกรูป หรือลากรูปมาวาง');
+    } catch { if (!w.closed) hint('โหลดรูปไม่ได้ — คลิกเพื่อเลือกรูป หรือลากรูปมาวาง'); }
   });
   let done = false;
   const ready = () => {

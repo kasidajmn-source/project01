@@ -155,9 +155,9 @@ export const gasBackend = {
   /** 1.0.15 แปลงหน้าแบบฟอร์ม (HTML) เป็น PDF บน Google แล้วเก็บในหมวดรายงานประจำวัน */
   htmlToPdf: (o) => api('dailyPdf', o, { timeout: 300000 }),
   /** 1.0.15 เนื้อรูปภาพจาก Drive (ใส่ในไฟล์ PDF รายงานประจำวัน) */
-  async fileBlob(rec) {
+  async fileBlob(rec, { thumb = false } = {}) {
     if (!rec?.driveId) return null;
-    const r = await api('fileData', { id: rec.id }, { timeout: 120000 });
+    const r = await api('fileData', thumb ? { id: rec.id, thumb: true } : { id: rec.id }, { timeout: 120000 });
     if (!r?.base64) return null;
     const bin = atob(r.base64);
     const bytes = new Uint8Array(bin.length);

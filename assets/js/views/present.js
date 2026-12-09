@@ -98,7 +98,11 @@ export function startPresentation(rows, pf) {
       if (s.photo) {
         const url = await store.thumbUrl(s.photo);
         const img = stage.querySelector('.slp-photo img');
-        if (img && url) { img.src = url; img.onerror = () => img.parentElement.remove(); } else img?.parentElement.remove();
+        if (img && url) {
+          // 1.0.21 รูปย่อของ Drive ไม่ขึ้น → ดึงรูปผ่านระบบแทน
+          img.onerror = async () => { img.onerror = () => img.parentElement?.remove(); const d = await store.photoSrc(s.photo, { max: 1600 }).catch(() => ''); if (d && d.startsWith('data:')) img.src = d; else img.parentElement?.remove(); };
+          img.src = url;
+        } else img?.parentElement.remove();
       }
     }
   };

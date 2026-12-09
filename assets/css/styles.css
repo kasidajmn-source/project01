@@ -890,12 +890,12 @@ a.cmp-row:hover .cmp-name b { text-decoration: underline; }
 .gt-nums { display: flex; flex-direction: column; align-items: flex-end; padding: 4px 18px 4px 8px; font-size: 12px; line-height: 1.35; font-variant-numeric: tabular-nums; }
 .gt-nums span { color: var(--ink-3); }
 .gt-nums b { font-weight: 600; }
-.plan-edit .in-day { width: 84px !important; text-align: right; }
-.plan-edit input[type=date] { width: 150px !important; }
-.plan-edit td { padding-top: 5px; padding-bottom: 5px; }
-.plan-edit tr.grp td { background: var(--surface-2); }
-.plan-edit tr.grp input { height: 32px !important; }
-.plan-edit [data-span].is-bad { color: var(--bad); }
+.boq.plan-edit .in-day { width: 84px !important; text-align: right; }
+.boq.plan-edit input[type=date] { width: 150px !important; }
+.boq.plan-edit td { padding-top: 5px; padding-bottom: 5px; }
+.boq.plan-edit tr.grp td { background: var(--surface-2); }
+.boq.plan-edit tr.grp input { height: 32px !important; }
+.boq.plan-edit [data-span].is-bad { color: var(--bad); }
 
 /* ---------- สมาชิกและสิทธิ์ ---------- */
 .mem-grid { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 16px; }
@@ -2672,3 +2672,17 @@ table.boq .c-desc .tag-auto { display: table; margin: 3px 0 0; }
 .ti-main .ti-left { color: var(--warn); }
 .ti-acts { display: flex; gap: 6px; flex-wrap: wrap; }
 .btn.danger { color: var(--bad); }
+
+/* ---------- 1.0.20 แก้แผนงาน BOQ แบบตารางแผนงาน ---------- */
+.pe-grid tr.grp td { background: var(--surface-2); }
+.pe-grid .pe-desc { padding: 0 8px; max-width: 320px; min-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pe-grid td .btn-sm { margin: 2px 6px; white-space: nowrap; }
+.pe-grid [data-span] { padding: 0 8px; }
+.pe-grid [data-span].is-warn { color: var(--warn); }
+.pe-grid [data-span].is-bad { color: var(--bad); font-weight: 600; }
+.ax .pe-grid input.pe-dur:not([type=checkbox]):not([type=radio]) { width: 72px; text-align: right; }
+.pe-grid td.axc.out { background-image: repeating-linear-gradient(135deg, transparent 0 4px, var(--line) 4px 5px); }
+.pe-grid td.axc.is-grp { cursor: default; }
+.pe-grid td.axc.is-grp i { background: var(--ink-3); opacity: .45; top: 11px; bottom: 11px; }
+.pe-grid td.axc.is-grp:hover { box-shadow: none; }
+.pe-grid.is-painting td.axc.sel { background: var(--actual-soft); }

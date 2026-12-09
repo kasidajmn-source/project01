@@ -11,6 +11,7 @@ import { analyze, sortUpdates, progressAt } from './calc.js';
 import { uid } from './ui.js';
 import { conf, saveConf, readJSON, writeJSON } from './config.js';
 import { gasBackend } from './backends/gas.js';
+import { shrinkImage } from './pdf.js';
 import { spBackend } from './backends/sharepoint.js';
 import { odBackend } from './backends/onedrive.js';
 
@@ -142,6 +143,8 @@ const analysisCache = new Map();
 const attendCache = new Map();
 /** รูปที่อัปโหลดในเครื่องนี้ระหว่างใช้งาน (รหัสไฟล์ → Blob) — ใช้ใส่รูปในไฟล์ PDF โดยไม่ต้องดาวน์โหลดกลับ */
 const blobCache = new Map();
+/** 1.0.21 รูปที่แปลงเป็น data URL แล้ว (ใช้ซ้ำในแบบฟอร์ม/รายงาน/รูปย่อ) */
+const photoCache = new Map();
 
 export const store = {
   data: emptyData(),
@@ -1040,6 +1043,26 @@ export const store = {
       }
     } catch { /* ใช้รูปย่อแทน */ }
     return null;
+  },
+  /** 1.0.21 รูปที่แสดงได้แน่นอนในทุกเบราว์เซอร์ (แบบฟอร์ม รายงาน หน้าต่างพิมพ์ และรูปย่อที่โหลดไม่ขึ้น)
+   *  ดึงเนื้อรูปผ่านระบบ (ไม่พึ่งการล็อกอิน Google/คุกกี้ในเบราว์เซอร์) แล้วย่อเป็น data URL · thumb = ขอรูปย่อจากระบบเพื่อความเร็ว · ไม่ได้ = รูปย่อเดิม */
+  async photoSrc(rec, { max = 1600, thumb = false } = {}) {
+    if (!rec) return '';
+    const key = `${rec.id}|${max}|${thumb ? 't' : ''}`;
+    if (photoCache.has(key)) return photoCache.get(key);
+    let out = '';
+    try {
+      let b = null;
+      if (thumb && !rec.localBlob && this.mode === 'gas' && !this.serverOutdated('1.0.21')) b = await this.backend.fileBlob(rec, { thumb: true }).catch(() => null);
+      if (!b) b = await this.fileBlob(rec);
+      if (b && /^image\//.test(b.type || '')) out = await shrinkImage(b, max);
+    } catch { /* ใช้รูปย่อแทน */ }
+    if (out) {
+      photoCache.set(key, out);
+      while (photoCache.size > 80) photoCache.delete(photoCache.keys().next().value);
+      return out;
+    }
+    try { return await this.thumbUrl(rec); } catch { return ''; }
   },
   async thumbUrl(rec) {
     if (rec.localBlob) {
