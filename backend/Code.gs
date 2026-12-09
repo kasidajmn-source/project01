@@ -56,7 +56,7 @@ var CONFIG = {
   MAIL_RESERVE: 15,
 };
 
-var VERSION = '1.0.19';
+var VERSION = '1.0.20';
 var LIBRARY_FOLDER = 'คลังแบบฟอร์มและระเบียบ';
 var DAILY_FILE_CATEGORY = 'รูปถ่ายความคืบหน้า';
 var SUB_FILE_CATEGORY = 'เอกสารแนบเรื่องขออนุมัติ';
@@ -67,7 +67,12 @@ var SCHEMA = {
     'startDate', 'endDate', 'contractValue', 'description', 'progressMethod', 'priceBasis', 'allowOver', 'planMode',
     'planPoints', 'docCategories', 'folderId', 'folderUrl', 'createdBy', 'createdAt', 'updatedAt',
     'ownerEmail', 'ownerName', 'ownerRole', 'members', 'rolePerms', 'workflow', 'slaWarnDays', 'slaLateDays', 'ownerSeat',
-    'orgSection', 'orgDivision', 'orgDept', 'pmOrder', 'contractorRep', 'contractDate', 'installments', 'sign'],
+    'orgSection', 'orgDivision', 'orgDept', 'pmOrder', 'contractorRep', 'contractDate', 'installments', 'sign',
+    // 1.0.20 countStart: TRUE = นับวันเริ่มเป็นวันที่ 1 · FALSE = ถัดจากวันเริ่ม · ว่าง = โครงการก่อน 1.0.20 (ถัดจากวันเริ่ม)
+    // boqF / boqVat / vatRate: ราคาใน BOQ ยังไม่คูณ Factor F / ยังไม่รวม VAT / อัตรา VAT (%)
+    'countStart', 'boqF', 'boqVat', 'vatRate',
+    // 1.0.20 ถังขยะ: ลบแล้วผู้ใช้ไม่เห็น ผู้ดูแลระบบกู้คืนได้ภายใน 3 วัน (ลบถาวรอัตโนมัติ)
+    'deletedAt', 'deletedBy'],
   BOQ: ['id', 'projectId', 'group', 'no', 'desc', 'unit', 'qty', 'mat', 'labor', 'weight', 'order', 'ps', 'pe', 'auto'],
   Updates: ['id', 'projectId', 'date', 'week', 'entries', 'manualPct', 'note', 'issues', 'createdBy', 'createdAt', 'updatedAt', 'createdByEmail'],
   Files: ['id', 'projectId', 'category', 'name', 'mime', 'size', 'driveId', 'url', 'note', 'updateId', 'uploadedBy', 'uploadedAt', 'subId', 'uploadedByEmail'],
@@ -98,11 +103,11 @@ var JSON_FIELDS = {
   KCalc: ['data', 'log'], KIndex: ['values', 'prev'],
 };
 var NUM_FIELDS = {
-  Projects: ['contractValue', 'slaWarnDays', 'slaLateDays'], BOQ: ['qty', 'mat', 'labor', 'weight', 'order', 'ps', 'pe'],
+  Projects: ['contractValue', 'slaWarnDays', 'slaLateDays', 'boqF', 'vatRate'], BOQ: ['qty', 'mat', 'labor', 'weight', 'order', 'ps', 'pe'],
   Updates: ['week', 'manualPct'], Files: ['size'], Submissions: ['no', 'rev', 'currentStep'], Required: ['dueDays', 'order'],
   Meetings: ['durationMin'], Library: ['order'], KCalc: ['rev'],
 };
-var BOOL_FIELDS = { Projects: ['allowOver'], MailLog: ['ok'], Messages: ['deleted'], Library: ['active'] };
+var BOOL_FIELDS = { Projects: ['allowOver', 'boqVat'], MailLog: ['ok'], Messages: ['deleted'], Library: ['active'] };
 var DATE_FIELDS = { Projects: ['startDate', 'endDate'], Updates: ['date'], Required: ['dueDate', 'doneDate'], Daily: ['date'], Library: ['effective'] };
 // ตารางที่ไม่มีคอลัมน์ id (ใช้คีย์อื่น)
 var KEY_FIELD = { Settings: 'key', Users: 'email', KIndex: 'month' };
@@ -269,7 +274,7 @@ var ACTIONS = {
       if (!R.approvalOn(settings)) fail_('อีเมลนี้ยังไม่ได้รับสิทธิ์เข้าใช้ระบบ', 'not_member');
       var ticket = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '');
       cache.put('regt_' + hash_(ticket), JSON.stringify({ email: email, name: String(b.name || '').trim().slice(0, 120) }), 1800);
-      var allP = readTable_('Projects');
+      var allP = projects_();
       // รายชื่อโครงการให้เลือก — เฉพาะอีเมลโดเมนขององค์กร · คนนอก (เช่น ผู้รับจ้าง) พิมพ์รหัสโครงการที่ได้จากผู้ควบคุมงาน
       return { register: true, ticket: ticket, email: email, requests: myAccess_(email), projects: orgEmail_(email, settings, allP) ? R.joinableProjects(allP) : [] };
     }
@@ -295,7 +300,7 @@ var ACTIONS = {
     var settings = readSettings_();
     if (!R.approvalOn(settings)) fail_('ระบบนี้ไม่ได้เปิดการลงทะเบียน — ให้เจ้าของโครงการเพิ่มอีเมลของคุณเป็นสมาชิก', 'not_member');
     var o = R.cleanAccessRequest(b.request, who.email);
-    var projects = readTable_('Projects');
+    var projects = projects_();
     var p = null;
     if (o.projectId) {
       p = projects.filter(function (x) { return x.id === o.projectId && R.joinableProjects([x]).length; })[0] || null;
@@ -334,6 +339,7 @@ var ACTIONS = {
   accessInfo: function (b) {
     var rec = accessByToken_(b.id, b.atok);
     var p = rec.projectId ? findById_('Projects', rec.projectId) : null;
+    if (p && p.deletedAt) p = null;
     return publicAccess_(rec, p);
   },
 
@@ -351,6 +357,7 @@ var ACTIONS = {
       if (!rec) fail_('ไม่พบคำขอนี้', 'notfound');
     }
     var p = rec.projectId ? findById_('Projects', rec.projectId) : null;
+    if (p && p.deletedAt) p = null;
     if (me && !R.canDecideAccess(me, rec, p)) forbid_(R.ACCESS_ROLES[rec.role] && R.ACCESS_ROLES[rec.role].by === 'admin' ? 'เฉพาะผู้ดูแลระบบเท่านั้นที่อนุมัติตำแหน่งนี้ได้' : 'เฉพาะผู้ควบคุมงานที่สร้างโครงการนี้เท่านั้นที่อนุมัติได้');
     if (rec.status !== 'pending') fail_('คำขอนี้' + (R.ACCESS_STATUS[rec.status] || 'ถูกพิจารณา') + 'แล้ว', 'conflict');
     if (rec.projectId && !p) fail_('ไม่พบโครงการของคำขอนี้แล้ว', 'notfound');
@@ -435,7 +442,8 @@ var ACTIONS = {
       if (b.token) PropertiesService.getScriptProperties().deleteProperty('sess_' + hash_(b.token));
       fail_('บัญชีนี้ไม่ได้เป็นสมาชิกของโครงการใดแล้ว — ระบบออกจากระบบให้', 'login');
     }
-    var projects = readTable_('Projects').filter(function (p) { return R.canView(p, me); });
+    purgeTrashLocked_();
+    var projects = projects_().filter(function (p) { return R.canView(p, me); });
     var ids = Object.create(null);
     var byId = Object.create(null);
     projects.forEach(function (p) { ids[p.id] = true; byId[p.id] = p; });
@@ -453,9 +461,10 @@ var ACTIONS = {
       daily: allDaily.filter(function (d) { var p = byId[d.projectId]; return p && R.canSeeDailyRec(p, me, d); }),
       // 1.0.15 วันที่มีคนเข้างาน (ทุกชนิดรายงาน) — ใช้คิดค่าที่พัก/ค่าเดินทางตามการเข้างาน แม้ผู้ใช้จะไม่เห็นรายงานของผู้ควบคุมงาน
       attend: attendMap_(projects, allDaily),
-      access: accessFor_(me, readTable_('Projects')),
+      access: accessFor_(me, projects_()),
       library: readTable_('Library').filter(function (it) { return R.canSeeLibrary(it, me, projects); }),
       settings: publicSettings_(ctx.settings, me),
+      trash: me.isAdmin ? trashList_() : [],
       meta: {
         rootFolderUrl: me.isAdmin ? safeRootUrl_() : '', maxUploadMB: CONFIG.MAX_UPLOAD_MB, version: VERSION,
         me: me, auth: 'otp', mailQuota: me.isAdmin ? mailQuota_() : null, sendEmail: CONFIG.SEND_EMAIL,
@@ -471,6 +480,7 @@ var ACTIONS = {
     var me = ctx.me;
     var p = b.project || {};
     var old = p.id ? findById_('Projects', p.id) : null;
+    if (old && old.deletedAt) fail_('โครงการนี้ถูกลบแล้ว — ผู้ดูแลระบบกู้คืนได้ที่หน้าตั้งค่า › โครงการที่ถูกลบ');
     var owner = true;
     if (old) {
       owner = R.isOwner(old, me);
@@ -528,15 +538,32 @@ var ACTIONS = {
     return saved;
   },
 
+  // 1.0.20 ลบ = ย้ายเข้าถังขยะ: ผู้ใช้ไม่เห็นทันที · ผู้ดูแลระบบกู้คืนได้ภายใน 3 วัน · เกินนั้นลบถาวรอัตโนมัติ
   deleteProject: function (b, ctx) {
     if (!b.id) fail_('ไม่ได้ระบุโครงการ');
     var p = requireProject_(b.id);
     need_(p, ctx.me, 'deleteProject', 'เฉพาะเจ้าของโครงการหรือผู้ดูแลระบบเท่านั้นที่ลบโครงการได้');
-    deleteWhere_('Projects', function (r) { return r.id === b.id; });
-    ['BOQ', 'Updates', 'Files', 'Submissions', 'Required', 'Messages', 'Meetings', 'Daily', 'KCalc'].forEach(function (t) {
-      deleteWhere_(t, function (r) { return r.projectId === b.id; });
-    });
-    return { id: b.id };
+    var rec = Object.assign({}, p, { deletedAt: nowIso_(), deletedBy: str_(ctx.me.name && ctx.me.name !== ctx.me.email ? ctx.me.name + ' (' + ctx.me.email + ')' : ctx.me.email, 200) });
+    upsert_('Projects', rec);
+    return { id: b.id, deletedAt: rec.deletedAt, purgeAt: R_().trashPurgeAt(rec.deletedAt) };
+  },
+
+  restoreProject: function (b, ctx) {
+    if (!ctx.me.isAdmin) forbid_('เฉพาะผู้ดูแลระบบเท่านั้นที่กู้คืนโครงการได้');
+    var p = b.id ? findById_('Projects', b.id) : null;
+    if (!p || !p.deletedAt) fail_('ไม่พบโครงการนี้ในถังขยะ (อาจกู้คืนแล้วหรือลบถาวรไปแล้ว)');
+    if (R_().trashExpired(p.deletedAt)) { hardDeleteProject_(p.id); fail_('เกิน 3 วันแล้ว — โครงการนี้ถูกลบถาวร'); }
+    var rec = Object.assign({}, p, { deletedAt: '', deletedBy: '', updatedAt: nowIso_() });
+    upsert_('Projects', rec);
+    return rec;
+  },
+
+  purgeProject: function (b, ctx) {
+    if (!ctx.me.isAdmin) forbid_('เฉพาะผู้ดูแลระบบเท่านั้นที่ลบโครงการถาวรได้');
+    var p = b.id ? findById_('Projects', b.id) : null;
+    if (!p || !p.deletedAt) fail_('ลบถาวรได้เฉพาะโครงการที่อยู่ในถังขยะ');
+    hardDeleteProject_(p.id);
+    return { id: p.id };
   },
 
   // ---------- BOQ และแผนงาน ----------
@@ -946,7 +973,7 @@ var ACTIONS = {
   kIndexSave: function (b, ctx) {
     var R = R_();
     var me = ctx.me;
-    if (!me.isAdmin && !readTable_('Projects').some(function (p) { return R.canK(p, me); })) forbid_('บันทึกดัชนีราคาได้เฉพาะผู้ควบคุมงานและคณะกรรมการตรวจรับ');
+    if (!me.isAdmin && !projects_().some(function (p) { return R.canK(p, me); })) forbid_('บันทึกดัชนีราคาได้เฉพาะผู้ควบคุมงานและคณะกรรมการตรวจรับ');
     var rows = R.cleanKIndex(b.rows, localNow_().date.slice(0, 7));
     var months = Object.keys(rows);
     if (!months.length) fail_('ไม่มีข้อมูลดัชนีที่ถูกต้อง (เดือนต้องอยู่ในรูปแบบ ปปปป-ดด และไม่เกินเดือนปัจจุบัน)', 'invalid');
@@ -970,7 +997,7 @@ var ACTIONS = {
   kIndexFetch: function (b, ctx) {
     var R = R_();
     var me = ctx.me;
-    if (!me.isAdmin && !readTable_('Projects').some(function (p) { return R.canK(p, me); })) forbid_('ดึงดัชนีราคาได้เฉพาะผู้ควบคุมงานและคณะกรรมการตรวจรับ');
+    if (!me.isAdmin && !projects_().some(function (p) { return R.canK(p, me); })) forbid_('ดึงดัชนีราคาได้เฉพาะผู้ควบคุมงานและคณะกรรมการตรวจรับ');
     var maxMonth = localNow_().date.slice(0, 7);
     var months = [];
     (Array.isArray(b.months) ? b.months : []).forEach(function (m) {
@@ -1001,7 +1028,7 @@ var ACTIONS = {
   kTpsoProbe: function (b, ctx) {
     var R = R_();
     var me = ctx.me;
-    if (!me.isAdmin && !readTable_('Projects').some(function (p) { return R.canK(p, me); })) forbid_('ตรวจการเชื่อมต่อได้เฉพาะผู้ควบคุมงานและคณะกรรมการตรวจรับ');
+    if (!me.isAdmin && !projects_().some(function (p) { return R.canK(p, me); })) forbid_('ตรวจการเชื่อมต่อได้เฉพาะผู้ควบคุมงานและคณะกรรมการตรวจรับ');
     var plan = R.kTpsoPlan(JSON.parse(kTpsoMaster_()));
     var month = plan.length && plan[0].end ? plan[0].end : R.prevMonth(localNow_().date.slice(0, 7));
     var got = kTpsoFetch_([month]);
@@ -1110,7 +1137,7 @@ var ACTIONS = {
     };
     var ids = {};
     var existing = {};
-    readTable_('Projects').forEach(function (p) { existing['k' + p.id] = p; });
+    projectsAll_().forEach(function (p) { existing['k' + p.id] = p; });
     var known = function (pid) { return !!(ids['k' + pid] || existing['k' + pid]); };
     list('projects').forEach(function (p) {
       var old = existing['k' + p.id];
@@ -1225,7 +1252,7 @@ function loginAllowed_(email, settings) {
   var creators = R.parseList(settings.projectCreators);
   // 1.0.15 โหมดลงทะเบียน: รายชื่อว่างไม่ได้แปลว่าทุกคนเข้าได้ — ต้องได้รับอนุมัติหรือเป็นสมาชิกโครงการ
   if (R.listHas(creators, email) || (!creators.length && !R.approvalOn(settings))) return true;
-  return readTable_('Projects').some(function (p) { return !!R.roleOf(p, email); });
+  return projects_().some(function (p) { return !!R.roleOf(p, email); });
 }
 
 /**
@@ -1249,7 +1276,7 @@ function migrate115_() {
       if (creators.length === 1 && dom && String(creators[0]).toLowerCase() === dom) creators = [];
       if (!creators.length) {
         var owners = [];
-        readTable_('Projects').forEach(function (p) { var e = R.norm(p.ownerEmail); if (e && owners.indexOf(e) < 0) owners.push(e); });
+        projects_().forEach(function (p) { var e = R.norm(p.ownerEmail); if (e && owners.indexOf(e) < 0) owners.push(e); });
         upsertKey_('Settings', 'key', { key: 'projectCreators', value: owners.join(', ') });
         msg = 'เปิดการลงทะเบียนขอสิทธิ์ — ผู้สร้างโครงการได้: ผู้ดูแลระบบ' + (owners.length ? ' และเจ้าของโครงการเดิม ' + owners.length + ' คน' : '');
       } else msg = 'เปิดการลงทะเบียนขอสิทธิ์ — ใช้รายชื่อผู้สร้างโครงการเดิม';
@@ -1270,7 +1297,7 @@ function findUser_(email) {
 
 function nameFromProjects_(email) {
   var R = R_();
-  var ps = readTable_('Projects');
+  var ps = projects_();
   for (var i = 0; i < ps.length; i++) {
     var n = R.memberName(ps[i], email);
     if (n && n !== R.norm(email)) return n;
@@ -1417,7 +1444,7 @@ function mailQuota_() {
 function chatFor_(me, msgs, unused) {
   var R = R_();
   var projects = Object.create(null);
-  readTable_('Projects').forEach(function (p) { projects[p.id] = p; });
+  projects_().forEach(function (p) { projects[p.id] = p; });
   var meetings = Object.create(null);
   readTable_('Meetings').forEach(function (m) { meetings[m.id] = m; });
   var per = Object.create(null);
@@ -1435,7 +1462,7 @@ function chatFor_(me, msgs, unused) {
 function meetingsFor_(me) {
   var R = R_();
   var projects = Object.create(null);
-  readTable_('Projects').forEach(function (p) { projects[p.id] = p; });
+  projects_().forEach(function (p) { projects[p.id] = p; });
   return readTable_('Meetings').filter(function (m) {
     var p = m.projectId ? projects[m.projectId] : null;
     if (m.projectId && !p) return false;
@@ -1571,7 +1598,7 @@ function accessFor_(me, projects) {
 /** คำขอของอีเมลนี้ (แสดงสถานะหลังยืนยันอีเมล) */
 function myAccess_(email) {
   var R = R_();
-  var ps = readTable_('Projects');
+  var ps = projects_();
   return readTable_('Access').filter(function (x) { return R.norm(x.email) === R.norm(email); }).slice(-10).map(function (x) {
     var p = x.projectId ? ps.filter(function (y) { return y.id === x.projectId; })[0] : null;
     var o = publicAccess_(x, p);
@@ -1597,7 +1624,7 @@ function attendMap_(projects, daily) {
 function planFor_(kind, o) {
   var R = R_();
   var settings = o.settings || readSettings_();
-  var projects = readTable_('Projects').filter(function (p) { return !o.projectId || p.id === o.projectId; });
+  var projects = projects_().filter(function (p) { return !o.projectId || p.id === o.projectId; });
   var ids = Object.create(null);
   projects.forEach(function (p) { ids[p.id] = true; });
   var of = function (t) { return readTable_(t).filter(function (r) { return !r.projectId || ids[r.projectId]; }); };
@@ -1659,6 +1686,7 @@ function hourlyJobs() {
   var due;
   try {
     // จองงานก่อนส่ง (กันส่งซ้ำเมื่อมีตัวตั้งเวลาซ้อน) แล้วปล่อยล็อกให้ผู้ใช้บันทึกข้อมูลได้ระหว่างส่งอีเมล
+    try { purgeTrash_(); } catch (e) { /* ลบถาวรรอบถัดไป */ } // 1.0.20 ถังขยะโครงการเกิน 3 วัน
     due = R.dueJobs(settings, local, jobLog_());
     due.forEach(function (kind) { markJob_(kind, kind === 'monthly' ? R.prevMonth(local.date) : local.date, null, 'auto'); });
   } finally { lock.releaseLock(); }
@@ -1795,8 +1823,42 @@ function kTpsoFetch_(months) {
 
 function requireProject_(id) {
   var p = findById_('Projects', id);
-  if (!p) fail_('ไม่พบโครงการ (อาจถูกลบไปแล้ว)');
+  if (!p || p.deletedAt) fail_('ไม่พบโครงการ (อาจถูกลบไปแล้ว)');
   return p;
+}
+/** 1.0.20 โครงการที่ใช้งานอยู่ (ไม่รวมที่อยู่ในถังขยะ) · projectsAll_ = รวมถังขยะ */
+function projects_() { return readTable_('Projects').filter(function (p) { return !p.deletedAt; }); }
+function projectsAll_() { return readTable_('Projects'); }
+/** ลบโครงการและข้อมูลทั้งหมดถาวร (ไฟล์ใน Drive ยังอยู่ในโฟลเดอร์เดิม) */
+function hardDeleteProject_(id) {
+  deleteWhere_('Projects', function (r) { return r.id === id; });
+  ['BOQ', 'Updates', 'Files', 'Submissions', 'Required', 'Messages', 'Meetings', 'Daily', 'KCalc'].forEach(function (t) {
+    deleteWhere_(t, function (r) { return r.projectId === id; });
+  });
+}
+/** ลบถาวรโครงการที่อยู่ในถังขยะเกิน 3 วัน — คืนจำนวนที่ลบ */
+function purgeTrash_() {
+  var R = R_();
+  var old = projectsAll_().filter(function (p) { return p.deletedAt && R.trashExpired(p.deletedAt); });
+  old.forEach(function (p) { hardDeleteProject_(p.id); });
+  return old.length;
+}
+/** ลบถาวรเมื่อมีโครงการหมดเวลากู้คืน (getAll เป็นคำสั่งอ่าน จึงขอล็อกเองเฉพาะตอนต้องลบ) */
+function purgeTrashLocked_() {
+  try {
+    var R = R_();
+    if (!projectsAll_().some(function (p) { return p.deletedAt && R.trashExpired(p.deletedAt); })) return 0;
+    var lk = LockService.getScriptLock();
+    if (!lk.tryLock(5000)) return 0;
+    try { return purgeTrash_(); } finally { lk.releaseLock(); }
+  } catch (e) { return 0; }
+}
+function trashList_() {
+  var R = R_();
+  return projectsAll_().filter(function (p) { return !!p.deletedAt; }).map(function (p) {
+    return { id: p.id, code: p.code || '', name: p.name || '', contractor: p.contractor || '', ownerEmail: p.ownerEmail || '', ownerName: p.ownerName || '',
+      deletedAt: p.deletedAt, deletedBy: p.deletedBy || '', purgeAt: R.trashPurgeAt(p.deletedAt) };
+  }).sort(function (a, b) { return String(b.deletedAt).localeCompare(String(a.deletedAt)); });
 }
 
 function rootFolder_() {
@@ -1917,6 +1979,8 @@ function fromCell_(table, field, v) {
   }
   if (inList_(NUM_FIELDS, table, field)) return v === '' || v == null ? '' : Number(v);
   if (inList_(BOOL_FIELDS, table, field)) return v === true || String(v).toLowerCase() === 'true';
+  // 1.0.20 วิธีนับระยะเวลา: ว่าง = ยังไม่เคยเลือก (โครงการก่อน 1.0.20) · นอกนั้นเป็น true/false
+  if (table === 'Projects' && field === 'countStart') return v === '' || v == null ? '' : v === true || String(v).toLowerCase() === 'true';
   return v == null ? '' : String(v);
 }
 
@@ -2275,6 +2339,26 @@ function boqTotal(items, basis = 'total') {
   return items.reduce((s, i) => s + amount(i, basis), 0);
 }
 
+// ---------- 1.0.20 ราคาใน BOQ เทียบราคาสัญญา (Factor F · ภาษีมูลค่าเพิ่ม) ----------
+/** หมวดค่าใช้จ่ายที่ไม่คิด Factor F (ค่าเครื่องจักร ค่าเดินทาง ค่าที่พัก ฯลฯ) */
+const EXTRA_GROUP = 'ค่าใช้จ่ายที่ไม่รวม Factor F';
+const VAT_DEFAULT = 7;
+const truthy = (v) => v === true || v === 1 || String(v).toLowerCase() === 'true';
+/** ตัวคูณของโครงการ: f = Factor F ที่ราคาใน BOQ ยังไม่ได้คูณ (1 = รวมแล้ว/ไม่มี) · vat = 1 + อัตรา VAT ถ้าราคาใน BOQ ยังไม่รวม VAT */
+function boqMult(p) {
+  const f = num(p && p.boqF) > 0 ? num(p.boqF) : 1;
+  const rate = p && p.vatRate !== '' && p.vatRate != null && num(p.vatRate) >= 0 ? num(p.vatRate) : VAT_DEFAULT;
+  return { f, vatOn: !!p && truthy(p.boqVat), rate, vat: p && truthy(p.boqVat) ? 1 + rate / 100 : 1 };
+}
+/** ตัวคูณของรายการ: รายการในหมวด EXTRA_GROUP ไม่คูณ Factor F แต่บวก VAT เหมือนรายการอื่น */
+function itemMult(p, it) {
+  const m = boqMult(p);
+  return (it && it.group === EXTRA_GROUP ? 1 : m.f) * m.vat;
+}
+/** มูลค่าของรายการเทียบเท่าราคาสัญญา */
+function contractAmount(p, it, basis = 'total') { return amount(it, basis) * itemMult(p, it); }
+function boqContractTotal(p, items, basis = 'total') { return items.reduce((s, i) => s + contractAmount(p, i, basis), 0); }
+
 function sortUpdates(ups) {
   return [...ups].sort((a, b) =>
     String(a.date || '').localeCompare(String(b.date || '')) ||
@@ -2380,9 +2464,9 @@ function progressFromCum(p, items, cum, manual, att, iso) {
     if (tw > 0) return items.reduce((s, i) => s + num(i.weight) * r(i), 0) / tw;
   }
   const basis = p.priceBasis || 'total';
-  const tot = boqTotal(items, basis);
+  const tot = boqContractTotal(p, items, basis);
   if (tot <= 0) return 0;
-  return items.reduce((s, i) => s + amount(i, basis) * r(i), 0) / tot;
+  return items.reduce((s, i) => s + contractAmount(p, i, basis) * r(i), 0) / tot;
 }
 
 function progressAt(p, items, updates, iso, att) {
@@ -2411,7 +2495,7 @@ function weightFn(p, items) {
   const basis = p.priceBasis || 'total';
   if (method === 'boq_weight' && items.some((i) => num(i.weight) > 0)) return (i) => num(i.weight);
   if (method === 'boq_qty') return (i) => (num(i.qty) > 0 ? 1 : 0);
-  return (i) => amount(i, basis);
+  return (i) => contractAmount(p, i, basis);
 }
 
 /** แผนรวมจากตารางงานรายรายการ (null ถ้าไม่มีรายการที่วางแผน) */
@@ -2518,7 +2602,7 @@ function groupBreakdown(p, items, cum, today = todayISO(), att) {
     if (!map.has(g)) map.set(g, { name: g, amount: 0, earned: 0, count: 0, done: 0, items: [] });
     map.get(g).items.push(it);
     const o = map.get(g);
-    const a = amount(it, basis);
+    const a = contractAmount(p, it, basis);
     const r = rf(it);
     o.amount += a;
     o.earned += a * r;
@@ -2551,10 +2635,12 @@ function analyze(p, items, updates, S, today = todayISO(), att) {
   const diff = (actual - plan) * 100;
   const last = ups[ups.length - 1] || null;
   const daysLeft = p.endDate ? diffDays(today, p.endDate) : null;
-  const totalDays = p.startDate && p.endDate ? diffDays(p.startDate, p.endDate) : null;
+  // 1.0.20 ระยะเวลาตามสัญญา: นับวันเริ่มเป็นวันที่ 1 (countStart) = ต่างกัน + 1 วัน
+  const totalDays = p.startDate && p.endDate ? diffDays(p.startDate, p.endDate) + (p.countStart === true || p.countStart === 'TRUE' || p.countStart === 'true' ? 1 : 0) : null;
   const elapsed = p.startDate ? diffDays(p.startDate, today) : null;
   const total = boqTotal(items, p.priceBasis || 'total');
-  const value = num(p.contractValue) || total;
+  const boqContract = boqContractTotal(p, items, p.priceBasis || 'total');
+  const value = num(p.contractValue) || boqContract;
   const earned = value * (p.allowOver ? actual : Math.min(1, actual));
   const watch = num(S && S.watchThreshold != null ? S.watchThreshold : 2), behind = num(S && S.behindThreshold != null ? S.behindThreshold : 5);
 
@@ -2576,7 +2662,7 @@ function analyze(p, items, updates, S, today = todayISO(), att) {
     actual, plan, diff, status, last, cum,
     daysLeft, totalDays, elapsed, started,
     overdue: daysLeft != null && daysLeft < 0 && actual < 0.999 && !['done', 'cancelled'].includes(p.status),
-    boqTotal: total, value, earned,
+    boqTotal: total, boqContract, value, earned,
     staleDays, week: weekNo(p, today),
     itemCount: items.length, updateCount: ups.length,
   };
@@ -2605,7 +2691,7 @@ function portfolio(rows) {
   };
 }
 
-return { METHODS: METHODS, PRICE_BASIS: PRICE_BASIS, PLAN_MODES: PLAN_MODES, STATUS: STATUS, STATUS_ORDER: STATUS_ORDER, parseISO: parseISO, toISO: toISO, todayISO: todayISO, addDays: addDays, diffDays: diffDays, num: num, timeFraction: timeFraction, weekNo: weekNo, unitPrice: unitPrice, amount: amount, boqTotal: boqTotal, sortUpdates: sortUpdates, cumulative: cumulative, ratio: ratio, OVERHEAD_RE: OVERHEAD_RE, isAutoItem: isAutoItem, attendDays: attendDays, attendFrac: attendFrac, itemRatioFn: itemRatioFn, progressFromCum: progressFromCum, progressAt: progressAt, dayOf: dayOf, dayToIso: dayToIso, contractDays: contractDays, hasPlan: hasPlan, hasSchedule: hasSchedule, itemPlanFrac: itemPlanFrac, weightFn: weightFn, schedulePlan: schedulePlan, planAt: planAt, planSeries: planSeries, actualSeries: actualSeries, groupBreakdown: groupBreakdown, analyze: analyze, portfolio: portfolio };
+return { METHODS: METHODS, PRICE_BASIS: PRICE_BASIS, PLAN_MODES: PLAN_MODES, STATUS: STATUS, STATUS_ORDER: STATUS_ORDER, parseISO: parseISO, toISO: toISO, todayISO: todayISO, addDays: addDays, diffDays: diffDays, num: num, timeFraction: timeFraction, weekNo: weekNo, unitPrice: unitPrice, amount: amount, boqTotal: boqTotal, EXTRA_GROUP: EXTRA_GROUP, VAT_DEFAULT: VAT_DEFAULT, boqMult: boqMult, itemMult: itemMult, contractAmount: contractAmount, boqContractTotal: boqContractTotal, sortUpdates: sortUpdates, cumulative: cumulative, ratio: ratio, OVERHEAD_RE: OVERHEAD_RE, isAutoItem: isAutoItem, attendDays: attendDays, attendFrac: attendFrac, itemRatioFn: itemRatioFn, progressFromCum: progressFromCum, progressAt: progressAt, dayOf: dayOf, dayToIso: dayToIso, contractDays: contractDays, hasPlan: hasPlan, hasSchedule: hasSchedule, itemPlanFrac: itemPlanFrac, weightFn: weightFn, schedulePlan: schedulePlan, planAt: planAt, planSeries: planSeries, actualSeries: actualSeries, groupBreakdown: groupBreakdown, analyze: analyze, portfolio: portfolio };
 })();
 // ===================== CALC END =====================
 
@@ -3298,6 +3384,24 @@ return { METHODS: METHODS, PRICE_BASIS: PRICE_BASIS, PLAN_MODES: PLAN_MODES, STA
     return out;
   }
   /** ข้อมูลหลักของโครงการ: ชื่อ วันที่ มูลค่า (แก้ไขรายการเดิมในที่) */
+  /** 1.0.20 ระยะเวลาสัญญา — countStart: นับวันเริ่มสัญญาเป็นวันที่ 1 (สิ้นสุด = เริ่ม + ระยะเวลา − 1)
+   *  ไม่ติ๊ก (ค่าเดิมของโครงการก่อน 1.0.20): เริ่มนับถัดจากวันเริ่มสัญญา (สิ้นสุด = เริ่ม + ระยะเวลา) */
+  function contractEnd(start, n, countStart) {
+    n = Math.round(Number(n));
+    if (!validIsoDate(start) || !(n > 0)) return '';
+    return addDaysIso(start, countStart ? n - 1 : n);
+  }
+  function contractDuration(start, end, countStart) {
+    if (!validIsoDate(start) || !validIsoDate(end) || end < start) return 0;
+    return daysBetween(start, end) + (countStart ? 1 : 0);
+  }
+  /** 1.0.20 ถังขยะโครงการ: ลบแล้วผู้ใช้ไม่เห็นทันที ผู้ดูแลระบบกู้คืนได้ภายใน TRASH_DAYS วัน จากนั้นลบถาวร */
+  var TRASH_DAYS = 3;
+  function trashPurgeAt(deletedAt) { var t = Date.parse(deletedAt); return isFinite(t) ? new Date(t + TRASH_DAYS * 864e5).toISOString() : ''; }
+  function trashExpired(deletedAt, now) { var t = Date.parse(deletedAt); return isFinite(t) && (now == null ? Date.now() : +now) >= t + TRASH_DAYS * 864e5; }
+  function projectDays(p) { return p ? contractDuration(p.startDate, p.endDate, isTrue(p.countStart)) : 0; }
+  function isTrue(v) { return v === true || v === 1 || v === '1' || String(v).toLowerCase() === 'true'; }
+
   function checkProject(p) {
     p.name = String(p.name || '').trim().slice(0, 200);
     if (!p.name) throw fail('กรุณาระบุชื่อโครงการ', 'invalid');
@@ -3311,6 +3415,11 @@ return { METHODS: METHODS, PRICE_BASIS: PRICE_BASIS, PLAN_MODES: PLAN_MODES, STA
     if (p.docCategories != null) p.docCategories = (Array.isArray(p.docCategories) ? p.docCategories : []).map(function (t) { return cut(t, 80); }).filter(Boolean).slice(0, 60);
     ['startDate', 'endDate', 'contractDate'].forEach(function (k) { if (p[k] && !validIsoDate(p[k])) p[k] = ''; });
     if (p.startDate && p.endDate && p.endDate < p.startDate) throw fail('วันสิ้นสุดสัญญาต้องไม่ก่อนวันเริ่มสัญญา', 'invalid');
+    if (p.countStart != null && p.countStart !== '') p.countStart = isTrue(p.countStart);
+    // 1.0.20 ราคาใน BOQ: Factor F ที่ยังไม่ได้คูณ (ว่าง = รวมแล้ว) · ยังไม่รวม VAT · อัตรา VAT (%)
+    if (p.boqF != null && p.boqF !== '') { var bf = Number(String(p.boqF).replace(/,/g, '')); if (!isFinite(bf) || bf < 0.5 || bf > 3) throw fail('Factor F ควรอยู่ระหว่าง 0.5–3', 'invalid'); p.boqF = Math.round(bf * 1e4) / 1e4; }
+    if (p.boqVat != null && p.boqVat !== '') p.boqVat = isTrue(p.boqVat);
+    if (p.vatRate != null && p.vatRate !== '') { var vr = Number(p.vatRate); if (!isFinite(vr) || vr < 0 || vr > 30) throw fail('อัตราภาษีมูลค่าเพิ่มควรอยู่ระหว่าง 0–30%', 'invalid'); p.vatRate = Math.round(vr * 100) / 100; }
     if (p.contractValue !== '' && p.contractValue != null) {
       var v = Number(String(p.contractValue).replace(/,/g, ''));
       if (!isFinite(v) || v < 0) throw fail('มูลค่าสัญญาต้องเป็นตัวเลขที่ไม่ติดลบ', 'invalid');
@@ -4876,7 +4985,9 @@ return { METHODS: METHODS, PRICE_BASIS: PRICE_BASIS, PLAN_MODES: PLAN_MODES, STA
     reqDueText: reqDueText, reqDueDate: reqDueDate, reqStatus: reqStatus,
     recipients: recipients, subEmail: subEmail, mailPlan: mailPlan, progressEmail: progressEmail, inviteEmail: inviteEmail, reminderEmail: reminderEmail,
     thaiDateTime: thaiDateTime, esc: esc, addDaysIso: addDaysIso, daysBetween: daysBetween,
-    validIsoDate: validIsoDate, cleanMembers: cleanMembers, checkProject: checkProject, checkSettings: checkSettings,
+    validIsoDate: validIsoDate, cleanMembers: cleanMembers, checkProject: checkProject,
+    contractEnd: contractEnd, contractDuration: contractDuration, projectDays: projectDays, isTrue: isTrue,
+    TRASH_DAYS: TRASH_DAYS, trashPurgeAt: trashPurgeAt, trashExpired: trashExpired, checkSettings: checkSettings,
     safeKey: safeKey, safeId: safeId, isPlainObj: isPlainObj, cleanEntries: cleanEntries, checkUpdate: checkUpdate,
     isDept: isDept, CHANNELS: CHANNELS, AUDIENCES: AUDIENCES, MEETING_STATUS: MEETING_STATUS, MAX_MSG: MAX_MSG,
     canReadChannel: canReadChannel, canPostChannel: canPostChannel, canSeeMeeting: canSeeMeeting, canCreateMeeting: canCreateMeeting,

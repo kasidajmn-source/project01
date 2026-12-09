@@ -88,6 +88,8 @@ export const gasBackend = {
   saveProject: (p, { invite = true } = {}) => api('saveProject', { project: p, invite }),
   transferOwner: (projectId, email) => api('transferOwner', { projectId, email }),
   deleteProject: (id) => api('deleteProject', { id }),
+  restoreProject: (id) => api('restoreProject', { id }), // 1.0.20 ถังขยะ (ผู้ดูแลระบบ)
+  purgeProject: (id) => api('purgeProject', { id }),
   saveBoq: (pid, items) => api('saveBoq', { projectId: pid, items }),
   saveUpdate: (u, opts = {}) => api('saveUpdate', { update: u, ...opts }),
   deleteUpdate: (id) => api('deleteUpdate', { id }),

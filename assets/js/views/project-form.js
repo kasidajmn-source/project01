@@ -1,15 +1,16 @@
 // ฟอร์มข้อมูลโครงการ (ใช้ทั้งตอนสร้างใหม่และในแท็บตั้งค่า)
 import { store, conf, saveConf } from '../store.js';
 import { newProject, PROJECT_STATUS } from '../defaults.js';
-import { METHODS, addDays, diffDays, num } from '../calc.js';
-import { esc, openModal, toast, setBusy, icon } from '../ui.js';
+import { METHODS, addDays, num } from '../calc.js';
+import { esc, openModal, toast, setBusy, icon, fmt } from '../ui.js';
 
 const R = globalThis.PTRules;
 
 export function projectFieldsHTML(p, { full = true } = {}) {
   const S = store.settings;
   const types = [...new Set([...(S.projectTypes || []), ...store.data.projects.map((x) => x.type).filter(Boolean)])];
-  const dur = p.startDate && p.endDate ? diffDays(p.startDate, p.endDate) : '';
+  const cs = R.isTrue(p.countStart);
+  const dur = p.startDate && p.endDate ? R.contractDuration(p.startDate, p.endDate, cs) || '' : '';
   return `
   <div class="form-grid">
     <label class="field span-2"><span>ชื่อโครงการ <em>*</em></span>
@@ -21,11 +22,20 @@ export function projectFieldsHTML(p, { full = true } = {}) {
       <datalist id="dl-types">${types.map((t) => `<option value="${esc(t)}">`).join('')}</datalist></label>
     <label class="field"><span>ผู้รับจ้าง</span><input name="contractor" value="${esc(p.contractor)}"></label>
     <label class="field"><span>เลขที่สัญญา</span><input name="contractNo" value="${esc(p.contractNo)}"></label>
-    <label class="field"><span>วันเริ่มสัญญา</span><input type="date" name="startDate" value="${esc(p.startDate)}"></label>
-    <div class="field field-pair">
-      <label><span>ระยะเวลา (วัน)</span><input type="number" min="1" name="duration" value="${dur}" inputmode="numeric"></label>
-      <label><span>วันสิ้นสุดสัญญา</span><input type="date" name="endDate" value="${esc(p.endDate)}"></label>
-    </div>
+    <fieldset class="field span-2 pf-dur">
+      <legend>ระยะเวลาสัญญา</legend>
+      <div class="pf-dur-row">
+        <label><span>วันเริ่มสัญญา</span><input type="date" name="startDate" value="${esc(p.startDate)}"></label>
+        <label><span>ระยะเวลา (วัน)</span><input type="number" min="1" step="1" name="duration" value="${dur}" inputmode="numeric"></label>
+        <label><span>วันสิ้นสุดสัญญา</span><input type="date" name="endDate" value="${esc(p.endDate)}"></label>
+      </div>
+      <div class="pf-count" role="radiogroup" aria-label="วิธีนับระยะเวลา">
+        <label class="check"><input type="radio" name="countStart" value="1" ${cs ? 'checked' : ''}><span>นับวันเริ่มสัญญาเป็นวันที่ 1<small>สิ้นสุด = เริ่ม + ระยะเวลา − 1</small></span></label>
+        <label class="check"><input type="radio" name="countStart" value="0" ${cs ? '' : 'checked'}><span>เริ่มนับถัดจากวันเริ่มสัญญา<small>สิ้นสุด = เริ่ม + ระยะเวลา</small></span></label>
+      </div>
+      <p class="hint pf-dur-note" aria-live="polite"></p>
+      ${store.mode === 'gas' && store.serverOutdated('1.0.20') ? `<p class="notice notice-warn">${icon('alert')}<span>Code.gs ยังเป็นเวอร์ชัน ${esc(store.meta.version || 'เก่า')} — วันที่บันทึกได้ตามปกติ แต่ระบบจะยังไม่จำวิธีนับวัน จนกว่าจะอัปเดต Code.gs เป็น 1.0.20</span></p>` : ''}
+    </fieldset>
     <label class="field"><span>มูลค่าสัญญา (บาท)</span>
       <input name="contractValue" value="${p.contractValue === '' || p.contractValue == null ? '' : esc(p.contractValue)}" inputmode="decimal" placeholder="ไม่ระบุ = ใช้ยอดรวม BOQ"></label>
     <label class="field"><span>ผู้ควบคุมงาน</span><input name="manager" value="${esc(p.manager)}"></label>
@@ -78,17 +88,31 @@ function bindCodeFix(form) {
   });
 }
 
-/** ผูกการคำนวณวันสิ้นสุด ⇄ ระยะเวลา + ตรวจรหัสโครงการ */
+/** ผูกการคำนวณวันสิ้นสุด ⇄ ระยะเวลา (ตามวิธีนับวันของสัญญา) + ตรวจรหัสโครงการ
+ *  แก้วันเริ่ม / ระยะเวลา / วิธีนับ → คิดวันสิ้นสุดให้ · แก้วันสิ้นสุดเอง → คิดระยะเวลาให้ (ขยายเวลา/ปรับวันได้เสมอ) */
 export function bindDateSync(form) {
   bindCodeFix(form);
   const s = form.elements.startDate, d = form.elements.duration, e = form.elements.endDate;
   if (!s || !d || !e) return;
-  d.addEventListener('input', () => { if (s.value && +d.value > 0) e.value = addDays(s.value, +d.value); });
-  e.addEventListener('input', () => { if (s.value && e.value) d.value = diffDays(s.value, e.value); });
-  s.addEventListener('input', () => {
-    if (s.value && +d.value > 0) e.value = addDays(s.value, +d.value);
-    else if (s.value && e.value) d.value = diffDays(s.value, e.value);
-  });
+  const cs = () => form.querySelector('input[name="countStart"]:checked')?.value === '1';
+  const note = form.querySelector('.pf-dur-note');
+  const iso = (v) => /^\d{4}-\d{2}-\d{2}$/.test(v);
+  const show = () => {
+    if (!note) return;
+    const n = Math.round(+d.value);
+    if (iso(s.value) && iso(e.value) && e.value < s.value) { note.className = 'hint pf-dur-note is-bad'; note.textContent = 'วันสิ้นสุดสัญญาอยู่ก่อนวันเริ่มสัญญา'; return; }
+    note.className = 'hint pf-dur-note';
+    note.textContent = iso(s.value) && iso(e.value) && n > 0
+      ? `${cs() ? `วันที่ 1 = ${fmt.date(s.value)}` : `วันที่ 1 = ${fmt.date(addDays(s.value, 1))} (ถัดจากวันเริ่ม)`} · วันที่ ${fmt.num(n, 0)} = ${fmt.date(e.value)} — แก้วันสิ้นสุดเองได้ เช่น เมื่อได้รับอนุมัติขยายเวลา ระบบคิดระยะเวลาใหม่ให้`
+      : 'ใส่วันเริ่มและระยะเวลา ระบบคิดวันสิ้นสุดให้ (หรือใส่วันสิ้นสุด ระบบคิดระยะเวลาให้)';
+  };
+  const toEnd = () => { if (iso(s.value) && +d.value > 0) e.value = R.contractEnd(s.value, +d.value, cs()); };
+  const toDur = () => { if (iso(s.value) && iso(e.value) && e.value >= s.value) d.value = R.contractDuration(s.value, e.value, cs()); };
+  d.addEventListener('input', () => { toEnd(); show(); });
+  e.addEventListener('input', () => { toDur(); show(); });
+  s.addEventListener('input', () => { if (+d.value > 0) toEnd(); else toDur(); show(); });
+  form.querySelectorAll('input[name="countStart"]').forEach((r) => r.addEventListener('change', () => { if (+d.value > 0) toEnd(); else toDur(); show(); }));
+  show();
 }
 
 export function readProjectFields(form, base) {
@@ -98,6 +122,9 @@ export function readProjectFields(form, base) {
   for (const k of ['name', 'code', 'type', 'contractor', 'contractNo', 'startDate', 'endDate', 'manager', 'status', 'owner', 'location', 'description', 'progressMethod', 'orgSection', 'orgDivision', 'orgDept', 'pmOrder', 'contractorRep', 'contractDate']) {
     if (f[k]) out[k] = v(k);
   }
+  // 1.0.20 วิธีนับระยะเวลาสัญญา
+  const csr = form.querySelector('input[name="countStart"]:checked');
+  if (csr) out.countStart = csr.value === '1';
   if (f.contractValue) out.contractValue = f.contractValue.value.trim() === '' ? '' : num(f.contractValue.value);
   if (f.tags) out.tags = f.tags.value.split(',').map((t) => t.trim()).filter(Boolean);
   return out;
@@ -105,7 +132,7 @@ export function readProjectFields(form, base) {
 
 export function validateProject(p) {
   if (!p.name) return 'กรุณาระบุชื่อโครงการ';
-  if (p.startDate && p.endDate && p.endDate < p.startDate) return 'วันสิ้นสุดสัญญาต้องอยู่หลังวันเริ่มสัญญา';
+  if (p.startDate && p.endDate && p.endDate < p.startDate) return 'วันสิ้นสุดสัญญาต้องไม่ก่อนวันเริ่มสัญญา';
   return '';
 }
 
@@ -127,6 +154,9 @@ export function openProjectForm() {
   const mine = store.data.projects.filter((x) => x.orgDivision || x.orgSection || x.orgDept).sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
     .find((x) => !store.me.email || R.norm(x.ownerEmail) === R.norm(store.me.email)) || null;
   if (mine) Object.assign(p, { orgSection: mine.orgSection || '', orgDivision: mine.orgDivision || '', orgDept: mine.orgDept || '' });
+  // 1.0.20 วิธีนับระยะเวลา: ตามโครงการล่าสุดที่เลือกไว้ · ยังไม่เคยเลือก = นับวันเริ่มสัญญาเป็นวันที่ 1
+  const last = store.data.projects.filter((x) => x.countStart === true || x.countStart === false).sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))[0];
+  p.countStart = last ? last.countStart : true;
   const m = openModal({
     title: 'สร้างโครงการใหม่',
     size: 'lg',

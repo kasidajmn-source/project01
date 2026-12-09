@@ -38,7 +38,7 @@ export function renderOverview(el, { p, a }) {
         <div><dt>ผลงานคิดเป็นเงิน</dt><dd class="num">${moneyHTML(a.earned)}</dd></div>
         <div><dt>คงเหลือ</dt><dd class="num">${moneyHTML(Math.max(0, a.value - a.earned))}</dd></div>
         <div><dt>เวลาผ่านไป</dt><dd class="num">${fmt.pct(timePct)} <small>${a.elapsed != null && a.started ? `${fmt.num(Math.min(a.elapsed, a.totalDays ?? a.elapsed), 0)} วัน` : ''}</small></dd></div>
-        <div><dt>ยอดรวม BOQ${(p.priceBasis || 'total') !== 'total' ? ` <small>(${esc(PRICE_BASIS[p.priceBasis])})</small>` : ''}</dt><dd class="num">${moneyHTML(a.boqTotal)}</dd></div>
+        <div><dt>ยอดรวม BOQ${(p.priceBasis || 'total') !== 'total' ? ` <small>(${esc(PRICE_BASIS[p.priceBasis])})</small>` : ''}</dt><dd class="num">${moneyHTML(a.boqTotal)}${a.boqContract && Math.abs(a.boqContract - a.boqTotal) > 0.005 ? ` <small title="ราคาใน BOQ ยังไม่คูณ Factor F/ยังไม่รวม VAT">เทียบเท่าสัญญา ${fmt.money(a.boqContract)}</small>` : ''}</dd></div>
         <div><dt>บันทึกล่าสุด</dt><dd>${a.last ? `${fmt.date(a.last.date)} <small>${a.staleDays ? `${a.staleDays} วันก่อน` : 'วันนี้'}</small>` : '<small>ยังไม่มี</small>'}</dd></div>
         <div><dt>เอกสาร</dt><dd class="num">${files.length} <small>ไฟล์</small></dd></div>
       </dl>
@@ -51,7 +51,7 @@ export function renderOverview(el, { p, a }) {
         <tbody>${groups.map((g) => `<tr>
           <td><b>${esc(g.name)}</b><small>${g.done}/${g.count} รายการเสร็จ</small></td>
           <td class="r num">${fmt.money(g.amount)}</td>
-          <td class="r num hide-sm">${a.boqTotal ? fmt.pct(g.amount / a.boqTotal) : '–'}</td>
+          <td class="r num hide-sm">${a.boqContract ? fmt.pct(g.amount / a.boqContract) : '–'}</td>
           ${sched ? `<td class="r num hide-sm">${g.planPct == null ? '–' : fmt.pct(g.planPct)}</td>` : ''}
           <td class="nowrap"><div class="mini"><span style="width:${Math.min(100, g.pct * 100).toFixed(1)}%"></span></div><b class="num">${fmt.pct(g.pct)}</b></td>
         </tr>`).join('')}</tbody></table>`

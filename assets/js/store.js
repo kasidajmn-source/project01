@@ -64,7 +64,12 @@ export async function testConnection(url, key) {
 }
 
 const TABLES = ['projects', 'boq', 'updates', 'files', 'subs', 'reqs', 'msgs', 'meetings', 'daily', 'library'];
-const emptyData = () => ({ projects: [], boq: [], updates: [], files: [], subs: [], reqs: [], msgs: [], meetings: [], daily: [], library: [], settings: {}, attend: {}, access: [] });
+const emptyData = () => ({ projects: [], boq: [], updates: [], files: [], subs: [], reqs: [], msgs: [], meetings: [], daily: [], library: [], settings: {}, attend: {}, access: [], trash: [], trashBin: {} });
+/** 1.0.20 ตารางที่ผูกกับโครงการ (ย้ายเข้า/ออกถังขยะพร้อมโครงการ) */
+const PROJECT_TABLES = ['boq', 'updates', 'files', 'subs', 'reqs', 'msgs', 'meetings', 'daily'];
+/** ข้อมูลโครงการในถังขยะสำหรับหน้าผู้ดูแลระบบ */
+const trashInfo = (p) => ({ id: p.id, code: p.code || '', name: p.name || '', contractor: p.contractor || '', ownerEmail: p.ownerEmail || '', ownerName: p.ownerName || '',
+  deletedAt: p.deletedAt, deletedBy: p.deletedBy || '', purgeAt: R.trashPurgeAt(p.deletedAt) });
 const DAILY_FILE_CATEGORY = 'รูปถ่ายความคืบหน้า';
 /** 1.0.15 ไฟล์ PDF ของรายงานประจำวันเก็บในหมวดนี้ของแท็บเอกสาร */
 export const DAILY_DOC_CATEGORY = 'รายงานประจำวัน/สัปดาห์';
@@ -232,6 +237,7 @@ export const store = {
       }
     } else {
       this.data = { ...emptyData(), ...(readJSON(K_DATA) || {}) };
+      this._purgeLocalTrash();
     }
     this.touch();
   },
@@ -249,6 +255,9 @@ export const store = {
     this.data.attend = d.attend && typeof d.attend === 'object' && !Array.isArray(d.attend) ? d.attend : {};
     this.data.access = Array.isArray(d.access) ? d.access.filter((x) => x && typeof x === 'object' && typeof x.id === 'string') : [];
     this.meta = { rootFolderUrl: '', maxUploadMB: this.meta.maxUploadMB, ...(d.meta || {}), loaded: true };
+    // 1.0.20 ถังขยะ: Google ส่งรายการมาให้ผู้ดูแลระบบ · SharePoint/OneDrive แยกจากโครงการที่มี deletedAt
+    this.data.trash = Array.isArray(d.trash) ? d.trash.filter((x) => R.isPlainObj(x) && typeof x.id === 'string') : [];
+    if (this.direct) this._splitTrash();
     this.lastError = null;
     if (this.direct) {
       const want = !!this.data.settings.spMail;
@@ -584,15 +593,94 @@ export const store = {
     return saved;
   },
 
+  // ---------- 1.0.20 ลบโครงการ = ย้ายเข้าถังขยะ (ผู้ใช้ไม่เห็นทันที · ผู้ดูแลระบบกู้คืนได้ภายใน 3 วัน · เกินนั้นลบถาวร) ----------
+  /** ระบบที่ใช้อยู่รองรับถังขยะ (Google ต้องเป็น Code.gs 1.0.20 ขึ้นไป — รุ่นเก่าลบถาวรทันที) */
+  get trashOn() { return this.mode !== 'gas' || (!this.legacy && !this.serverOutdated('1.0.20')); },
+  /** ผู้ดูแลระบบ (โหมดทดลอง = เจ้าของเครื่อง) เห็นและกู้คืนถังขยะได้ */
+  get canTrash() { return !this.cloud || !!this.me.isAdmin; },
+  get trash() { return this.canTrash ? (this.data.trash || []) : []; },
   async deleteProject(id) {
     this._need(id, 'deleteProject', 'เฉพาะเจ้าของโครงการหรือผู้ดูแลระบบเท่านั้นที่ลบโครงการได้');
-    if (this.cloud) await this.backend.deleteProject(id);
-    else for (const f of this.data.files.filter((x) => x.projectId === id)) idb.del(f.id).catch(() => {});
-    this.data.projects = this.data.projects.filter((p) => p.id !== id);
-    for (const t of ['boq', 'updates', 'files', 'subs', 'reqs', 'daily', 'msgs', 'meetings']) this.data[t] = this.data[t].filter((x) => x.projectId !== id);
+    const p = this.project(id);
+    const me = this.me;
+    const by = (me.name && me.name !== me.email && me.email ? `${me.name} (${me.email})` : me.email || me.name || conf.user || '').slice(0, 200);
+    let at = nowIso();
+    const soft = this.trashOn;
+    if (this.mode === 'gas') { const r = await this.backend.deleteProject(id); if (r?.deletedAt) at = r.deletedAt; }
+    else if (this.cloud) await this.backend.saveProject({ ...p, deletedAt: at, deletedBy: by }, { invite: false });
+    else {
+      // โหมดทดลอง: เก็บโครงการและข้อมูลที่ผูกไว้ทั้งชุด (ไฟล์ในเบราว์เซอร์ยังไม่ลบจนกว่าจะลบถาวร)
+      const rows = {};
+      for (const t of PROJECT_TABLES) rows[t] = this.data[t].filter((x) => x.projectId === id);
+      const db = kLocal();
+      this.data.trashBin = { ...(this.data.trashBin || {}), [id]: { project: { ...p, deletedAt: at, deletedBy: by }, rows, k: db.recs[id] || null } };
+      if (db.recs[id]) { delete db.recs[id]; writeJSON(kLocalKey(), db); }
+    }
+    this.data.projects = this.data.projects.filter((x) => x.id !== id);
+    for (const t of PROJECT_TABLES) this.data[t] = this.data[t].filter((x) => x.projectId !== id);
     this.kCache.delete(id);
-    if (this.mode !== 'gas') { const db = kLocal(); if (db.recs[id]) { delete db.recs[id]; writeJSON(kLocalKey(), db); } }
+    if (soft && this.canTrash) {
+      const info = { ...trashInfo({ ...p, deletedAt: at, deletedBy: by }), ...(this.direct ? { project: { ...p, deletedAt: at, deletedBy: by } } : {}) };
+      this.data.trash = [info, ...(this.data.trash || []).filter((x) => x.id !== id)];
+    }
     this._commit();
+    return { soft, purgeAt: soft ? R.trashPurgeAt(at) : '' };
+  },
+  /** กู้คืนจากถังขยะ (ผู้ดูแลระบบ) */
+  async restoreProject(id) {
+    if (!this.canTrash) throw permError('เฉพาะผู้ดูแลระบบเท่านั้นที่กู้คืนโครงการได้');
+    const t = (this.data.trash || []).find((x) => x.id === id);
+    if (!t) throw new Error('ไม่พบโครงการนี้ในถังขยะ');
+    if (R.trashExpired(t.deletedAt)) { await this.purgeProject(id).catch(() => {}); throw new Error('เกิน 3 วันแล้ว — โครงการนี้ถูกลบถาวร'); }
+    if (this.mode === 'gas') { await this.backend.restoreProject(id); await this.refresh(); return; }
+    if (this.cloud) {
+      if (!t.project) throw new Error('ไม่พบข้อมูลโครงการ — กดรีเฟรชแล้วลองใหม่');
+      await this.backend.saveProject({ ...t.project, deletedAt: '', deletedBy: '' }, { invite: false });
+      await this.refresh();
+      return;
+    }
+    const b = (this.data.trashBin || {})[id];
+    if (!b) throw new Error('ไม่พบข้อมูลโครงการในถังขยะ');
+    this.data.projects.push({ ...b.project, deletedAt: '', deletedBy: '', updatedAt: nowIso() });
+    for (const tb of PROJECT_TABLES) this.data[tb].push(...(b.rows?.[tb] || []));
+    if (b.k) { const db = kLocal(); db.recs[id] = b.k; writeJSON(kLocalKey(), db); }
+    const bin = { ...this.data.trashBin }; delete bin[id]; this.data.trashBin = bin;
+    this.data.trash = this.data.trash.filter((x) => x.id !== id);
+    this._commit();
+  },
+  /** ลบถาวรทันที (ผู้ดูแลระบบ) */
+  async purgeProject(id) {
+    if (!this.canTrash) throw permError('เฉพาะผู้ดูแลระบบเท่านั้นที่ลบโครงการถาวรได้');
+    if (this.mode === 'gas') await this.backend.purgeProject(id);
+    else if (this.cloud) await this.backend.deleteProject(id);
+    else {
+      const b = (this.data.trashBin || {})[id];
+      for (const f of b?.rows?.files || []) idb.del(f.id).catch(() => {});
+      const bin = { ...this.data.trashBin }; delete bin[id]; this.data.trashBin = bin;
+    }
+    this.data.trash = (this.data.trash || []).filter((x) => x.id !== id);
+    this._commit();
+  },
+  /** SharePoint/OneDrive: แยกโครงการที่ถูกลบออกจากข้อมูล (ผู้ใช้ไม่เห็น) · เครื่องของผู้ดูแลระบบลบถาวรเมื่อเกิน 3 วัน */
+  _splitTrash() {
+    const dead = this.data.projects.filter((p) => p.deletedAt);
+    if (!dead.length) return;
+    const ids = new Set(dead.map((p) => p.id));
+    this.data.projects = this.data.projects.filter((p) => !p.deletedAt);
+    for (const t of PROJECT_TABLES) this.data[t] = this.data[t].filter((x) => !ids.has(x.projectId));
+    const admin = !!this.me.isAdmin;
+    this.data.trash = admin ? dead.filter((p) => !R.trashExpired(p.deletedAt)).map((p) => ({ ...trashInfo(p), project: p })) : [];
+    if (admin) for (const p of dead.filter((x) => R.trashExpired(x.deletedAt))) this.backend.deleteProject(p.id).catch(() => {});
+  },
+  /** โหมดทดลอง: ลบถาวรชุดที่เกิน 3 วัน */
+  _purgeLocalTrash() {
+    const bin = this.data.trashBin || {};
+    const gone = Object.keys(bin).filter((id) => !bin[id]?.project || R.trashExpired(bin[id].project.deletedAt));
+    if (!gone.length) return;
+    for (const id of gone) { for (const f of bin[id]?.rows?.files || []) idb.del(f.id).catch(() => {}); delete bin[id]; }
+    this.data.trashBin = { ...bin };
+    this.data.trash = (this.data.trash || []).filter((x) => !gone.includes(x.id));
+    try { this.persist(); } catch { /* ignore */ }
   },
 
   // ---------- 1.0.18 ค่า K (ข้อมูลภายใน: เจ้าของโครงการ ผู้ควบคุมงาน คณะกรรมการตรวจรับ) ----------

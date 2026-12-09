@@ -686,6 +686,24 @@
     return out;
   }
   /** ข้อมูลหลักของโครงการ: ชื่อ วันที่ มูลค่า (แก้ไขรายการเดิมในที่) */
+  /** 1.0.20 ระยะเวลาสัญญา — countStart: นับวันเริ่มสัญญาเป็นวันที่ 1 (สิ้นสุด = เริ่ม + ระยะเวลา − 1)
+   *  ไม่ติ๊ก (ค่าเดิมของโครงการก่อน 1.0.20): เริ่มนับถัดจากวันเริ่มสัญญา (สิ้นสุด = เริ่ม + ระยะเวลา) */
+  function contractEnd(start, n, countStart) {
+    n = Math.round(Number(n));
+    if (!validIsoDate(start) || !(n > 0)) return '';
+    return addDaysIso(start, countStart ? n - 1 : n);
+  }
+  function contractDuration(start, end, countStart) {
+    if (!validIsoDate(start) || !validIsoDate(end) || end < start) return 0;
+    return daysBetween(start, end) + (countStart ? 1 : 0);
+  }
+  /** 1.0.20 ถังขยะโครงการ: ลบแล้วผู้ใช้ไม่เห็นทันที ผู้ดูแลระบบกู้คืนได้ภายใน TRASH_DAYS วัน จากนั้นลบถาวร */
+  var TRASH_DAYS = 3;
+  function trashPurgeAt(deletedAt) { var t = Date.parse(deletedAt); return isFinite(t) ? new Date(t + TRASH_DAYS * 864e5).toISOString() : ''; }
+  function trashExpired(deletedAt, now) { var t = Date.parse(deletedAt); return isFinite(t) && (now == null ? Date.now() : +now) >= t + TRASH_DAYS * 864e5; }
+  function projectDays(p) { return p ? contractDuration(p.startDate, p.endDate, isTrue(p.countStart)) : 0; }
+  function isTrue(v) { return v === true || v === 1 || v === '1' || String(v).toLowerCase() === 'true'; }
+
   function checkProject(p) {
     p.name = String(p.name || '').trim().slice(0, 200);
     if (!p.name) throw fail('กรุณาระบุชื่อโครงการ', 'invalid');
@@ -699,6 +717,11 @@
     if (p.docCategories != null) p.docCategories = (Array.isArray(p.docCategories) ? p.docCategories : []).map(function (t) { return cut(t, 80); }).filter(Boolean).slice(0, 60);
     ['startDate', 'endDate', 'contractDate'].forEach(function (k) { if (p[k] && !validIsoDate(p[k])) p[k] = ''; });
     if (p.startDate && p.endDate && p.endDate < p.startDate) throw fail('วันสิ้นสุดสัญญาต้องไม่ก่อนวันเริ่มสัญญา', 'invalid');
+    if (p.countStart != null && p.countStart !== '') p.countStart = isTrue(p.countStart);
+    // 1.0.20 ราคาใน BOQ: Factor F ที่ยังไม่ได้คูณ (ว่าง = รวมแล้ว) · ยังไม่รวม VAT · อัตรา VAT (%)
+    if (p.boqF != null && p.boqF !== '') { var bf = Number(String(p.boqF).replace(/,/g, '')); if (!isFinite(bf) || bf < 0.5 || bf > 3) throw fail('Factor F ควรอยู่ระหว่าง 0.5–3', 'invalid'); p.boqF = Math.round(bf * 1e4) / 1e4; }
+    if (p.boqVat != null && p.boqVat !== '') p.boqVat = isTrue(p.boqVat);
+    if (p.vatRate != null && p.vatRate !== '') { var vr = Number(p.vatRate); if (!isFinite(vr) || vr < 0 || vr > 30) throw fail('อัตราภาษีมูลค่าเพิ่มควรอยู่ระหว่าง 0–30%', 'invalid'); p.vatRate = Math.round(vr * 100) / 100; }
     if (p.contractValue !== '' && p.contractValue != null) {
       var v = Number(String(p.contractValue).replace(/,/g, ''));
       if (!isFinite(v) || v < 0) throw fail('มูลค่าสัญญาต้องเป็นตัวเลขที่ไม่ติดลบ', 'invalid');
@@ -2264,7 +2287,9 @@
     reqDueText: reqDueText, reqDueDate: reqDueDate, reqStatus: reqStatus,
     recipients: recipients, subEmail: subEmail, mailPlan: mailPlan, progressEmail: progressEmail, inviteEmail: inviteEmail, reminderEmail: reminderEmail,
     thaiDateTime: thaiDateTime, esc: esc, addDaysIso: addDaysIso, daysBetween: daysBetween,
-    validIsoDate: validIsoDate, cleanMembers: cleanMembers, checkProject: checkProject, checkSettings: checkSettings,
+    validIsoDate: validIsoDate, cleanMembers: cleanMembers, checkProject: checkProject,
+    contractEnd: contractEnd, contractDuration: contractDuration, projectDays: projectDays, isTrue: isTrue,
+    TRASH_DAYS: TRASH_DAYS, trashPurgeAt: trashPurgeAt, trashExpired: trashExpired, checkSettings: checkSettings,
     safeKey: safeKey, safeId: safeId, isPlainObj: isPlainObj, cleanEntries: cleanEntries, checkUpdate: checkUpdate,
     isDept: isDept, CHANNELS: CHANNELS, AUDIENCES: AUDIENCES, MEETING_STATUS: MEETING_STATUS, MAX_MSG: MAX_MSG,
     canReadChannel: canReadChannel, canPostChannel: canPostChannel, canSeeMeeting: canSeeMeeting, canCreateMeeting: canCreateMeeting,

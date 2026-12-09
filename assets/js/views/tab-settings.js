@@ -1,7 +1,7 @@
 // แท็บตั้งค่าโครงการ: ข้อมูลทั่วไป วิธีคำนวณ แผนงาน หมวดเอกสาร โฟลเดอร์เก็บไฟล์
 import { store } from '../store.js';
 import { METHODS, PRICE_BASIS, PLAN_MODES, planSeries, num, hasPlan } from '../calc.js';
-import { esc, icon, toast, confirmBox, setBusy, guard, emptyState, safeUrl } from '../ui.js';
+import { esc, icon, toast, confirmBox, setBusy, guard, emptyState, safeUrl, fmt } from '../ui.js';
 import { projectFieldsHTML, bindDateSync, readProjectFields, validateProject, rememberType } from './project-form.js';
 import { mountSCurve } from '../charts.js';
 import { openSignMaker } from '../sign.js';
@@ -44,6 +44,16 @@ export function renderProjectSettings(el, ctx) {
         <label class="check check-block"><input type="checkbox" name="allowOver" ${d.allowOver ? 'checked' : ''}>
           <span>นับปริมาณที่ทำเกิน BOQ<small>ปกติระบบนับสูงสุด 100% ต่อรายการ เปิดตัวเลือกนี้เมื่อมีงานเพิ่มที่ต้องการให้สะท้อนในเปอร์เซ็นต์</small></span></label>
       </div>
+      <h3 class="sub-h">ราคาใน BOQ เทียบกับมูลค่าสัญญา <small class="muted">ระบบคูณให้ตอนเทียบสัญญา คิดผลงาน แผนงาน และค่า K โดยไม่แก้ราคาในตาราง</small></h3>
+      <div class="form-grid" id="boq-basis">
+        <label class="field"><span>Factor F ที่ราคาใน BOQ ยังไม่ได้คูณ</span>
+          <input name="boqF" value="${esc(d.boqF === '' || d.boqF == null || +d.boqF === 1 ? '' : d.boqF)}" inputmode="decimal" placeholder="ว่าง = รวม Factor F แล้ว / ไม่มี">
+          <small class="hint">รายการหมวด "ค่าใช้จ่ายที่ไม่รวม Factor F" ไม่คูณ F</small></label>
+        <div class="field"><span>ภาษีมูลค่าเพิ่ม</span>
+          <label class="check"><input type="checkbox" name="boqVat" ${R.isTrue(d.boqVat) ? 'checked' : ''}><span>ราคาใน BOQ ยังไม่รวม VAT</span>
+            <input name="vatRate" value="${esc(d.vatRate === '' || d.vatRate == null ? '7' : d.vatRate)}" inputmode="decimal" style="width:64px" aria-label="อัตรา VAT (%)"> %</label>
+          <small class="hint">ถ้า Factor F ที่ใช้รวม VAT ไว้แล้ว ไม่ต้องติ๊ก</small></div>
+      </div>
     </section>
 
     <section class="panel">
@@ -83,7 +93,7 @@ export function renderProjectSettings(el, ctx) {
 
     ${store.can(p, 'deleteProject') ? `<section class="panel danger-zone">
       <header class="panel-head"><h2>ลบโครงการ</h2></header>
-      <p>ลบโครงการ รายการ BOQ บันทึกความคืบหน้า และรายชื่อไฟล์ออกจากระบบ ${store.cloud ? `ไฟล์ใน ${esc(store.fileHost)} จะยังอยู่ในโฟลเดอร์เดิม` : 'ไฟล์ที่เก็บในเบราว์เซอร์จะถูกลบด้วย'}</p>
+      <p>ลบโครงการ รายการ BOQ บันทึกความคืบหน้า และรายชื่อไฟล์ออกจากระบบ ${store.trashOn ? `— สมาชิกจะไม่เห็นโครงการทันที ผู้ดูแลระบบกู้คืนได้ภายใน ${R.TRASH_DAYS} วัน จากนั้นลบถาวร ` : ''}${store.cloud ? `ไฟล์ใน ${esc(store.fileHost)} จะยังอยู่ในโฟลเดอร์เดิม` : 'ไฟล์ที่เก็บในเบราว์เซอร์จะถูกลบเมื่อลบถาวร'}</p>
       <button type="button" class="btn btn-danger" data-act="delete">${icon('trash')}ลบโครงการนี้</button>
     </section>` : ''}
 
@@ -229,6 +239,14 @@ export function renderProjectSettings(el, ctx) {
     out.progressMethod = form.elements.progressMethod.value;
     out.priceBasis = form.elements.priceBasis.value;
     out.allowOver = form.elements.allowOver.checked;
+    // 1.0.20 ราคาใน BOQ ยังไม่คูณ Factor F / ยังไม่รวม VAT
+    const bf = form.elements.boqF.value.trim();
+    if (bf && !(num(bf) > 0.5 && num(bf) < 3)) { toast('Factor F ควรอยู่ระหว่าง 0.5–3 (ว่าง = ราคาใน BOQ รวม Factor F แล้ว)', 'bad'); form.elements.boqF.focus(); return; }
+    out.boqF = bf && num(bf) !== 1 ? num(bf) : '';
+    out.boqVat = form.elements.boqVat.checked;
+    const vr = form.elements.vatRate.value.trim();
+    if (vr && !(num(vr) >= 0 && num(vr) <= 30)) { toast('อัตรา VAT ควรอยู่ระหว่าง 0–30%', 'bad'); form.elements.vatRate.focus(); return; }
+    out.vatRate = vr === '' ? '' : num(vr);
     out.planMode = form.elements.planMode.value;
     out.planPoints = out.planMode === 'custom' ? d.planPoints.filter((x) => x.date && x.pct !== '').map((x) => ({ date: x.date, pct: num(x.pct) })) : d.planPoints;
     out.docCategories = [...new Set(d.docCategories.filter(Boolean))];
@@ -255,8 +273,17 @@ export function renderProjectSettings(el, ctx) {
 function bindDelete(el, p) {
   el.querySelector('[data-act="delete"]')?.addEventListener('click', async () => {
     const nSubs = store.subsOf(p.id).length;
-    if (!(await confirmBox({ title: 'ลบโครงการ', message: `ลบ "${esc(p.name)}" และข้อมูลทั้งหมดของโครงการ${nSubs ? ` รวมเรื่องขออนุมัติ ${nSubs} เรื่อง` : ''}? การลบนี้ย้อนกลับไม่ได้`, ok: 'ลบโครงการ', danger: true }))) return;
-    try { await store.deleteProject(p.id); guard.dirty = false; toast('ลบโครงการแล้ว'); location.hash = '#/projects'; }
-    catch (e) { toast(e.message, 'bad'); }
+    const soft = store.trashOn;
+    const what = `"${esc(p.name)}" และข้อมูลทั้งหมดของโครงการ${nSubs ? ` รวมเรื่องขออนุมัติ ${nSubs} เรื่อง` : ''}`;
+    const message = soft
+      ? `ลบ ${what}? สมาชิกทุกคนจะไม่เห็นโครงการนี้ทันที — <b>ผู้ดูแลระบบกู้คืนได้ภายใน ${R.TRASH_DAYS} วัน</b> (หน้าตั้งค่า › โครงการที่ถูกลบ) หลังจากนั้นลบถาวร`
+      : `ลบ ${what}? การลบนี้ย้อนกลับไม่ได้ (อัปเดต Code.gs เป็น 1.0.20 เพื่อให้กู้คืนได้ภายใน ${R.TRASH_DAYS} วัน)`;
+    if (!(await confirmBox({ title: 'ลบโครงการ', message, ok: 'ลบโครงการ', danger: true }))) return;
+    try {
+      const r = await store.deleteProject(p.id);
+      guard.dirty = false;
+      toast(r?.soft ? `ลบโครงการแล้ว — กู้คืนได้ถึง ${fmt.dateTime(r.purgeAt)}${store.canTrash ? ' ที่หน้าตั้งค่า › โครงการที่ถูกลบ' : ' (ติดต่อผู้ดูแลระบบ)'}` : 'ลบโครงการแล้ว', 'info', 7000);
+      location.hash = '#/projects';
+    } catch (e) { toast(e.message, 'bad'); }
   });
 }

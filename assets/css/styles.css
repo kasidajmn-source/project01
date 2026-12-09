@@ -2631,3 +2631,44 @@ table.boq .c-desc .tag-auto { display: table; margin: 3px 0 0; }
 .ax .ax-grid input[type="date"]:not([type=checkbox]):not([type=radio]) { width: 124px; }
 @media (max-width: 700px) { .modal-annex { max-width: none; } .ax-grid .ax-desc { min-width: 160px; } .ax-foot-l { display: none; } }
 .ax .ax-grid input.r:not([type=checkbox]):not([type=radio]) { text-align: right; }
+
+/* ---------- 1.0.20 ระยะเวลาสัญญา: วิธีนับวันเริ่ม ---------- */
+.pf-dur { border: 1px solid var(--line); border-radius: var(--r); padding: 10px 12px 8px; margin: 0; min-width: 0; }
+.pf-dur legend { font-size: 13px; font-weight: 600; color: var(--ink-2); padding: 0 4px; }
+.pf-dur-row { display: grid; grid-template-columns: 1fr 0.7fr 1fr; gap: 10px; }
+.pf-dur-row label { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.pf-dur-row label > span { font-size: 13px; font-weight: 500; color: var(--ink-2); }
+.pf-count { display: flex; flex-wrap: wrap; gap: 6px 22px; margin-top: 10px; }
+.pf-count .check { align-items: flex-start; }
+.pf-count .check input { margin-top: 3px; }
+.pf-count .check span { display: grid; }
+.pf-count .check small { color: var(--ink-3); font-size: 12px; }
+.pf-dur-note { margin: 8px 0 0; }
+.pf-dur-note.is-bad { color: var(--bad); }
+@media (max-width: 600px) { .pf-dur-row { grid-template-columns: 1fr 1fr; } .pf-dur-row label:first-child { grid-column: 1 / -1; } }
+
+/* ---------- 1.0.20 ราคาใน BOQ (Factor F / VAT) ---------- */
+.br-basis { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0; padding: 8px 14px; border-bottom: 1px solid var(--line); font-size: 13.5px; color: var(--ink-2); }
+.br-basis > .ic { width: 15px; height: 15px; flex: none; }
+.br-basis .btn { margin-left: auto; }
+.br-fig small { display: block; }
+.bb { display: grid; gap: 12px; }
+.bb-set { border: 1px solid var(--line); border-radius: var(--r); padding: 8px 12px 10px; margin: 0; display: grid; gap: 6px; min-width: 0; }
+.bb-set legend { font-weight: 600; font-size: 13.5px; padding: 0 4px; }
+.bb-row { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; padding-left: 24px; }
+.bb-row input:disabled { opacity: .55; }
+.bb-tab { width: 100%; border-collapse: collapse; font-size: 14px; }
+.bb-tab td { padding: 5px 4px; border-bottom: 1px solid var(--line); }
+.bb-tab .bb-sum td { font-weight: 600; }
+.bb-tab .is-ok td { color: var(--ok); font-weight: 600; }
+.bb-tab .is-warn td { color: var(--warn); font-weight: 600; }
+#boq-basis .check { flex-wrap: wrap; }
+
+/* ---------- 1.0.20 โครงการที่ถูกลบ ---------- */
+.trash-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.trash-item { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--r); }
+.ti-main { display: grid; gap: 2px; min-width: 0; }
+.ti-main small { color: var(--ink-3); font-size: 12.5px; }
+.ti-main .ti-left { color: var(--warn); }
+.ti-acts { display: flex; gap: 6px; flex-wrap: wrap; }
+.btn.danger { color: var(--bad); }

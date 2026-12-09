@@ -151,10 +151,10 @@ async function exportSummary(rows, pf) {
     a.last?.date || '', a.last?.note || '', latestIssue(p.id)?.issues || '', METHODS[p.progressMethod || 'boq_value'].label,
     ...(() => { const x = store.pendingSummary(p.id); return [x.pending, x.warn, x.late, x.overdueReqs]; })(),
   ]);
-  const groups = [['โครงการ', 'หมวดงาน', 'มูลค่า (บาท)', 'สัดส่วน %', 'ผลงาน %', 'รายการเสร็จ', 'รายการทั้งหมด']];
+  const groups = [['โครงการ', 'หมวดงาน', 'มูลค่าเทียบเท่าสัญญา (บาท)', 'สัดส่วน %', 'ผลงาน %', 'รายการเสร็จ', 'รายการทั้งหมด']];
   for (const { p, a } of rows) {
     for (const g of groupBreakdown(p, store.boqOf(p.id), a.cum, undefined, store.attendanceOf(p.id))) {
-      groups.push([p.name, g.name, r2(g.amount), a.boqTotal ? r2((g.amount / a.boqTotal) * 100) : '', r2(g.pct * 100), g.done, g.count]);
+      groups.push([p.name, g.name, r2(g.amount), a.boqContract ? r2((g.amount / a.boqContract) * 100) : '', r2(g.pct * 100), g.done, g.count]);
     }
   }
   const how = await exportWorkbook(`Project-Summary_${today}`, [

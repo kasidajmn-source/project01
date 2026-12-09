@@ -1,6 +1,6 @@
 // 1.0.18 ค่า K: แบ่งค่างานแต่ละงวดตามประเภทงาน (จาก BOQ) แล้วคำนวณเงินเพิ่ม/เรียกคืนตามหลักเกณฑ์ใน rules.js
 // การคำนวณ K เงินชดเชย เกณฑ์ ±4%/±2% และเดือนฐาน อยู่ใน rules.js (ใช้ร่วมกับ Apps Script และทดสอบได้ด้วย Node)
-import { amount, cumulative, sortUpdates, itemRatioFn, num } from './calc.js';
+import { contractAmount, cumulative, sortUpdates, itemRatioFn, num } from './calc.js';
 
 const R = globalThis.PTRules;
 const round2 = (v) => Math.round((Number(v) || 0) * 100) / 100;
@@ -31,7 +31,7 @@ export function kGroups(p, items, d) {
     const key = `g:${it.group || ''}`;
     if (!map.has(key)) map.set(key, { key, name: it.group || 'ไม่ระบุหมวด', amount: 0, items: [] });
     const g = map.get(key);
-    const a = amount(it, 'total');
+    const a = contractAmount(p, it, 'total');
     g.amount += a;
     total += a;
     g.items.push({ it, f: formulaOf(it, d, p), amount: a });
@@ -50,7 +50,7 @@ export function boqByFormula(p, items, d) {
   const out = {};
   for (const it of items) {
     const f = formulaOf(it, d, p).id;
-    out[f] = (out[f] || 0) + amount(it, 'total');
+    out[f] = (out[f] || 0) + contractAmount(p, it, 'total');
   }
   return out;
 }
@@ -68,7 +68,7 @@ function doneByFormula(p, items, updates, att, from, to, d) {
   const out = {};
   let sum = 0;
   for (const it of items) {
-    const v = amount(it, 'total') * Math.max(0, r1(it) - r0(it));
+    const v = contractAmount(p, it, 'total') * Math.max(0, r1(it) - r0(it));
     if (v <= 0) continue;
     const f = formulaOf(it, d, p).id;
     out[f] = (out[f] || 0) + v;

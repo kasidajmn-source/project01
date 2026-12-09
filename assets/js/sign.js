@@ -8,7 +8,6 @@ import { esc, openModal, toast, setBusy, icon, download, confirmBox } from './ui
 import { FONTS_URL } from './forms.js';
 import { buildPdf, canvasRgbFlate } from './pdf.js';
 import { brandLogo } from './brand.js';
-import { contractDays } from './calc.js';
 
 const R = globalThis.PTRules;
 const LOGO_KEY = 'pt.sign.logo';
@@ -27,7 +26,7 @@ export function signData(p, extra = {}) {
   const s = { ...(p?.sign || {}), ...extra };
   const sups = p ? R.members(p).filter((m) => m.role === 'supervisor' || (m.role === 'owner' && R.ownerActsAs(p) === 'supervisor')).map((m) => R.memberName(p, m.email) || m.email) : [];
   if (p?.manager && !sups.includes(p.manager)) sups.unshift(p.manager);
-  const days = p ? contractDays(p) : 0;
+  const days = p ? R.projectDays(p) : 0; // 1.0.20 ตามวิธีนับวันของสัญญา
   return {
     name: p?.name || '', contractor: p?.contractor || '', value: moneyTxt(p?.contractValue), contractNo: p?.contractNo || '',
     days: days ? String(days) : '', start: thaiLong(p?.startDate), end: thaiLong(p?.endDate),

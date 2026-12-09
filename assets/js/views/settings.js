@@ -211,6 +211,7 @@ export function renderSettings(el) {
     ${systemSection(me, S)}
 
     ${jobsSection(me, S)}
+    ${trashSection()}
 
     ${!store.cloud ? outboxSection() : ''}
 
@@ -556,6 +557,7 @@ export function renderSettings(el) {
   bindAccount(el);
   bindSystem(el);
   bindJobs(el);
+  bindTrash(el);
   bindOutbox(el);
   el.querySelector('[data-act="sp-upgrade"]')?.addEventListener('click', async (e) => {
     const btn = e.currentTarget;
@@ -941,6 +943,49 @@ function bindJobs(el) {
 // =============================================================
 // กล่องอีเมลจำลอง (โหมดทดลอง)
 // =============================================================
+// ---------- 1.0.20 โครงการที่ถูกลบ (ถังขยะ · ผู้ดูแลระบบ) ----------
+function trashLeft(purgeAt) {
+  const ms = Date.parse(purgeAt) - Date.now();
+  if (!isFinite(ms)) return '';
+  if (ms <= 0) return 'กำลังลบถาวร';
+  const h = Math.floor(ms / 36e5);
+  return h >= 24 ? `อีก ${Math.floor(h / 24)} วัน ${h % 24} ชม.` : h >= 1 ? `อีก ${h} ชม.` : `อีก ${Math.max(1, Math.round(ms / 6e4))} นาที`;
+}
+function trashSection() {
+  if (!store.canTrash || store.legacy) return '';
+  const list = store.trash;
+  const old = store.mode === 'gas' && store.serverOutdated('1.0.20');
+  return `<section class="panel" id="s-trash">
+    <header class="panel-head"><h2>${icon('trash')}โครงการที่ถูกลบ</h2><span class="muted">กู้คืนได้ภายใน ${R.TRASH_DAYS} วัน · เห็นเฉพาะผู้ดูแลระบบ</span></header>
+    ${old ? `<p class="notice notice-warn">${icon('alert')}<span>Code.gs ยังเป็นเวอร์ชัน ${esc(store.meta.version || 'เก่า')} — การลบโครงการยังเป็นการลบถาวรทันที อัปเดต Code.gs เป็น 1.0.20 เพื่อใช้ถังขยะ</span></p>` : ''}
+    ${list.length ? `<ul class="trash-list">${list.map((t) => `<li class="trash-item" data-tid="${esc(t.id)}">
+      <div class="ti-main"><b>${esc(t.name || '(ไม่มีชื่อ)')}</b>${t.code ? ` <span class="muted">${esc(t.code)}</span>` : ''}
+        <small>ลบโดย ${esc(t.deletedBy || '-')} · ${esc(fmt.dateTime(t.deletedAt))}${t.ownerEmail ? ` · เจ้าของ ${esc(t.ownerName || t.ownerEmail)}` : ''}</small>
+        <small class="ti-left">ลบถาวรอัตโนมัติ ${esc(fmt.dateTime(t.purgeAt))} (${esc(trashLeft(t.purgeAt))})</small></div>
+      <div class="ti-acts"><button type="button" class="btn btn-sm btn-primary" data-trash="restore">${icon('refresh')}กู้คืน</button><button type="button" class="btn btn-sm btn-ghost danger" data-trash="purge">${icon('trash')}ลบถาวรเดี๋ยวนี้</button></div>
+    </li>`).join('')}</ul>` : '<p class="muted">ไม่มีโครงการที่ถูกลบ — เมื่อเจ้าของโครงการหรือผู้ดูแลระบบลบโครงการ สมาชิกจะไม่เห็นทันที และโครงการจะมาอยู่ที่นี่ให้กู้คืนได้ภายใน 3 วัน</p>'}
+  </section>`;
+}
+function bindTrash(el) {
+  el.querySelector('#s-trash')?.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-trash]');
+    if (!b) return;
+    const id = b.closest('[data-tid]').dataset.tid;
+    const t = store.trash.find((x) => x.id === id);
+    if (!t) return;
+    if (b.dataset.trash === 'restore') {
+      setBusy(b, true, 'กำลังกู้คืน…');
+      try { await store.restoreProject(id); toast(`กู้คืน "${t.name}" แล้ว — สมาชิกเห็นโครงการตามเดิม`); window.dispatchEvent(new Event('pt:data')); renderSettings(el); }
+      catch (ex) { toast(ex.message, 'bad', 7000); setBusy(b, false); }
+      return;
+    }
+    if (!(await confirmBox({ title: 'ลบถาวร', message: `ลบ "${esc(t.name)}" และข้อมูลทั้งหมดของโครงการถาวร? กู้คืนไม่ได้อีก${store.cloud ? ` (ไฟล์ใน ${esc(store.fileHost)} ยังอยู่ในโฟลเดอร์เดิม)` : ''}`, ok: 'ลบถาวร', danger: true }))) return;
+    setBusy(b, true, 'กำลังลบ…');
+    try { await store.purgeProject(id); toast(`ลบ "${t.name}" ถาวรแล้ว`); renderSettings(el); }
+    catch (ex) { toast(ex.message, 'bad', 7000); setBusy(b, false); }
+  });
+}
+
 function outboxSection() {
   const list = store.outbox;
   return `<section class="panel">

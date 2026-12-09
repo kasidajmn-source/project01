@@ -106,6 +106,26 @@ export function boqTotal(items, basis = 'total') {
   return items.reduce((s, i) => s + amount(i, basis), 0);
 }
 
+// ---------- 1.0.20 ราคาใน BOQ เทียบราคาสัญญา (Factor F · ภาษีมูลค่าเพิ่ม) ----------
+/** หมวดค่าใช้จ่ายที่ไม่คิด Factor F (ค่าเครื่องจักร ค่าเดินทาง ค่าที่พัก ฯลฯ) */
+export const EXTRA_GROUP = 'ค่าใช้จ่ายที่ไม่รวม Factor F';
+export const VAT_DEFAULT = 7;
+const truthy = (v) => v === true || v === 1 || String(v).toLowerCase() === 'true';
+/** ตัวคูณของโครงการ: f = Factor F ที่ราคาใน BOQ ยังไม่ได้คูณ (1 = รวมแล้ว/ไม่มี) · vat = 1 + อัตรา VAT ถ้าราคาใน BOQ ยังไม่รวม VAT */
+export function boqMult(p) {
+  const f = num(p && p.boqF) > 0 ? num(p.boqF) : 1;
+  const rate = p && p.vatRate !== '' && p.vatRate != null && num(p.vatRate) >= 0 ? num(p.vatRate) : VAT_DEFAULT;
+  return { f, vatOn: !!p && truthy(p.boqVat), rate, vat: p && truthy(p.boqVat) ? 1 + rate / 100 : 1 };
+}
+/** ตัวคูณของรายการ: รายการในหมวด EXTRA_GROUP ไม่คูณ Factor F แต่บวก VAT เหมือนรายการอื่น */
+export function itemMult(p, it) {
+  const m = boqMult(p);
+  return (it && it.group === EXTRA_GROUP ? 1 : m.f) * m.vat;
+}
+/** มูลค่าของรายการเทียบเท่าราคาสัญญา */
+export function contractAmount(p, it, basis = 'total') { return amount(it, basis) * itemMult(p, it); }
+export function boqContractTotal(p, items, basis = 'total') { return items.reduce((s, i) => s + contractAmount(p, i, basis), 0); }
+
 export function sortUpdates(ups) {
   return [...ups].sort((a, b) =>
     String(a.date || '').localeCompare(String(b.date || '')) ||
@@ -211,9 +231,9 @@ export function progressFromCum(p, items, cum, manual, att, iso) {
     if (tw > 0) return items.reduce((s, i) => s + num(i.weight) * r(i), 0) / tw;
   }
   const basis = p.priceBasis || 'total';
-  const tot = boqTotal(items, basis);
+  const tot = boqContractTotal(p, items, basis);
   if (tot <= 0) return 0;
-  return items.reduce((s, i) => s + amount(i, basis) * r(i), 0) / tot;
+  return items.reduce((s, i) => s + contractAmount(p, i, basis) * r(i), 0) / tot;
 }
 
 export function progressAt(p, items, updates, iso, att) {
@@ -242,7 +262,7 @@ export function weightFn(p, items) {
   const basis = p.priceBasis || 'total';
   if (method === 'boq_weight' && items.some((i) => num(i.weight) > 0)) return (i) => num(i.weight);
   if (method === 'boq_qty') return (i) => (num(i.qty) > 0 ? 1 : 0);
-  return (i) => amount(i, basis);
+  return (i) => contractAmount(p, i, basis);
 }
 
 /** แผนรวมจากตารางงานรายรายการ (null ถ้าไม่มีรายการที่วางแผน) */
@@ -349,7 +369,7 @@ export function groupBreakdown(p, items, cum, today = todayISO(), att) {
     if (!map.has(g)) map.set(g, { name: g, amount: 0, earned: 0, count: 0, done: 0, items: [] });
     map.get(g).items.push(it);
     const o = map.get(g);
-    const a = amount(it, basis);
+    const a = contractAmount(p, it, basis);
     const r = rf(it);
     o.amount += a;
     o.earned += a * r;
@@ -382,10 +402,12 @@ export function analyze(p, items, updates, S, today = todayISO(), att) {
   const diff = (actual - plan) * 100;
   const last = ups[ups.length - 1] || null;
   const daysLeft = p.endDate ? diffDays(today, p.endDate) : null;
-  const totalDays = p.startDate && p.endDate ? diffDays(p.startDate, p.endDate) : null;
+  // 1.0.20 ระยะเวลาตามสัญญา: นับวันเริ่มเป็นวันที่ 1 (countStart) = ต่างกัน + 1 วัน
+  const totalDays = p.startDate && p.endDate ? diffDays(p.startDate, p.endDate) + (p.countStart === true || p.countStart === 'TRUE' || p.countStart === 'true' ? 1 : 0) : null;
   const elapsed = p.startDate ? diffDays(p.startDate, today) : null;
   const total = boqTotal(items, p.priceBasis || 'total');
-  const value = num(p.contractValue) || total;
+  const boqContract = boqContractTotal(p, items, p.priceBasis || 'total');
+  const value = num(p.contractValue) || boqContract;
   const earned = value * (p.allowOver ? actual : Math.min(1, actual));
   const watch = num(S && S.watchThreshold != null ? S.watchThreshold : 2), behind = num(S && S.behindThreshold != null ? S.behindThreshold : 5);
 
@@ -407,7 +429,7 @@ export function analyze(p, items, updates, S, today = todayISO(), att) {
     actual, plan, diff, status, last, cum,
     daysLeft, totalDays, elapsed, started,
     overdue: daysLeft != null && daysLeft < 0 && actual < 0.999 && !['done', 'cancelled'].includes(p.status),
-    boqTotal: total, value, earned,
+    boqTotal: total, boqContract, value, earned,
     staleDays, week: weekNo(p, today),
     itemCount: items.length, updateCount: ups.length,
   };

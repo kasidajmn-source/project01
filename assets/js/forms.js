@@ -6,7 +6,7 @@
 //   · ช่องติ๊ก [data-ck] · รูป [data-photo] · จำที่กรอกไว้ในเครื่อง · บันทึก PDF
 //   PT-F01 เปลี่ยนเป็นหนังสือขออนุมัติ + บันทึกการขออนุมัติ/ผลการตรวจสอบ · เพิ่ม PT-F07 Daily Report and Daily Request
 import { store } from './store.js';
-import { analyze, planSeries, actualSeries, cumulative, sortUpdates, weightFn, weekNo, diffDays, itemRatioFn, isAutoItem, hasPlan, num, dayToIso } from './calc.js';
+import { analyze, planSeries, actualSeries, cumulative, sortUpdates, weightFn, weekNo, diffDays, itemRatioFn, isAutoItem, hasPlan, num, dayToIso, contractAmount } from './calc.js';
 import { download } from './ui.js';
 import { APP_VERSION } from './defaults.js';
 import { splitLine, tradeLabel, allSuggestions } from './vocab.js';
@@ -1001,7 +1001,7 @@ export function annexCalc(a) {
 export function planRowsFrom(p, level = 'group') {
   if (!p) return [];
   const items = store.boqOf(p.id);
-  const amt = (it) => num(it.qty) * (num(it.mat) + num(it.labor));
+  const amt = (it) => contractAmount(p, it, 'total'); // 1.0.20 เทียบเท่าราคาสัญญา (รวม Factor F/VAT ตามการตั้งค่าราคาใน BOQ)
   const bar = (list) => {
     const pl = list.filter(hasPlan);
     if (!pl.length || !p.startDate) return [];

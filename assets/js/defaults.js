@@ -1,6 +1,6 @@
 // ค่าเริ่มต้นของระบบ — แก้ไขได้จากหน้า "ตั้งค่า" ในแอป
 
-export const APP_VERSION = '1.0.19';
+export const APP_VERSION = '1.0.20';
 
 /** หมวดในคลังเอกสารสำหรับไฟล์แนบของเรื่องขออนุมัติ */
 export const SUB_FILE_CATEGORY = 'เอกสารแนบเรื่องขออนุมัติ';
@@ -82,6 +82,7 @@ export function newProject(settings) {
     contractDate: '', // 1.0.13 วันที่ลงนามสัญญา (PT-F01 หนังสือขออนุมัติ · PT-F07)
     startDate: '',
     endDate: '',
+    countStart: true, // 1.0.20 นับวันเริ่มสัญญาเป็นวันที่ 1 (false = เริ่มนับถัดจากวันเริ่ม · โครงการก่อน 1.0.20 ไม่มีค่านี้ = false)
     contractValue: '',
     description: '',
     progressMethod: 'boq_value',
