@@ -14,6 +14,7 @@ import { gasBackend } from './backends/gas.js';
 import { shrinkImage } from './pdf.js';
 import { spBackend } from './backends/sharepoint.js';
 import { odBackend } from './backends/onedrive.js';
+import { isOfflineError } from './net.js';
 
 export { conf, saveConf };
 
@@ -231,11 +232,14 @@ export const store = {
       const cached = readJSON(cacheKey());
       this.data = { ...emptyData(), ...(cached?.data || {}) };
       if (cached?.meta) this.meta = { ...this.meta, ...cached.meta };
+      this.cachedAt = cached?.at || '';
       this.touch();
       try {
         await this.refresh();
       } catch (e) {
         this.online = false;
+        // 1.0.23 ไม่มีสัญญาณ แต่มีข้อมูลที่เคยโหลดไว้ในเครื่องนี้ → ใช้งานแบบออฟไลน์ (ดูข้อมูลได้ · รายงานประจำวันเก็บรอส่ง)
+        if (isOfflineError(e) && cached?.data && (cached.data.projects || []).length) { this.touch(); return; }
         throw e;
       }
     } else {
@@ -274,7 +278,7 @@ export const store = {
 
   persist() {
     const ok = this.cloud
-      ? writeJSON(cacheKey(), { data: this.data, meta: { ...this.meta } })
+      ? writeJSON(cacheKey(), { data: this.data, meta: { ...this.meta }, at: new Date().toISOString() })
       : writeJSON(K_DATA, this.data);
     if (!ok && !this.cloud) throw new Error('พื้นที่เก็บข้อมูลในเบราว์เซอร์เต็ม — ย้ายไปใช้ Google Drive หรือ SharePoint เพื่อเก็บข้อมูลได้มากขึ้น');
   },
@@ -1343,7 +1347,7 @@ export const store = {
    * 1.0.14: input.files เรียงลำดับรูปได้ — รูปใหม่ใช้ "new:<ลำดับใน files>" · input.captions = { รหัสรูป|new:i: คำบรรยาย }
    *         input.boq = { รหัสรายการ BOQ: ปริมาณ } → บันทึกความคืบหน้าของวันนั้น (ว่าง = ลบที่เคยบันทึกพร้อมรายงานนี้)
    */
-  async saveDaily(input, files = [], { notify = false, onProgress } = {}) {
+  async saveDaily(input, files = [], { notify = false, onProgress, dryRun = false } = {}) {
     this._assertNew('daily', 'รายงานประจำวัน');
     const p = this.project(input.projectId);
     const me = this.me;
@@ -1374,6 +1378,7 @@ export const store = {
     if (this.data.daily.some((x) => x.projectId === p.id && x.date === input.date && R.dailyKind(x) === kind && x.id !== old?.id)) {
       throw new Error('มีรายงานประจำวันของวันที่นี้แล้ว — เปิดรายงานเดิมเพื่อแก้ไข');
     }
+    if (dryRun) return null; // 1.0.23 ตรวจอย่างเดียว (ก่อนเก็บรอส่งตอนออฟไลน์)
     const id = old ? old.id : uid('D');
     const tokens = [...(input.files || [])];
     const usesTokens = tokens.some((t) => /^new:\d+$/.test(String(t)));

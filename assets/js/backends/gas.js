@@ -3,8 +3,10 @@
 // เซิร์ฟเวอร์ตรวจสิทธิ์ทุกคำสั่งและส่งอีเมลแจ้งเตือนเอง
 import { conf, saveConf } from '../config.js';
 import { readAsBase64 } from '../ui.js';
+import { isDeviceOffline, offlineError } from '../net.js';
 
 async function api(action, payload = {}, { url = conf.url, key = conf.key, timeout = 90000 } = {}) {
+  if (isDeviceOffline()) throw offlineError(); // 1.0.23 ไม่มีสัญญาณ: ไม่ต้องรอให้คำขอล้มเหลว
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), timeout);
   try {
@@ -30,7 +32,12 @@ async function api(action, payload = {}, { url = conf.url, key = conf.key, timeo
     return j.data;
   } catch (e) {
     if (e.name === 'AbortError') throw new Error('หมดเวลาเชื่อมต่อ ลองใหม่อีกครั้ง');
-    if (e instanceof TypeError) throw new Error('เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ — ตรวจสอบ URL ของ Web app และอินเทอร์เน็ต');
+    if (e instanceof TypeError) {
+      if (isDeviceOffline()) throw offlineError();
+      const err = new Error('เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ — ตรวจสอบ URL ของ Web app และอินเทอร์เน็ต');
+      err.code = 'offline'; // ส่งคำขอไม่ถึงเซิร์ฟเวอร์ (เน็ตหลุด/สัญญาณอ่อน)
+      throw err;
+    }
     throw e;
   } finally {
     clearTimeout(t);

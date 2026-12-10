@@ -26,6 +26,7 @@ const classic = new Set(['rules.js', 'theme-init.js']); // ไฟล์ที่
 for (const f of js) syntax(f, !classic.has(f.split(/[\\/]/).pop()) || /^\s*(import|export)\s/m.test(readFileSync(f, 'utf8')));
 const gsPath = join(root, 'backend/Code.gs');
 syntax(gsPath, false);
+syntax(join(root, 'sw.js'), false); // 1.0.23 service worker
 for (const f of ['manifest.webmanifest']) { try { JSON.parse(readFileSync(join(root, f), 'utf8')); } catch (e) { bad(`${f} ไม่ใช่ JSON ที่ถูกต้อง: ${e.message}`); } }
 
 // 2) ข้อมูลลับใน Code.gs

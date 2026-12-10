@@ -15,6 +15,8 @@ const toUtc = (local, addMin = 0) => { const t = Date.parse(`${local}:00+07:00`)
 const icsTime = (d) => (Number.isFinite(+d) ? d : new Date()).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
 const icsEsc = (s) => String(s || '').replace(/\\/g, '\\\\').replace(/\n/g, '\\n').replace(/[,;]/g, (c) => `\\${c}`);
 const appBase = () => location.href.split('#')[0];
+const oldServer = () => store.mode === 'gas' && store.serverOutdated('1.0.22');
+const outdatedText = () => `${icon('alert')}<span>Code.gs ยังเป็นเวอร์ชัน ${esc(store.meta.version || 'เก่า')} — อีเมลเชิญยังไม่มีไฟล์นัดหมายและปุ่มเข้าร่วม Teams และนัดแบบ Teams ที่ยังไม่มีลิงก์จะบันทึกเป็นประชุมที่สถานที่ จนกว่าผู้ดูแลระบบจะอัปเดต Code.gs 1.0.22</span>`;
 function details(m) {
   const mode = R.meetingMode(m);
   return [m.link ? `เข้าร่วมประชุม Microsoft Teams: ${m.link}` : mode !== 'onsite' ? 'ลิงก์ Microsoft Teams จะแจ้งภายหลัง' : '', m.agenda ? `วาระ:\n${m.agenda}` : '', `${appBase()}#/meetings/${m.id}`].filter(Boolean).join('\n\n');
@@ -118,7 +120,7 @@ export function openMeetingForm({ pid = '', existing = null }) {
     title: m ? 'แก้ไขการประชุม' : 'นัดประชุม',
     size: 'lg',
     body: `<form class="form-grid" id="mf" novalidate>
-      ${store.mode === 'gas' && store.serverOutdated('1.0.22') ? `<p class="notice notice-warn span-2">${icon('alert')}<span>Code.gs ยังเป็นเวอร์ชัน ${esc(store.meta.version || 'เก่า')} — อีเมลเชิญยังไม่มีไฟล์นัดหมายและปุ่มเข้าร่วม Teams และนัดแบบ Teams ที่ยังไม่มีลิงก์จะบันทึกเป็นประชุมที่สถานที่ จนกว่าผู้ดูแลระบบจะอัปเดต Code.gs 1.0.22</span></p>` : ''}
+      ${oldServer() ? `<p class="notice notice-warn span-2" data-outdated>${outdatedText()}</p>` : ''}
       <label class="field"><span>ประเภท</span><select name="audience" ${m ? 'disabled' : ''}>${audiences.map((a) => `<option value="${a}" ${def.audience === a ? 'selected' : ''}>${esc(R.AUDIENCES[a])}</option>`).join('')}</select></label>
       <label class="field" data-pfield><span>โครงการ</span><select name="pid" ${fixedPid ? 'disabled' : ''}>${(fixedPid ? [store.project(fixedPid)].filter(Boolean) : projects).map((p) => `<option value="${esc(p.id)}" ${p.id === fixedPid ? 'selected' : ''}>${esc(p.code ? `${p.code} ${p.name}` : p.name)}</option>`).join('')}</select></label>
       <label class="field span-2"><span>หัวข้อการประชุม <em>*</em></span><input name="title" maxlength="200" value="${esc(def.title)}" placeholder="เช่น ประชุมติดตามความก้าวหน้า ครั้งที่ 5" required></label>
@@ -140,6 +142,14 @@ export function openMeetingForm({ pid = '', existing = null }) {
     footer: `<button class="btn" data-close>ยกเลิก</button><button class="btn btn-primary" data-go>${icon('calendar')}${m ? 'บันทึก' : 'นัดประชุม'}</button>`,
   });
   const f = md.el.querySelector('#mf');
+  // 1.0.23 เลขเวอร์ชัน Code.gs ที่จำไว้ในหน้าที่เปิดค้างอาจเก่า (เพิ่งอัปเดต Code.gs) → ถามเซิร์ฟเวอร์อีกครั้งก่อนเตือน
+  if (oldServer() && store.online) {
+    store.refresh().then(() => {
+      const n = md.el.querySelector('[data-outdated]');
+      if (!n) return;
+      if (oldServer()) n.innerHTML = outdatedText(); else n.remove();
+    }).catch(() => { /* ใช้ข้อมูลเดิม */ });
+  }
   const chosen = new Set((def.attendees || []).map(R.norm));
   if (!m) chosen.add(R.norm(me.email));
   const drawPeople = () => {

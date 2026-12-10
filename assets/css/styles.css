@@ -2764,3 +2764,18 @@ option.is-fin { color: var(--ok); }
 .bk-box h3 { display: flex; align-items: center; gap: 8px; font-size: 15px; margin: 0 0 6px; }
 .bk-box .notice { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
 .bk-box .notice > span { flex: 1 1 240px; }
+
+/* ---------- 1.0.23 ออฟไลน์: แถบสถานะ · รายงานรอส่ง ---------- */
+.netbar { position: sticky; top: 0; z-index: 75; display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 6px 12px; padding: 7px 16px; background: var(--info-soft); color: var(--ink); border-bottom: 1px solid var(--line-strong); font-size: 13.5px; text-align: center; }
+.netbar.is-off { background: var(--warn-soft); }
+.netbar .ic { width: 16px; height: 16px; flex: none; }
+.netbar .btn { padding-top: 3px; padding-bottom: 3px; }
+.dy-pending { border-left: 3px solid var(--warn); margin-bottom: 14px; }
+.dy-pending .panel-head h2 { display: inline-flex; align-items: center; gap: 8px; }
+.dy-plist { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.dy-plist li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--surface); }
+.dy-plist li > span:first-child { display: grid; gap: 2px; min-width: 0; flex: 1 1 260px; }
+.dy-plist .row-actions { margin: 0; }
+.dy-perr { color: var(--bad); display: inline-flex; gap: 4px; align-items: flex-start; }
+.dy-perr .ic { width: 14px; height: 14px; margin-top: 2px; flex: none; }
+@media (max-width: 600px) { .netbar { font-size: 12.5px; padding: 6px 10px; } .netbar .nb-more { display: none; } }

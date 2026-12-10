@@ -13,6 +13,7 @@ import { conf } from '../config.js';
 import { msAuth } from './ms-auth.js';
 import { uid } from '../ui.js';
 import { safeName } from './sharepoint.js';
+import { isDeviceOffline, OFFLINE_MSG } from '../net.js';
 
 const GRAPH = 'https://graph.microsoft.com/v1.0';
 const DATA_DIR = '_data';
@@ -79,8 +80,8 @@ async function gfetch(path, { method = 'GET', body, headers = {}, tries = 4, raw
     try {
       res = await fetch(url, { method, headers: h, body: b });
     } catch {
-      if (attempt < tries - 1) { await sleep(1000 * (attempt + 1)); continue; }
-      throw new Error('เชื่อมต่อ Microsoft Graph ไม่ได้ — ตรวจสอบอินเทอร์เน็ต');
+      if (attempt < tries - 1 && !isDeviceOffline()) { await sleep(1000 * (attempt + 1)); continue; }
+      { const err = new Error(isDeviceOffline() ? OFFLINE_MSG : 'เชื่อมต่อ Microsoft Graph ไม่ได้ — ตรวจสอบอินเทอร์เน็ต'); err.code = 'offline'; throw err; }
     }
     if (res.status === 401 && attempt === 0) { msAuth.invalidateAccess(); continue; }
     if ([429, 503, 504].includes(res.status) && attempt < tries - 1) {

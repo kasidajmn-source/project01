@@ -121,6 +121,23 @@ export function renderHelp(el) {
       <p class="hint">${icon('users')}ลำดับการเริ่มงาน: ผู้ดูแลระบบตั้งค่าที่เก็บข้อมูล → ผู้สร้างโครงการ (= เจ้าของ) สร้างโครงการ → เจ้าของแต่งตั้งสมาชิกด้วยอีเมลในแท็บ "สมาชิกและสิทธิ์" → สมาชิกเปิดลิงก์เชิญแล้วเข้าสู่ระบบด้วยอีเมลนั้น</p>
     </section>
 
+    <section class="panel help-app" id="help-app">
+      <header class="panel-head"><h2>${icon('device')}ติดตั้งเป็นแอป และใช้งานตอนไม่มีสัญญาณ</h2><span class="muted">1.0.23</span></header>
+      <div class="help-cols">
+        <div><h3>ติดตั้งบนโทรศัพท์/คอมพิวเตอร์</h3><ol>
+          <li><b>iPhone/iPad (Safari)</b>: เปิดระบบ → ปุ่มแชร์ → <b>เพิ่มไปยังหน้าจอโฮม</b></li>
+          <li><b>Android (Chrome)</b>: เมนู ⋮ → <b>ติดตั้งแอป</b> หรือ <b>เพิ่มลงในหน้าจอหลัก</b></li>
+          <li><b>คอมพิวเตอร์ (Chrome/Edge)</b>: ไอคอนติดตั้งท้ายช่อง URL</li>
+        </ol>${window.__ptInstall ? `<button type="button" class="btn btn-primary" data-act="install">${icon('download')}ติดตั้งบนเครื่องนี้</button>` : ''}</div>
+        <div><h3>เมื่อไม่มีสัญญาณ</h3><ul>
+          <li>เปิดระบบได้ (ต้องเคยเปิดตอนมีเน็ตบนเครื่องนั้นมาก่อน 1 ครั้ง) และเห็นข้อมูลล่าสุดที่เคยโหลด — แถบด้านบนบอกว่าเป็นข้อมูลเมื่อไร</li>
+          <li><b>บันทึกรายงานประจำวันได้ตามปกติ</b> (รวมรูปถ่าย) ระบบเก็บไว้ในเครื่องและ<b>ส่งให้เองเมื่อกลับมาออนไลน์</b> — ดูรายการ "รอส่ง" ที่หน้ารายงานประจำวัน กด "ส่งตอนนี้" หรือ "ทิ้ง" ได้</li>
+          <li>เรื่องอื่น (อนุมัติ อัปโหลดเอกสาร ฯลฯ) ต้องรอมีสัญญาณ</li>
+          <li>รายงานที่รอส่งอยู่ในเบราว์เซอร์ของเครื่องนั้นเท่านั้น — อย่าล้างข้อมูลเบราว์เซอร์หรือออกจากระบบก่อนส่งเสร็จ</li>
+        </ul></div>
+      </div>
+    </section>
+
     <h2 class="help-h">วิธีเข้าใช้งาน แยกตามที่เก็บข้อมูล</h2>
     ${MODES.map(modeBlock).join('')}
 
@@ -247,5 +264,12 @@ export function renderHelp(el) {
     </section>
   </div>`;
   el.querySelector('[data-act="intro"]')?.addEventListener('click', () => window.dispatchEvent(new Event('pt:intro')));
+  el.querySelector('[data-act="install"]')?.addEventListener('click', async (e) => {
+    const ev = window.__ptInstall;
+    if (!ev) return;
+    window.__ptInstall = null;
+    e.currentTarget.remove();
+    try { await ev.prompt(); } catch { /* ผู้ใช้ปิดหน้าต่าง */ }
+  });
   el.querySelectorAll('[data-lesson]').forEach((b) => b.addEventListener('click', () => window.dispatchEvent(new CustomEvent('pt:guide', { detail: { lesson: b.dataset.lesson } }))));
 }

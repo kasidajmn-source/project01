@@ -24,6 +24,9 @@ import { loadDemoData } from './views/common.js';
 import { msAuth } from './backends/ms-auth.js';
 import { spScopes } from './backends/sharepoint.js';
 import { odScopes } from './backends/onedrive.js';
+import { load as loadOutbox, flush as flushOutbox, pendingCount, flushing as outboxBusy } from './outbox.js';
+import { isDeviceOffline, isOfflineError } from './net.js';
+import { APP_VERSION } from './defaults.js';
 
 const view = document.getElementById('view');
 
@@ -124,7 +127,7 @@ let current = location.hash || '#/';
 const freshTried = new Set();
 let freshening = null;
 function needsFresh(h) {
-  if (!store.cloud || store.needLogin || guard.dirty) return '';
+  if (!store.cloud || store.needLogin || guard.dirty || isDeviceOffline()) return '';
   const m = h.match(/^#\/p\/([^/?]+)(?:\/subs\/([^/?]+))?/);
   if (m) {
     const pid = decodeURIComponent(m[1]);
@@ -155,6 +158,8 @@ function freshen(h, wait) {
     }).finally(() => { freshening = null; });
   }
   return freshening.then((ok) => {
+    // 1.0.23 ดึงข้อมูลไม่ได้ (เช่น ไม่มีสัญญาณ) ขณะหน้ารอโหลด → แสดงจากข้อมูลที่มีในเครื่อง (ไม่ค้างที่หน้ากำลังโหลด)
+    if (!ok && wait && (location.hash || '#/') === h && view.querySelector(':scope > .loading')) { route(); return; }
     if (!ok || (location.hash || '#/') !== h || guard.dirty || document.querySelector('.modal-wrap')) return;
     // กำลังพิมพ์ความเห็น/ข้อความอยู่ → ไม่วาดหน้าใหม่ทับ
     if (!wait && [...view.querySelectorAll('textarea, input[type="text"], input:not([type])')].some((x) => x.value && x.value !== x.defaultValue)) return;
@@ -400,16 +405,70 @@ async function autoSync() {
   if (!store.cloud || syncing || guard.dirty || document.querySelector('.modal-wrap, .present')) return;
   if (store.lastSync && Date.now() - store.lastSync < 30000) return; // 1.0.11: กลับมาที่แท็บหลัง 30 วินาที → ดึงข้อมูลล่าสุด
   syncing = true;
-  try { await store.refresh(); updateConn(); if (!guard.dirty) route(); } catch (e) {
+  try { await store.refresh(); updateConn(); if (!guard.dirty) route(); sendPending(); } catch (e) {
     if (e.code === 'login') { syncing = false; window.dispatchEvent(new Event('pt:relogin')); return; }
     store.online = false; updateConn();
   }
   syncing = false;
 }
+
+// ---------- 1.0.23 ออฟไลน์: แถบสถานะ · ส่งรายงานที่รอส่งเมื่อกลับมาออนไลน์ ----------
+function updateNetbar() {
+  const n = pendingCount();
+  const off = isDeviceOffline() || (store.cloud && !store.online && !store.needLogin);
+  let bar = document.getElementById('netbar');
+  if (!off && !n) { bar?.remove(); document.body.classList.remove('has-netbar'); return; }
+  if (!bar) { bar = document.createElement('div'); bar.id = 'netbar'; bar.className = 'netbar'; bar.setAttribute('role', 'status'); document.body.prepend(bar); }
+  document.body.classList.add('has-netbar');
+  const at = store.lastSync || store.cachedAt;
+  const when = at ? new Date(at).toLocaleString('th-TH', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+  bar.classList.toggle('is-off', off);
+  bar.innerHTML = off
+    ? `${icon('cloud')}<span><b>ออฟไลน์</b> · ${store.cloud ? `ข้อมูล${when ? `เมื่อ ${esc(when)}` : 'ล่าสุดในเครื่อง'}<span class="nb-more"> · บันทึกรายงานประจำวันได้ ระบบจะส่งให้เมื่อมีสัญญาณ</span>` : 'โหมดทดลองใช้งานได้ตามปกติ'}${n ? ` · <b>รอส่ง ${n} รายงาน</b>` : ''}</span>`
+    : `${icon('clock')}<span>${outboxBusy() ? 'กำลังส่งรายงานที่รอส่ง…' : `<b>รอส่ง ${n} รายงาน</b> (บันทึกตอนไม่มีสัญญาณ)`}</span>${outboxBusy() ? '' : '<button type="button" class="btn btn-sm" data-act="ob-send">ส่งตอนนี้</button>'}`;
+  bar.querySelector('[data-act="ob-send"]')?.addEventListener('click', () => sendPending(true));
+}
+async function sendPending(manual = false) {
+  if (!pendingCount() || isDeviceOffline() || !store.cloud || store.needLogin) { updateNetbar(); return; }
+  const p = flushOutbox();
+  updateNetbar();
+  const r = await p;
+  if (r.sent) toast(`ส่งรายงานที่บันทึกตอนไม่มีสัญญาณแล้ว ${r.sent} รายงาน`, 'ok', 6000);
+  if (r.failed) toast(`ส่งรายงานที่รอส่งไม่สำเร็จ ${r.failed} รายงาน — ดูเหตุผลที่หน้ารายงานประจำวันของโครงการ`, 'bad', 9000);
+  else if (manual && r.offline) toast('ยังไม่มีสัญญาณ — ระบบจะส่งให้เองเมื่อกลับมาออนไลน์', 'info');
+  updateNetbar();
+  if ((r.sent || r.failed) && !guard.dirty && !document.querySelector('.modal-wrap')) route();
+}
+window.addEventListener('pt:outbox', updateNetbar);
+window.addEventListener('pt:conn', updateNetbar);
+window.addEventListener('offline', () => { store.online = false; updateConn(); updateNetbar(); });
+window.addEventListener('online', async () => {
+  updateNetbar();
+  if (!store.cloud || store.needLogin) return;
+  try { await store.refresh(); updateConn(); } catch (e) { if (e.code === 'login') { window.dispatchEvent(new Event('pt:relogin')); return; } }
+  updateNetbar();
+  await sendPending();
+  if (!guard.dirty && !document.querySelector('.modal-wrap')) route();
+});
+
+// ปุ่ม "ติดตั้งบนเครื่องนี้" ในหน้าคู่มือ (Chrome/Edge/Android)
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); window.__ptInstall = e; });
+window.addEventListener('appinstalled', () => { window.__ptInstall = null; });
+
+/** service worker: เปิดแอปได้ตอนไม่มีอินเทอร์เน็ต (เว็บจริงเป็น https · เครื่องทดสอบเปิดด้วย localStorage pt.sw = 1) */
+function registerSW() {
+  if (!('serviceWorker' in navigator)) return;
+  let on = location.protocol === 'https:';
+  try { if (localStorage.getItem('pt.sw') === '1') on = true; if (localStorage.getItem('pt.sw') === '0') on = false; } catch { /* ใช้ค่าเริ่มต้น */ }
+  if (!on) return;
+  navigator.serviceWorker.register(`sw.js?v=${APP_VERSION}`).catch(() => { /* ใช้งานต่อได้แบบออนไลน์ */ });
+}
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') autoSync(); });
 
 // ---------- เริ่มต้น ----------
 async function boot() {
+  registerSW();
+  const outboxReady = loadOutbox().catch(() => {}); // รายงานที่รอส่ง (IndexedDB) — โหลดก่อนแสดงหน้าแรก
   applyTheme();
   applyMotion();
   bindPointerFx();
@@ -437,13 +496,18 @@ async function boot() {
       if (!location.hash.startsWith('#/settings')) location.hash = '#/settings';
     } else if (e.code === 'login_required') {
       toast('ยังไม่ได้ลงชื่อเข้าใช้ Microsoft — แสดงข้อมูลที่บันทึกไว้ล่าสุด กด "ดึงข้อมูลล่าสุด" ที่หน้าตั้งค่าเพื่อลงชื่อเข้าใช้', 'info', 9000);
+    } else if (isOfflineError(e)) {
+      toast('ยังไม่มีสัญญาณอินเทอร์เน็ต และเครื่องนี้ยังไม่เคยโหลดข้อมูลของทีม — เชื่อมต่ออินเทอร์เน็ตแล้วเปิดใหม่', 'bad', 9000);
     } else {
       toast(`${e.message} — แสดงข้อมูลที่บันทึกไว้ล่าสุดแทน`, 'bad', 8000);
     }
   }
   updateConn();
+  await outboxReady;
+  updateNetbar();
   current = location.hash || '#/';
   route();
+  if (store.online) sendPending();
   if (!conf.onboarded && !store.cloud && !store.data.projects.length) welcome();
   autoJobs();
 }

@@ -3,7 +3,7 @@
 //  - การคำนวณ assets/js/calc.js (1.0.5) → ระหว่างบรรทัด CALC BEGIN / CALC END (ห่อเป็น PTCalc ให้ Apps Script คำนวณผลงาน/แผนเหมือนหน้าเว็บ)
 // ใช้หลังแก้ rules.js หรือ calc.js:   node tools/sync-rules.mjs
 // ตรวจว่าตรงกันหรือไม่:             node tools/sync-rules.mjs --check
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
@@ -30,16 +30,35 @@ function section(gs, tag, content, check) {
   return { gs: `${gs.slice(0, beginLineEnd)}${content}\n${gs.slice(endMatch.index)}`, same: current === content };
 }
 
+/** 1.0.23 รายการไฟล์ของแอปที่ service worker เก็บไว้ใช้ตอนออฟไลน์ (sw.js) + เลขเวอร์ชัน */
+function swBlock() {
+  const walk = (d) => readdirSync(join(root, d), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(`${d}/${e.name}`) : [`${d}/${e.name}`]));
+  const files = ['index.html', 'manifest.webmanifest', ...walk('assets').filter((f) => /\.(js|css|svg|webp|png|json)$/.test(f))].sort((a, b) => a.localeCompare(b));
+  const ver = /APP_VERSION\s*=\s*'([\d.]+)'/.exec(readFileSync(join(root, 'assets/js/defaults.js'), 'utf8'))[1];
+  return `const VERSION = '${ver}';\nconst FILES = [\n${files.map((f) => `  '${f}',`).join('\n')}\n];`;
+}
+function swSection(check) {
+  const p = join(root, 'sw.js');
+  const src = readFileSync(p, 'utf8');
+  const m = /\/\/ SW BEGIN\n([\s\S]*?)\n\/\/ SW END/.exec(src);
+  if (!m) { console.error('ไม่พบบรรทัด SW BEGIN / SW END ใน sw.js'); process.exit(1); }
+  const want = swBlock();
+  if (!check && m[1] !== want) writeFileSync(p, src.replace(m[0], `// SW BEGIN\n${want}\n// SW END`));
+  return m[1] === want;
+}
+
 const check = process.argv.includes('--check');
+const swSame = swSection(check);
 let gs = readFileSync(gsPath, 'utf8');
 const a = section(gs, 'RULES', rules, check);
 gs = a.gs;
 const b = section(gs, 'CALC', calcBlock(), check);
 gs = b.gs;
 if (check) {
-  if (a.same && b.same) { console.log('Code.gs มีกฎและการคำนวณตรงกับ rules.js / calc.js'); process.exit(0); }
+  if (!swSame) { console.error('รายการไฟล์/เวอร์ชันใน sw.js ไม่ตรงกับไฟล์ของแอป — รัน node tools/sync-rules.mjs'); process.exit(1); }
+  if (a.same && b.same) { console.log('Code.gs มีกฎและการคำนวณตรงกับ rules.js / calc.js · sw.js มีรายการไฟล์ครบ'); process.exit(0); }
   console.error(`Code.gs ยังไม่ตรงกับ ${[!a.same && 'rules.js', !b.same && 'calc.js'].filter(Boolean).join(' และ ')} — รัน node tools/sync-rules.mjs`);
   process.exit(1);
 }
 writeFileSync(gsPath, gs);
-console.log('คัดลอก rules.js และ calc.js ไปที่ Code.gs แล้ว');
+console.log('คัดลอก rules.js และ calc.js ไปที่ Code.gs แล้ว · อัปเดตรายการไฟล์ใน sw.js แล้ว');

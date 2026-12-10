@@ -12,6 +12,8 @@ import { suggestions, learned, splitLine, joinLine, tradeLabel } from '../vocab.
 import { saveDailyPdf, savedSignature, rememberSignature, openDailyForm, dailyFormCtx, mountFormPreview, dailyDocStale } from '../daily-pdf.js';
 import '../annotate.js';
 import { dayOf, hasPlan } from '../calc.js';
+import { pending as outboxPending, queueDaily, drop as outboxDrop, flush as outboxFlush, flushing as outboxBusy } from '../outbox.js';
+import { isDeviceOffline, isOfflineError } from '../net.js';
 
 /** ชื่อผู้บันทึกโดยตัดวงเล็บท้ายชื่อ เช่น "นายช่างวิไล (ผู้ควบคุมงาน)" → "นายช่างวิไล" (ไม่ใช้ regex เพื่อไม่ให้ช้ากับข้อความยาวผิดปกติ) */
 function shortName(n) {
@@ -129,6 +131,7 @@ function renderList(el, ctx, kind) {
       ${canW && !outdated ? `<a class="btn btn-primary" id="dy-today" href="${base}/${t}${todayRec ? '' : '/edit'}">${icon(todayRec ? 'eye' : 'plus')}${todayRec ? `${K.short}วันนี้` : `บันทึก${K.short}วันนี้`}</a>` : ''}
     </div>
   </div>
+  ${pendingBox(p, kind)}
   ${outdated ? `<p class="notice notice-warn">${icon('alert')}<span>Daily Report ของผู้รับจ้างต้องใช้ Code.gs 1.0.15 ขึ้นไป (ตอนนี้ ${esc(store.meta.version || 'เวอร์ชันเก่า')}) — ให้ผู้ดูแลวางโค้ดใหม่ รัน setup แล้ว Deploy เวอร์ชันใหม่</span></p>` : ''}
   <div class="dy-strip" role="list" aria-label="14 วันล่าสุด">${days.map((iso) => {
     const d = store.dailyAt(p.id, iso, kind);
@@ -171,6 +174,7 @@ function renderList(el, ctx, kind) {
     </aside>
   </div>`;
   if (kind === '') bindLibraryBox(el, forms);
+  bindPendingBox(el);
   el.querySelector('[data-blank]')?.addEventListener('click', () => openDailyForm(p, 'cdaily', { day: t, mode: 'header' }));
   el.querySelectorAll('[data-print]').forEach((b) => b.addEventListener('click', () => {
     const d = list.find((x) => x.id === b.dataset.print);
@@ -178,6 +182,51 @@ function renderList(el, ctx, kind) {
   }));
   el.querySelectorAll('[data-mail]').forEach((b) => b.addEventListener('click', () => openReportDialog(b.dataset.mail, { projectId: p.id, date: t })));
 }
+
+// ---------- 1.0.23 รายงานที่รอส่ง (บันทึกตอนไม่มีสัญญาณ) ----------
+function pendingBox(p, kind) {
+  const list = outboxPending({ projectId: p.id, kind });
+  if (!list.length) return '';
+  const busy = outboxBusy();
+  return `<section class="panel dy-pending" id="dy-pending" aria-live="polite">
+    <header class="panel-head"><h2>${icon('clock')}รอส่ง ${list.length} รายงาน</h2><span class="muted small">${isDeviceOffline() ? 'ยังไม่มีสัญญาณ — ระบบจะส่งให้เองเมื่อกลับมาออนไลน์' : busy ? 'กำลังส่ง…' : 'ส่งได้แล้ว'}</span></header>
+    <ul class="dy-plist">${list.map((r) => `<li>
+      <span><b>${esc(fmt.dateLong(r.input.date))}</b> <small class="muted">บันทึกในเครื่องนี้ ${esc(fmt.dateTime(r.at))} · งาน ${(r.input.rows || []).length} รายการ · รูป ${r.files.length} รูป</small>
+        ${r.error ? `<small class="dy-perr">${icon('alert')}ส่งไม่สำเร็จ: ${esc(r.error)}</small>` : ''}</span>
+      <span class="row-actions"><button type="button" class="btn btn-sm btn-primary" data-ob-send="${esc(r.id)}" ${isDeviceOffline() || busy ? 'disabled' : ''}>${icon('refresh')}ส่งตอนนี้</button>
+        <button type="button" class="btn btn-sm btn-ghost" data-ob-drop="${esc(r.id)}">${icon('trash')}ทิ้ง</button></span></li>`).join('')}</ul>
+    <p class="hint">รายงานเหล่านี้อยู่ในเบราว์เซอร์ของเครื่องนี้เท่านั้น — อย่าล้างข้อมูลเบราว์เซอร์หรือออกจากระบบก่อนส่งเสร็จ</p>
+  </section>`;
+}
+function bindPendingBox(el) {
+  const box = el.querySelector('#dy-pending');
+  if (!box) return;
+  box.addEventListener('click', async (e) => {
+    const send = e.target.closest('[data-ob-send]');
+    const dropB = e.target.closest('[data-ob-drop]');
+    if (send) {
+      setBusy(send, true, 'กำลังส่ง…');
+      const r = await outboxFlush({ only: send.dataset.obSend });
+      if (r.sent) toast('ส่งรายงานที่รอส่งแล้ว');
+      else if (r.offline) toast('ยังไม่มีสัญญาณ — ระบบจะส่งให้เองเมื่อกลับมาออนไลน์', 'info');
+      else toast(outboxPending().find((x) => x.id === send.dataset.obSend)?.error || 'ส่งไม่สำเร็จ', 'bad', 8000);
+      window.dispatchEvent(new Event('pt:rerender'));
+    } else if (dropB) {
+      if (!(await confirmBox({ title: 'ทิ้งรายงานที่รอส่ง', message: 'รายงานนี้ยังไม่ได้ส่งเข้าระบบ ทิ้งแล้วกู้คืนไม่ได้ (รวมรูปที่แนบไว้)', ok: 'ทิ้ง', danger: true }))) return;
+      await outboxDrop(dropB.dataset.obDrop);
+      toast('ทิ้งรายงานที่รอส่งแล้ว');
+      window.dispatchEvent(new Event('pt:rerender'));
+    }
+  });
+}
+// ส่งรายงานที่รอส่งสำเร็จ → สร้างไฟล์ PDF ต่อ (ถ้าเลือกไว้ตอนบันทึก)
+window.addEventListener('pt:outbox-sent', (e) => {
+  const { rec, saved } = e.detail || {};
+  if (!rec?.opts?.pdf || !saved?.id) return;
+  const p = store.project(saved.projectId);
+  const d = store.data.daily.find((x) => x.id === saved.id) || saved;
+  if (p) makePdf(p, d, { sign: rec.opts.sign || '' });
+});
 
 /** 1.0.16 มุมมองรายงาน: แบบฟอร์ม (เหมือนหน้าต่างแบบฟอร์มและไฟล์ PDF) หรือข้อมูลรายงาน — จำในเครื่อง */
 const VMODE_KEY = 'pt.dy.view';
@@ -503,6 +552,7 @@ function renderEditor(el, ctx, date, existing, kind, prefill = null) {
     </header>
     ${outdated ? `<p class="notice notice-warn">${icon('alert')}<span>Code.gs ยังเป็นเวอร์ชัน ${esc(store.meta.version || 'เก่า')} — งานที่ทำตามรายการ BOQ${kind === 'contractor' ? ' และ Daily Report ของผู้รับจ้าง' : ''} จะบันทึกได้หลังผู้ดูแลวาง Code.gs 1.0.15</span></p>` : ''}
     ${draftOk ? `<p class="notice dy-draft" id="dy-draft">${icon('refresh')}<span>มีข้อมูลที่กรอกค้างไว้ยังไม่ได้บันทึก (${esc(fmt.dateTime(draft.at))}) — รูปที่เลือกไว้ต้องเลือกใหม่</span><button type="button" class="btn btn-sm btn-primary" data-act="draft-use">${icon('refresh')}กรอกต่อจากที่ค้างไว้</button><button type="button" class="btn btn-sm btn-ghost" data-act="draft-drop">ทิ้ง</button></p>` : ''}
+    ${outboxPending({ projectId: p.id, kind }).some((r) => r.input.date === date && (r.input.id || '') === (existing?.id || '')) ? `<p class="notice notice-warn">${icon('clock')}<span>มีรายงานของวันนี้ที่บันทึกตอนไม่มีสัญญาณและยังรอส่งอยู่ในเครื่องนี้ — ดูที่หน้ารายการ${esc(K.short)} (ส่งหรือทิ้งก่อน เพื่อไม่ให้ซ้ำกัน)</span></p>` : ''}
     ${contractorRec ? `<p class="notice dy-other">${icon('users')}<span>ผู้รับจ้างส่ง Daily Report ของวันนี้แล้ว (${R.manpowerTotal(contractorRec)} คน)</span><button type="button" class="btn btn-sm" data-act="from-c">${icon('copy')}ดึงข้อมูลจากรายงานผู้รับจ้าง</button></p>` : ''}
 
     <section class="dy-sec" aria-labelledby="dy-s1"><h3 class="dy-sh" id="dy-s1"><span class="dy-n">1</span>สภาพอากาศและเวลาทำงาน</h3>
@@ -872,10 +922,30 @@ function renderEditor(el, ctx, date, existing, kind, prefill = null) {
     const wantPdf = !!el.querySelector('#dy-pdf')?.checked;
     const signIt = wantPdf && !!el.querySelector('#dy-sign')?.checked ? sig : '';
     const btn = el.querySelector('[data-act="save"]');
+    const notifyIt = !!el.querySelector('#dy-notify')?.checked;
+    // 1.0.23 ไม่มีสัญญาณ: ตรวจข้อมูลแล้วเก็บไว้ในเครื่อง ส่งให้เองเมื่อกลับมาออนไลน์
+    const keepOffline = async () => {
+      await store.saveDaily({ ...input }, newFiles, { dryRun: true });
+      if (outboxPending({ projectId: p.id, kind }).some((r) => r.input.date === input.date && (r.input.id || '') === (input.id || ''))) {
+        throw new Error('มีรายงานของวันนี้รอส่งอยู่แล้วในเครื่องนี้ — ส่งหรือทิ้งรายงานเดิมที่หน้ารายการก่อน');
+      }
+      await queueDaily(input, newFiles, { notify: notifyIt, pdf: wantPdf, sign: signIt });
+      guard.dirty = false;
+      clearTimeout(draftT); dropDraft(dKey);
+      ed.key = ''; ed.items = null;
+      urls.forEach((u) => URL.revokeObjectURL(u));
+      toast('ยังไม่มีสัญญาณ — เก็บรายงานไว้ในเครื่องนี้แล้ว ระบบจะส่งให้เองเมื่อกลับมาออนไลน์', 'info', 7000);
+      location.hash = base;
+      setTimeout(() => window.scrollTo({ top: 0 }), 0); // ให้เห็นกล่อง "รอส่ง" ด้านบน
+    };
+    if (store.cloud && isDeviceOffline()) {
+      try { await keepOffline(); } catch (ex) { toast(ex.message, 'bad', 7000); }
+      return;
+    }
     setBusy(btn, true, 'กำลังบันทึก…');
     try {
       const saved = await store.saveDaily(input, newFiles, {
-        notify: !!el.querySelector('#dy-notify')?.checked,
+        notify: notifyIt,
         onProgress: (label) => { btn.innerHTML = `<span class="spin"></span>${esc(label)}…`; },
       });
       guard.dirty = false;
@@ -891,8 +961,11 @@ function renderEditor(el, ctx, date, existing, kind, prefill = null) {
         makePdf(p, rec, { sign: signIt });
       }
     } catch (ex) {
-      toast(ex.message, 'bad', 6000);
       setBusy(btn, false);
+      if (store.cloud && isOfflineError(ex)) {
+        try { await keepOffline(); return; } catch (ex2) { toast(ex2.message, 'bad', 7000); return; }
+      }
+      toast(ex.message, 'bad', 6000);
     }
   });
 }

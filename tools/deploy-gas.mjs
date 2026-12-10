@@ -2,7 +2,7 @@
 // ขั้นตอน: ดึงไฟล์ปัจจุบันของโปรเจกต์ (เก็บ appsscript.json และไฟล์อื่นของผู้ใช้ไว้) → แทนที่ไฟล์โค้ดของระบบด้วย Code.gs ล่าสุด
 //          → push → Deploy ทับ deployment เดิม → เปิด URL ตรวจว่าเป็นเวอร์ชันใหม่แล้ว
 // ต้องมีตัวแปร (GitHub Secrets): CLASPRC_JSON (เนื้อหาไฟล์ ~/.clasprc.json จาก clasp login), GAS_SCRIPT_ID, GAS_DEPLOYMENT_ID
-import { readFileSync, writeFileSync, mkdirSync, rmSync, readdirSync, statSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, appendFileSync, mkdirSync, rmSync, readdirSync, statSync, existsSync } from 'node:fs';
 import { join, dirname, relative, basename, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
@@ -11,19 +11,25 @@ import { spawnSync } from 'node:child_process';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const env = process.env;
 const CLASP = (env.CLASP_BIN || 'npx -y @google/clasp@3').split(' ');
-const notice = (t) => console.log(`::notice::${t}`);
-const fail = (t, hint = '') => { console.log(`::error::${t}`); if (hint) console.log(hint); process.exit(1); };
+/** สรุปผลบนหน้าผลการทำงานของ GitHub Actions (เห็นทันทีโดยไม่ต้องเปิดดูทีละขั้น) */
+const summary = (md) => { if (env.GITHUB_STEP_SUMMARY) { try { appendFileSync(env.GITHUB_STEP_SUMMARY, `${md}\n`); } catch { /* ไม่มีสรุปก็ได้ */ } } };
+const notice = (t) => { console.log(`::notice::${t}`); summary(`### ✅ ${t}`); };
+const fail = (t, hint = '') => { console.log(`::error::${t}`); if (hint) console.log(hint); summary(`### ❌ ${t}\n\n${hint}`); process.exit(1); };
 
 const rc = (env.CLASPRC_JSON || '').trim();
 const scriptId = (env.GAS_SCRIPT_ID || '').trim();
 const deploymentId = (env.GAS_DEPLOYMENT_ID || '').trim();
 if (!rc || !scriptId || !deploymentId) {
-  console.log('::warning title=ยังไม่ได้ตั้งค่าการส่ง Code.gs อัตโนมัติ::ตั้ง Secrets CLASPRC_JSON, GAS_SCRIPT_ID, GAS_DEPLOYMENT_ID ตามคู่มือ docs/SETUP-AUTOMATION.md — รอบนี้ข้ามการส่ง (ยังวาง Code.gs เองได้ตามเดิม)');
+  const miss = [!rc && 'CLASPRC_JSON', !scriptId && 'GAS_SCRIPT_ID', !deploymentId && 'GAS_DEPLOYMENT_ID'].filter(Boolean).join(', ');
+  // กดสั่งเอง (Run workflow) = ตั้งใจจะส่ง → แจ้งเป็นสีแดงให้เห็นชัด · ส่งโค้ดขึ้นตามปกติ = ข้ามไปเฉย ๆ
+  if (env.GITHUB_EVENT_NAME === 'workflow_dispatch') fail(`ยังไม่ได้ส่ง Code.gs — ไม่พบ Secret: ${miss}`, 'ตรวจที่ Settings → Secrets and variables → Actions ว่าตั้งชื่อตรงทุกตัวอักษร (ตัวพิมพ์ใหญ่ ไม่มีเว้นวรรค) แล้วกด Re-run');
+  console.log(`::warning title=ยังไม่ได้ตั้งค่าการส่ง Code.gs อัตโนมัติ::ไม่พบ Secret: ${miss} — รอบนี้ข้ามการส่ง (ยังวาง Code.gs เองได้ตามเดิม) ดูวิธีตั้งใน docs/SETUP-AUTOMATION.md`);
+  summary(`### ⚠️ ยังไม่ได้ส่ง Code.gs (ไม่พบ Secret: ${miss})`);
   process.exit(0);
 }
 try { JSON.parse(rc); } catch { fail('CLASPRC_JSON ไม่ใช่ JSON', 'คัดลอกเนื้อหาไฟล์ ~/.clasprc.json ทั้งไฟล์ (ตั้งแต่ { ถึง }) ไปวางใน Secret ใหม่'); }
-if (!/^[A-Za-z0-9_-]{20,}$/.test(scriptId)) fail('GAS_SCRIPT_ID ไม่ถูกต้อง', 'ใช้ "รหัสสคริปต์" (Script ID) จาก Apps Script → การตั้งค่าโปรเจ็กต์ (รูปเฟือง)');
-if (!/^[A-Za-z0-9_-]{20,}$/.test(deploymentId)) fail('GAS_DEPLOYMENT_ID ไม่ถูกต้อง', 'ใช้ "รหัสการทำให้ใช้งานได้" (Deployment ID) จาก Apps Script → Deploy → Manage deployments — มักขึ้นต้นด้วย AKfy');
+if (!/^[A-Za-z0-9_-]{20,}$/.test(scriptId)) fail('GAS_SCRIPT_ID ไม่ถูกต้อง', 'ใช้ Script ID จาก Apps Script → รูปเฟือง "การตั้งค่าโครงการ" (Project Settings) → ช่อง Script ID → คัดลอก');
+if (!/^[A-Za-z0-9_-]{20,}$/.test(deploymentId)) fail('GAS_DEPLOYMENT_ID ไม่ถูกต้อง', 'ใช้ส่วนกลางของ URL Apps Script ในหน้าตั้งค่าของระบบ (ระหว่าง /s/ กับ /exec มักขึ้นต้นด้วย AKfy) หรือ Deployment ID จาก Apps Script → Deploy → Manage deployments');
 
 const gsPath = join(root, 'backend/Code.gs');
 const code = readFileSync(gsPath, 'utf8');
@@ -95,4 +101,7 @@ for (let i = 0; i < 4 && got !== version; i++) {
 }
 if (got === version) notice(`เว็บแอปเป็น Code.gs ${version} แล้ว — หน้าเว็บใช้งานต่อได้ทันที (URL เดิม)`);
 else if (got) fail(`เว็บแอปยังตอบเป็นเวอร์ชัน ${got} (คาดว่า ${version})`, 'ตรวจว่า GAS_DEPLOYMENT_ID เป็น deployment ที่หน้าเว็บใช้อยู่ (ดูใน Deploy → Manage deployments)');
-else console.log(`::warning::ส่งและ Deploy แล้ว แต่เปิด URL ตรวจเวอร์ชันไม่ได้ (อาจตั้งผู้มีสิทธิ์เข้าถึงไว้เฉพาะบัญชีในองค์กร) — ตรวจเองที่หน้าตั้งค่าของระบบ`);
+else {
+  console.log(`::warning::ส่งและ Deploy แล้ว แต่เปิด URL ตรวจเวอร์ชันไม่ได้ (อาจตั้งผู้มีสิทธิ์เข้าถึงไว้เฉพาะบัญชีในองค์กร) — ตรวจเองที่หน้าตั้งค่าของระบบ บรรทัด "ระบบหลังบ้านเวอร์ชัน"`);
+  summary(`### ⚠️ ส่ง Code.gs ${version} และ Deploy แล้ว แต่ตรวจเวอร์ชันจาก URL ไม่ได้\n\nเปิดระบบ → ตั้งค่า → ดูบรรทัด "ระบบหลังบ้านเวอร์ชัน" ต้องเป็น ${version} · ถ้าไม่ใช่ แปลว่า GAS_DEPLOYMENT_ID ไม่ใช่ตัวที่ระบบใช้ (ดูส่วนกลางของ URL ระหว่าง /s/ กับ /exec)`);
+}
