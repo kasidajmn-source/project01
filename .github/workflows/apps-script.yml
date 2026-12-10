@@ -1,0 +1,38 @@
+# ส่ง backend/Code.gs ขึ้น Google Apps Script และอัปเดตเว็บแอปเดิม (URL เดิม ไม่ต้องแก้ในหน้าตั้งค่า)
+# ทำงานเองเมื่อ Code.gs เปลี่ยน หรือกดเองที่แท็บ Actions → "ส่ง Code.gs ขึ้น Apps Script" → Run workflow
+# ต้องตั้ง Secrets 3 ตัวก่อน: CLASPRC_JSON, GAS_SCRIPT_ID, GAS_DEPLOYMENT_ID (ดู docs/SETUP-AUTOMATION.md)
+name: ส่ง Code.gs ขึ้น Apps Script
+
+on:
+  push:
+    branches: [main]
+    paths: ['backend/Code.gs']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apps-script
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: ส่ง Code.gs และ Deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: ตรวจ Code.gs ก่อนส่ง
+        run: |
+          npm run check
+          npm run test:unit
+      - name: ส่งขึ้น Apps Script
+        env:
+          CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
+          GAS_SCRIPT_ID: ${{ secrets.GAS_SCRIPT_ID }}
+          GAS_DEPLOYMENT_ID: ${{ secrets.GAS_DEPLOYMENT_ID }}
+        run: node tools/deploy-gas.mjs

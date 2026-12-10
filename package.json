@@ -1,0 +1,12 @@
+{
+  "name": "project-tracker",
+  "private": true,
+  "type": "module",
+  "description": "ระบบติดตามโครงการ — ไฟล์นี้ใช้กับการตรวจอัตโนมัติ (GitHub Actions) เท่านั้น หน้าเว็บไม่ต้องติดตั้งอะไรเพิ่ม",
+  "scripts": {
+    "check": "node tools/sync-rules.mjs --check && node tools/check.mjs",
+    "test:unit": "node --test \"tests/unit/*.test.js\"",
+    "test:smoke": "node tests/smoke.mjs",
+    "test": "npm run check && npm run test:unit && npm run test:smoke"
+  }
+}

@@ -1,0 +1,71 @@
+# ตรวจระบบทุกครั้งที่ส่งโค้ดขึ้น GitHub แล้วค่อยขึ้นเว็บ (GitHub Pages)
+# ถ้าการตรวจไม่ผ่าน เว็บจะยังเป็นเวอร์ชันเดิม — ผู้ใช้ไม่โดนผลกระทบ
+# ตั้งค่าครั้งแรก: Settings → Pages → Build and deployment → Source = "GitHub Actions" (ดู docs/SETUP-AUTOMATION.md)
+name: ตรวจระบบและขึ้นเว็บ
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ตรวจระบบ
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: กฎ/การคำนวณตรงกับ Code.gs · ไม่มีรหัสลับ · ไวยากรณ์ถูกต้อง
+        run: npm run check
+      - name: ทดสอบการคำนวณและกฎ
+        run: npm run test:unit
+      - name: ติดตั้งเบราว์เซอร์สำหรับทดสอบ
+        run: |
+          npm install --no-save --no-package-lock playwright@1
+          npx playwright install --with-deps chromium
+      - name: เปิดทุกหน้าในโหมดทดลอง (คอม + มือถือ)
+        run: npm run test:smoke
+      - name: เก็บภาพหน้าจอที่ไม่ผ่าน
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: smoke-screenshots
+          path: test-results/
+          if-no-files-found: ignore
+
+  deploy:
+    name: ขึ้นเว็บ GitHub Pages
+    needs: test
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: เตรียมไฟล์หน้าเว็บ (ไม่รวมไฟล์ทดสอบ)
+        run: |
+          mkdir _site
+          tar --exclude=./_site --exclude=./.git --exclude=./.github --exclude=./tests --exclude=./tools \
+              --exclude=./node_modules --exclude=./test-results --exclude=./package.json -cf - . | tar -xf - -C _site
+          touch _site/.nojekyll
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+      - name: ขึ้นเว็บ
+        id: deployment
+        uses: actions/deploy-pages@v5

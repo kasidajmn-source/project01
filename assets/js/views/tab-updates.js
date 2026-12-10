@@ -7,7 +7,7 @@ import { esc, fmt, icon, emptyState, toast, confirmBox, setBusy, guard } from '.
 import { deltaHTML, mailNote, personName } from './common.js';
 import { PHOTO_CATEGORY_HINT } from '../defaults.js';
 
-const ed = { pid: null, id: null, entries: {}, inputMode: 'qty', hideDone: true, q: '', photos: [] };
+const ed = { pid: null, id: null, entries: {}, inputMode: 'qty', hideDone: false, q: '', photos: [] }; // 1.0.21 แสดงงานที่เสร็จแล้วด้วย (มาร์คไว้)
 window.addEventListener('pt:discard', () => { ed.id = null; });
 
 export function renderUpdates(el, ctx, sub) {
@@ -234,8 +234,8 @@ function renderEditor(el, ctx, id) {
       const val = ed.inputMode === 'qty'
         ? (ed.entries[it.id] === undefined || ed.entries[it.id] === '' ? '' : +num(ed.entries[it.id]).toFixed(4))
         : (ed.entries[it.id] === undefined || ed.entries[it.id] === '' ? '' : +((qty ? after / qty : 0) * 100).toFixed(2));
-      html += `<tr class="${after > qty + 1e-9 ? 'is-over' : ''}">
-        <td class="c-desc"><span class="muted">${esc(it.no)}</span> ${esc(it.desc)}${autoOn && isAutoItem(it) ? ' <span class="tag tag-auto" title="ระบบคิดผลงานให้จากวันที่มีคนเข้างานและความคืบหน้าของงานอื่น — ไม่ต้องกรอก เว้นแต่ต้องการกำหนดเอง">ตามการเข้างาน</span>' : ''}</td>
+      html += `<tr class="${[after > qty + 1e-9 ? 'is-over' : '', doneBefore ? 'is-fin' : ''].filter(Boolean).join(' ')}">
+        <td class="c-desc"><span class="muted">${esc(it.no)}</span> ${esc(it.desc)}${doneBefore ? ` <span class="tag tag-done" title="ผลงานสะสมครบ 100% ของปริมาณใน BOQ แล้ว (ยังกรอกเพิ่มได้ถ้าทำเกิน)">${icon('check')}เสร็จแล้ว</span>` : ''}${autoOn && isAutoItem(it) ? ' <span class="tag tag-auto" title="ระบบคิดผลงานให้จากวันที่มีคนเข้างานและความคืบหน้าของงานอื่น — ไม่ต้องกรอก เว้นแต่ต้องการกำหนดเอง">ตามการเข้างาน</span>' : ''}</td>
         <td class="c-unit" data-l="หน่วย">${esc(it.unit)}</td>
         <td class="r num c-qty" data-l="BOQ">${fmt.num(qty)}</td>
         <td class="r num c-before" data-l="ก่อนหน้า">${fmt.num(before)}</td>

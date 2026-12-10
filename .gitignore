@@ -1,0 +1,8 @@
+# ไฟล์ที่เกิดจากการทดสอบ/ติดตั้งบนเครื่อง — ไม่ต้องเก็บใน GitHub
+node_modules/
+test-results/
+.gas-deploy/
+# ข้อมูลเข้าบัญชี Google ของ clasp — ห้ามอัปโหลดขึ้น GitHub เด็ดขาด
+.clasprc.json
+.clasp.json
+.DS_Store

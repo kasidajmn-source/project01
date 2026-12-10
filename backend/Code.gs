@@ -56,7 +56,7 @@ var CONFIG = {
   MAIL_RESERVE: 15,
 };
 
-var VERSION = '1.0.21';
+var VERSION = '1.0.22';
 var LIBRARY_FOLDER = 'คลังแบบฟอร์มและระเบียบ';
 var DAILY_FILE_CATEGORY = 'รูปถ่ายความคืบหน้า';
 var SUB_FILE_CATEGORY = 'เอกสารแนบเรื่องขออนุมัติ';
@@ -81,7 +81,8 @@ var SCHEMA = {
   Required: ['id', 'projectId', 'title', 'category', 'dueType', 'dueDays', 'dueDate', 'note', 'order', 'doneDate'],
   Messages: ['id', 'projectId', 'channel', 'refId', 'by', 'byName', 'at', 'text', 'files', 'deleted', 'editedAt'],
   Meetings: ['id', 'projectId', 'audience', 'title', 'startAt', 'durationMin', 'place', 'link', 'attendees', 'agenda', 'minutes', 'actions',
-    'status', 'createdBy', 'createdByName', 'createdAt', 'updatedAt', 'updatedBy', 'updatedByName'],
+    'status', 'createdBy', 'createdByName', 'createdAt', 'updatedAt', 'updatedBy', 'updatedByName',
+    'mode'], // 1.0.22 รูปแบบการประชุม: onsite / teams / hybrid
   // 1.0.15 คำขอสิทธิ์จากผู้ลงทะเบียน (tok = แฮชของรหัสในลิงก์อีเมลถึงผู้อนุมัติ)
   Access: ['id', 'email', 'name', 'org', 'phone', 'role', 'projectId', 'note', 'status', 'createdAt', 'decidedAt', 'decidedBy', 'reason', 'tok', 'exp', 'scope'],
   Daily: ['id', 'projectId', 'date', 'weather', 'workHours', 'manpower', 'equipment', 'work', 'materials', 'stoppage', 'safety', 'instructions',
@@ -897,7 +898,7 @@ var ACTIONS = {
       if (to.length) {
         var msg = R.meetingEmail(kind, m, p, me, appUrl_(b, ctx.settings));
         mail = sendMails_([Object.assign({ to: to, kind: 'action', event: 'meeting-' + kind }, msg)], { projectId: pid, replyTo: me.email });
-      }
+      } else mail = { sent: 0, none: true }; // 1.0.22 บอกผู้นัดว่าไม่มีใครให้ส่ง
     }
     if (mail) m._mail = mail;
     return m;
@@ -1096,6 +1097,7 @@ var ACTIONS = {
   jobs: function (b, ctx) {
     if (!ctx.me.isAdmin) forbid_('เฉพาะผู้ดูแลระบบเท่านั้น');
     if (b.op === 'install') installTriggers();
+    if (b.op === 'backup') backupNow_('admin ' + ctx.me.email);
     return jobStatus_();
   },
 
@@ -1505,6 +1507,8 @@ function sendMails_(msgs, meta) {
       try {
         var opt = { to: to.join(','), subject: m.subject, htmlBody: m.html, body: htmlToText_(m.html), name: CONFIG.MAIL_SENDER_NAME };
         if (meta && meta.replyTo && R_().validEmail(meta.replyTo)) opt.replyTo = meta.replyTo;
+        // 1.0.22 ไฟล์แนบที่เป็นข้อความ (เช่น invite.ics ของการประชุม)
+        if (m.attachments && m.attachments.length) opt.attachments = m.attachments.slice(0, 3).map(function (a) { return Utilities.newBlob(String(a.content || ''), a.mime || 'text/plain', a.name || 'file.txt'); });
         MailApp.sendEmail(opt);
         res.sent += to.length;
         res.to = res.to.concat(to);
@@ -1541,7 +1545,51 @@ function markJob_(kind, stamp, res, by) {
 function jobStatus_() {
   var handlers = [];
   try { handlers = ScriptApp.getProjectTriggers().map(function (t) { return t.getHandlerFunction(); }); } catch (e) { /* ไม่มีสิทธิ์อ่านตัวตั้งเวลา */ }
-  return { triggers: handlers, hourly: handlers.indexOf('hourlyJobs') >= 0, legacy: handlers.indexOf('dailyReminders') >= 0, log: jobLog_(), quota: mailQuota_(), now: localNow_() };
+  return { triggers: handlers, hourly: handlers.indexOf('hourlyJobs') >= 0, legacy: handlers.indexOf('dailyReminders') >= 0, log: jobLog_(), quota: mailQuota_(), now: localNow_(), backup: backupLog_(), backupKeep: BACKUP_KEEP, backupHour: BACKUP_HOUR };
+}
+
+// ---------- 1.0.22 สำรองข้อมูลอัตโนมัติ ----------
+// ทุกคืน (หลัง BACKUP_HOUR นาฬิกา) คัดลอกไฟล์ Google Sheet ฐานข้อมูลไว้ในโฟลเดอร์ "สำรองข้อมูลอัตโนมัติ" ใต้โฟลเดอร์หลัก
+// เก็บล่าสุด BACKUP_KEEP ชุด ชุดที่เก่ากว่าย้ายไปถังขยะของ Drive (กู้คืนได้อีก 30 วัน) · รูปและไฟล์เอกสารอยู่ใน Drive อยู่แล้ว ไม่คัดลอกซ้ำ
+var BACKUP_FOLDER = 'สำรองข้อมูลอัตโนมัติ';
+var BACKUP_KEEP = 30;
+var BACKUP_HOUR = 2;
+function backupLog_() { try { return JSON.parse(prop_('BACKUP_LOG') || '{}') || {}; } catch (e) { return {}; } }
+function backupFolder_() {
+  var root = rootFolder_();
+  var it = root.getFoldersByName(BACKUP_FOLDER);
+  return it.hasNext() ? it.next() : root.createFolder(BACKUP_FOLDER);
+}
+function backupNow_(by) {
+  var log = backupLog_();
+  var local = localNow_();
+  log.date = local.date; // จองวันก่อน (กันตัวตั้งเวลาซ้อนสำรองซ้ำ)
+  setProp_('BACKUP_LOG', JSON.stringify(log));
+  try {
+    var ss = ss_();
+    var folder = backupFolder_();
+    var stamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd HH.mm');
+    var copy = DriveApp.getFileById(ss.getId()).makeCopy('สำรอง ' + stamp + ' — ' + ss.getName(), folder);
+    var files = [];
+    var fi = folder.getFiles();
+    while (fi.hasNext()) { var f = fi.next(); if (f.getMimeType() === MimeType.GOOGLE_SHEETS) files.push(f); }
+    files.sort(function (a, b) { return b.getDateCreated().getTime() - a.getDateCreated().getTime(); });
+    var removed = 0;
+    files.slice(BACKUP_KEEP).forEach(function (f) { try { f.setTrashed(true); removed++; } catch (e) { /* ลบรอบถัดไป */ } });
+    log = { date: local.date, at: nowIso_(), by: by || 'auto', name: copy.getName(), url: copy.getUrl(), folderUrl: folder.getUrl(), count: Math.min(files.length, BACKUP_KEEP), removed: removed, error: '' };
+  } catch (e) {
+    log = Object.assign({}, log, { at: nowIso_(), by: by || 'auto', error: String(e.message || e) });
+    if (by && by !== 'auto') { setProp_('BACKUP_LOG', JSON.stringify(log)); throw e; }
+    log.date = ''; // ไม่สำเร็จ → ลองใหม่ในชั่วโมงถัดไป
+  }
+  setProp_('BACKUP_LOG', JSON.stringify(log));
+  return log;
+}
+/** สำรองข้อมูลทันที (รันเองได้จากหน้า Apps Script: เลือก backupNow แล้วกด Run) */
+function backupNow() {
+  var r = backupNow_('manual');
+  Logger.log('สำรองข้อมูลแล้ว: ' + r.name + ' — ' + r.url + ' (เก็บไว้ ' + r.count + ' ชุด)');
+  return r.url;
 }
 
 /** ผลงาน/แผนของแต่ละโครงการ ณ วันที่ (คำนวณด้วย PTCalc ชุดเดียวกับหน้าเว็บ) */
@@ -1695,6 +1743,10 @@ function hourlyJobs() {
     due = R.dueJobs(settings, local, jobLog_());
     due.forEach(function (kind) { markJob_(kind, kind === 'monthly' ? R.prevMonth(local.date) : local.date, null, 'auto'); });
   } finally { lock.releaseLock(); }
+  // 1.0.22 สำรองข้อมูลวันละครั้ง (ไม่ถือล็อก — ผู้ใช้บันทึกข้อมูลได้ระหว่างคัดลอก)
+  if (local.hour >= BACKUP_HOUR && backupLog_().date !== local.date) {
+    try { var bk = backupNow_('auto'); Logger.log(bk.error ? 'สำรองข้อมูลไม่สำเร็จ: ' + bk.error : 'สำรองข้อมูลแล้ว: ' + bk.name); } catch (e) { Logger.log('สำรองข้อมูลไม่สำเร็จ: ' + e.message); }
+  }
   var url = appUrl_(null, settings);
   due.forEach(function (kind) {
     var res;
@@ -3973,6 +4025,57 @@ return { METHODS: METHODS, PRICE_BASIS: PRICE_BASIS, PLAN_MODES: PLAN_MODES, STA
   };
   var AUDIENCES = { project: 'ประชุมโครงการ (รวมผู้รับจ้าง)', internal: 'ประชุมภายใน กฟผ. (ไม่รวมผู้รับจ้าง)', dept: 'ประชุมแผนก' };
   var MEETING_STATUS = { scheduled: 'นัดแล้ว', done: 'ประชุมแล้ว', cancelled: 'ยกเลิก' };
+  /** 1.0.22 รูปแบบการประชุม: ที่สถานที่จริง · ออนไลน์ผ่าน Microsoft Teams · ทั้งสองแบบ */
+  var MEETING_MODES = { onsite: 'ประชุมที่สถานที่', teams: 'ออนไลน์ (Microsoft Teams)', hybrid: 'ที่สถานที่ + Microsoft Teams' };
+  /** รูปแบบของการประชุม (ข้อมูลก่อน 1.0.22 ไม่มี mode: เดาจากสถานที่/ลิงก์) */
+  function meetingMode(m) {
+    if (m && MEETING_MODES[m.mode]) return m.mode;
+    return m && m.link ? (m.place ? 'hybrid' : 'teams') : 'onsite';
+  }
+  /** ลิงก์ Teams: แกะลิงก์ที่ Outlook ห่อไว้ (safelinks) · คืน '' ถ้าไม่ใช่ https */
+  function teamsLink(url) {
+    url = String(url == null ? '' : url).trim();
+    var m = /^https:\/\/[^/]*safelinks\.protection\.outlook\.com\/.*[?&]url=([^&]+)/i.exec(url);
+    if (m) { try { url = decodeURIComponent(m[1]); } catch (e) { /* ใช้ตามเดิม */ } }
+    return /^https:\/\/\S+$/i.test(url) ? url : '';
+  }
+  function isTeamsLink(url) {
+    var h = /^https:\/\/([^/?#:]+)/i.exec(String(url || ''));
+    return !!h && /(^|\.)(teams\.microsoft\.com|teams\.live\.com|teams\.microsoft\.us|gov\.teams\.microsoft\.us)$/i.test(h[1]);
+  }
+  /** ไฟล์ปฏิทิน (.ics) — method: PUBLISH (เชิญ/แก้ไข/เตือน) หรือ CANCEL (ยกเลิก) · เวลาในระบบเป็นเวลาไทย */
+  function meetingIcs(m, p, appUrl, method) {
+    var two = function (n) { return (n < 10 ? '0' : '') + n; };
+    var utc = function (local, addMin) {
+      var t = Date.parse(String(local || '') + ':00+07:00');
+      var d = new Date((isFinite(t) ? t : Date.now()) + (addMin || 0) * 60000);
+      return d.getUTCFullYear() + two(d.getUTCMonth() + 1) + two(d.getUTCDate()) + 'T' + two(d.getUTCHours()) + two(d.getUTCMinutes()) + two(d.getUTCSeconds()) + 'Z';
+    };
+    var e = function (x) { return String(x || '').replace(/\\/g, '\\\\').replace(/\r?\n/g, '\\n').replace(/[,;]/g, function (c) { return '\\' + c; }); };
+    var mode = meetingMode(m);
+    var where = mode === 'teams' ? 'Microsoft Teams' : mode === 'hybrid' ? (m.place ? m.place + ' / ' : '') + 'Microsoft Teams' : (m.place || '');
+    var desc = [m.link ? 'เข้าร่วมประชุม Microsoft Teams: ' + m.link : (mode !== 'onsite' ? 'ลิงก์ Microsoft Teams จะแจ้งภายหลัง' : ''),
+      m.agenda ? 'วาระการประชุม:\n' + m.agenda : '', appUrl ? pageLink(appUrl, '/meetings/' + encodeURIComponent(m.id)) : ''].filter(Boolean).join('\n\n');
+    var cancel = method === 'CANCEL' || m.status === 'cancelled';
+    var lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//ProjectTracker//TH', 'CALSCALE:GREGORIAN', 'METHOD:' + (cancel ? 'CANCEL' : 'PUBLISH'), 'BEGIN:VEVENT',
+      'UID:' + m.id + '@project-tracker', 'DTSTAMP:' + utc(null), 'SEQUENCE:' + Math.max(0, Math.floor(((Date.parse(m.updatedAt || '') || 1577836800000) - 1577836800000) / 60000)),
+      'DTSTART:' + utc(m.startAt), 'DTEND:' + utc(m.startAt, +m.durationMin || 60),
+      'SUMMARY:' + e((p && p.code ? '[' + p.code + '] ' : '') + m.title), where ? 'LOCATION:' + e(where) : '', 'DESCRIPTION:' + e(desc),
+      m.link ? 'URL:' + m.link : '', 'STATUS:' + (cancel ? 'CANCELLED' : 'CONFIRMED'), 'END:VEVENT', 'END:VCALENDAR'];
+    // พับบรรทัดยาวเกิน 75 ไบต์ตาม RFC 5545 (ภาษาไทยใช้ 3 ไบต์ต่ออักษร)
+    var fold = function (line) {
+      var out = '', n = 0;
+      for (var i = 0; i < line.length; i++) {
+        var c = line.charAt(i), code = line.charCodeAt(i);
+        if (code >= 0xD800 && code <= 0xDBFF && i + 1 < line.length) { c += line.charAt(++i); }
+        var b = code < 0x80 ? 1 : code < 0x800 ? 2 : code >= 0xD800 && code <= 0xDBFF ? 4 : 3;
+        if (n + b > 74) { out += '\r\n '; n = 1; }
+        out += c; n += b;
+      }
+      return out;
+    };
+    return lines.filter(Boolean).map(fold).join('\r\n');
+  }
   var MAX_MSG = 2000;
   function deptAccess(user) { return !!(user && (user.isDept || user.isAdmin || user.isExec)); }
   function isAttendee(m, user) { return !!(m && user && (m.attendees || []).map(norm).indexOf(norm(user.email)) >= 0); }
@@ -4050,8 +4153,11 @@ return { METHODS: METHODS, PRICE_BASIS: PRICE_BASIS, PLAN_MODES: PLAN_MODES, STA
     var title = cut(input.title, 200);
     if (!title) throw fail('กรุณาระบุหัวข้อการประชุม', 'invalid');
     if (!validLocalDT(input.startAt)) throw fail('กรุณาระบุวันและเวลาประชุม', 'invalid');
-    var link = cut(input.link, 500);
-    if (link && !/^https?:\/\/\S+$/i.test(link)) throw fail('ลิงก์ประชุมออนไลน์ต้องขึ้นต้นด้วย https://', 'invalid');
+    // 1.0.22 รูปแบบการประชุม · ลิงก์ Microsoft Teams (ประชุมที่สถานที่อย่างเดียวไม่เก็บลิงก์)
+    var mode = MEETING_MODES[input.mode] ? input.mode : meetingMode(input);
+    var rawLink = cut(input.link, 1000);
+    var link = mode === 'onsite' ? '' : cut(teamsLink(rawLink), 500);
+    if (mode !== 'onsite' && rawLink && !link) throw fail('ลิงก์ประชุม Microsoft Teams ต้องขึ้นต้นด้วย https://', 'invalid');
     var seen = {}, attendees = [];
     (Array.isArray(input.attendees) ? input.attendees : parseList(input.attendees)).forEach(function (e) {
       e = norm(e);
@@ -4072,7 +4178,7 @@ return { METHODS: METHODS, PRICE_BASIS: PRICE_BASIS, PLAN_MODES: PLAN_MODES, STA
     return {
       id: existing ? existing.id : input.id, projectId: audience === 'dept' ? '' : (p ? p.id : ''), audience: audience,
       title: title, startAt: input.startAt, durationMin: Math.min(600, Math.max(15, Math.round(+input.durationMin || 60))),
-      place: cut(input.place, 200), link: link, attendees: attendees, agenda: cut(input.agenda, 4000),
+      mode: mode, place: cut(input.place, 200), link: link, attendees: attendees, agenda: cut(input.agenda, 4000),
       minutes: cut(input.minutes, 20000), actions: acts, status: status,
       createdBy: existing ? existing.createdBy : norm(actor.email), createdByName: existing ? existing.createdByName : (actor.name || ''),
       createdAt: existing ? existing.createdAt : nowIso, updatedAt: nowIso, updatedBy: norm(actor.email), updatedByName: actor.name || '',
@@ -4100,10 +4206,14 @@ return { METHODS: METHODS, PRICE_BASIS: PRICE_BASIS, PLAN_MODES: PLAN_MODES, STA
     var code = p && p.code ? '[' + p.code + '] ' : '';
     var rows = [['เรื่อง', '<b>' + esc(m.title) + '</b>'], ['วันเวลา', esc(meetingWhen(m))]];
     if (p) rows.unshift(['โครงการ', esc(p.name)]);
-    if (m.place) rows.push(['สถานที่', esc(m.place)]);
-    if (m.link) rows.push(['ประชุมออนไลน์', '<a href="' + esc(m.link) + '">' + esc(m.link) + '</a>']);
+    var mode = meetingMode(m);
+    rows.push(['รูปแบบ', esc(MEETING_MODES[mode])]);
+    if (m.place && mode !== 'teams') rows.push(['สถานที่', esc(m.place)]);
+    if (mode !== 'onsite') rows.push(['Microsoft Teams', m.link ? '<a href="' + esc(m.link) + '">เข้าร่วมประชุม</a>' : 'ลิงก์จะแจ้งภายหลัง']);
     rows.push(['ผู้นัดประชุม', esc(m.createdByName || m.createdBy)]);
     var body = '';
+    // ปุ่มเข้าร่วม Teams เด่นกว่าลิงก์อื่น
+    if (mode !== 'onsite' && m.link && kind !== 'cancel' && kind !== 'minutes') body += '<p style="margin:12px 0"><a href="' + esc(m.link) + '" style="background:#4B53BC;color:#ffffff;text-decoration:none;padding:10px 18px;border-radius:6px;display:inline-block;font-weight:bold">เข้าร่วมประชุม Microsoft Teams</a></p>';
     if (kind !== 'minutes' && m.agenda) body += '<p style="margin:8px 0 4px"><b>วาระการประชุม</b></p><div style="background:#F0F2EE;padding:10px 14px;border-radius:6px;white-space:pre-wrap">' + esc(m.agenda) + '</div>';
     if (kind === 'minutes') {
       if (m.minutes) body += '<p style="margin:8px 0 4px"><b>สรุปการประชุม</b></p><div style="background:#F0F2EE;padding:10px 14px;border-radius:6px;white-space:pre-wrap">' + esc(m.minutes) + '</div>';
@@ -4113,7 +4223,9 @@ return { METHODS: METHODS, PRICE_BASIS: PRICE_BASIS, PLAN_MODES: PLAN_MODES, STA
       }).join('') + '</ul>';
     }
     var link = pageLink(appUrl, '/meetings/' + encodeURIComponent(m.id));
+    if (kind !== 'minutes') body += '<p style="margin:10px 0 0;font-size:12px;color:#737D90">แนบไฟล์ปฏิทิน (invite.ics) — เปิดเพื่อเพิ่มลงปฏิทิน Outlook / Google / มือถือ</p>';
     return {
+      attachments: kind === 'minutes' ? [] : [{ name: kind === 'cancel' ? 'cancel.ics' : 'invite.ics', mime: 'text/calendar', content: meetingIcs(m, p, appUrl, kind === 'cancel' ? 'CANCEL' : 'PUBLISH') }],
       subject: code + head + ': ' + m.title + (kind === 'minutes' ? '' : ' — ' + meetingWhen(m)),
       html: layout(head, kind === 'remind' ? 'คุณมีนัดประชุมในวันพรุ่งนี้' : esc(actor.name || actor.email) + (kind === 'cancel' ? ' ยกเลิกการประชุมนี้' : kind === 'minutes' ? ' ส่งบันทึกการประชุม' : ' เชิญคุณเข้าร่วมประชุม'), rows, body, link, 'เปิดการประชุมในระบบ'),
     };
@@ -4429,7 +4541,7 @@ return { METHODS: METHODS, PRICE_BASIS: PRICE_BASIS, PLAN_MODES: PLAN_MODES, STA
     var d = new Date(Date.UTC(y, m, 0));
     return d.toISOString().slice(0, 10);
   }
-  var MSG = function (to, kind, event, pid, m) { return { to: to, kind: kind, event: event, projectId: pid || '', subject: m.subject, html: m.html }; };
+  var MSG = function (to, kind, event, pid, m) { var o = { to: to, kind: kind, event: event, projectId: pid || '', subject: m.subject, html: m.html }; if (m.attachments && m.attachments.length) o.attachments = m.attachments; return o; };
 
   /**
    * อีเมลเตือนงานค้างประจำวัน (ใช้ทั้ง Apps Script และหน้าเว็บ)
@@ -4998,6 +5110,7 @@ return { METHODS: METHODS, PRICE_BASIS: PRICE_BASIS, PLAN_MODES: PLAN_MODES, STA
     canReadChannel: canReadChannel, canPostChannel: canPostChannel, canSeeMeeting: canSeeMeeting, canCreateMeeting: canCreateMeeting,
     canEditMeeting: canEditMeeting, canToggleAction: canToggleAction, newMessage: newMessage, canDeleteMessage: canDeleteMessage,
     cleanMeeting: cleanMeeting, toggleAction: toggleAction, meetingWhen: meetingWhen, meetingEmail: meetingEmail, validLocalDT: validLocalDT,
+    MEETING_MODES: MEETING_MODES, meetingMode: meetingMode, teamsLink: teamsLink, isTeamsLink: isTeamsLink, meetingIcs: meetingIcs,
     WEATHER: WEATHER, SUB_ATTACH: SUB_ATTACH, WORK_TYPES: WORK_TYPES, cleanSubForm: cleanSubForm, LIB_KINDS: LIB_KINDS, LIB_USE: LIB_USE, cleanDaily: cleanDaily, manpowerTotal: manpowerTotal, DAILY_KINDS: DAILY_KINDS, dailyKind: dailyKind, canWriteDaily: canWriteDaily, cleanWorkRows: cleanWorkRows, attendanceDates: attendanceDates, supDaily: supDaily, DAILY_PHOTO_CATEGORY: DAILY_PHOTO_CATEGORY, DAILY_DOC_CATEGORY: DAILY_DOC_CATEGORY, ownsDailyDoc: ownsDailyDoc, cleanLibrary: cleanLibrary, libraryFor: libraryFor,
     statusOf: statusOf, dailyReportEmail: dailyReportEmail, weeklyReportEmail: weeklyReportEmail, monthlyReportEmail: monthlyReportEmail, reportRecipients: reportRecipients,
     canSeeDaily: canSeeDaily, canSeeDailyRec: canSeeDailyRec, canSeeLibrary: canSeeLibrary, projectActive: projectActive, WEEKDAYS: WEEKDAYS, jobSettings: jobSettings, dueJobs: dueJobs,

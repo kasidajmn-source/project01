@@ -756,9 +756,12 @@ export const spBackend = {
   },
 
   /** ส่งอีเมลจากบัญชีผู้ใช้ (ต้องเปิดสิทธิ์ Mail.Send) — ผู้รับเพื่อทราบใส่ในสำเนาลับ */
-  async sendMail({ to, subject, html, kind }) {
+  async sendMail({ to, subject, html, kind, attachments }) {
     const rcpt = (list) => list.map((address) => ({ emailAddress: { address } }));
     const message = { subject, body: { contentType: 'HTML', content: html } };
+    // 1.0.22 ไฟล์แนบที่เป็นข้อความ (invite.ics ของการประชุม)
+    const b64 = (str) => { const u = new TextEncoder().encode(String(str || '')); let bin = ''; for (let i = 0; i < u.length; i += 0x8000) bin += String.fromCharCode(...u.subarray(i, i + 0x8000)); return btoa(bin); };
+    if (Array.isArray(attachments) && attachments.length) message.attachments = attachments.slice(0, 3).map((x) => ({ '@odata.type': '#microsoft.graph.fileAttachment', name: x.name || 'file.txt', contentType: x.mime || 'text/plain', contentBytes: b64(x.content) }));
     if (kind === 'info' && to.length > 1) message.bccRecipients = rcpt(to);
     else message.toRecipients = rcpt(to);
     await gfetch('/me/sendMail', { method: 'POST', body: { message, saveToSentItems: false } });

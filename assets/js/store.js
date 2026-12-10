@@ -1192,7 +1192,7 @@ export const store = {
       if (kind && to.length) {
         const mail = await this._mail([{ to, kind: 'action', event: `meeting-${kind}`, ...R.meetingEmail(kind, m, p, me, this.appUrl()) }]).catch((e) => ({ error: e.message }));
         detachMail(m, mail);
-      }
+      } else if (kind) detachMail(m, { sent: 0, none: true }); // 1.0.22 ไม่มีผู้เข้าร่วมคนอื่นให้ส่ง
     }
     this._upsert('meetings', m);
     this._commit();

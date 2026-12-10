@@ -83,8 +83,8 @@ function renderGantt(el, ctx) {
     for (const it of items.filter((i) => (i.group || 'ไม่ระบุหมวด') === g.name)) {
       const r = rf(it);
       const pr = itemPlanFrac(p, it, today);
-      rows += `<div class="gt-row">
-        <div class="gt-label"><span>${it.no ? `<i>${esc(it.no)}</i> ` : ''}${esc(it.desc)}</span>${hasPlan(it) ? `<small>วันที่ ${num(it.ps)}–${Math.max(num(it.pe), num(it.ps))} (${Math.max(num(it.pe), num(it.ps)) - num(it.ps) + 1} วัน)</small>` : ''}</div>
+      rows += `<div class="gt-row${r >= 0.999 ? ' is-fin' : ''}">
+        <div class="gt-label"><span>${it.no ? `<i>${esc(it.no)}</i> ` : ''}${esc(it.desc)}${r >= 0.999 ? ` <span class="tag tag-done">${icon('check')}เสร็จแล้ว</span>` : ''}</span>${hasPlan(it) ? `<small>วันที่ ${num(it.ps)}–${Math.max(num(it.pe), num(it.ps))} (${Math.max(num(it.pe), num(it.ps)) - num(it.ps) + 1} วัน)</small>` : ''}</div>
         <div class="gt-track">${bar(num(it.ps), num(it.pe), r, pr)}</div>
         ${nums(pr, r)}
       </div>`;

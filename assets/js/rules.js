@@ -1270,6 +1270,57 @@
   };
   var AUDIENCES = { project: 'ประชุมโครงการ (รวมผู้รับจ้าง)', internal: 'ประชุมภายใน กฟผ. (ไม่รวมผู้รับจ้าง)', dept: 'ประชุมแผนก' };
   var MEETING_STATUS = { scheduled: 'นัดแล้ว', done: 'ประชุมแล้ว', cancelled: 'ยกเลิก' };
+  /** 1.0.22 รูปแบบการประชุม: ที่สถานที่จริง · ออนไลน์ผ่าน Microsoft Teams · ทั้งสองแบบ */
+  var MEETING_MODES = { onsite: 'ประชุมที่สถานที่', teams: 'ออนไลน์ (Microsoft Teams)', hybrid: 'ที่สถานที่ + Microsoft Teams' };
+  /** รูปแบบของการประชุม (ข้อมูลก่อน 1.0.22 ไม่มี mode: เดาจากสถานที่/ลิงก์) */
+  function meetingMode(m) {
+    if (m && MEETING_MODES[m.mode]) return m.mode;
+    return m && m.link ? (m.place ? 'hybrid' : 'teams') : 'onsite';
+  }
+  /** ลิงก์ Teams: แกะลิงก์ที่ Outlook ห่อไว้ (safelinks) · คืน '' ถ้าไม่ใช่ https */
+  function teamsLink(url) {
+    url = String(url == null ? '' : url).trim();
+    var m = /^https:\/\/[^/]*safelinks\.protection\.outlook\.com\/.*[?&]url=([^&]+)/i.exec(url);
+    if (m) { try { url = decodeURIComponent(m[1]); } catch (e) { /* ใช้ตามเดิม */ } }
+    return /^https:\/\/\S+$/i.test(url) ? url : '';
+  }
+  function isTeamsLink(url) {
+    var h = /^https:\/\/([^/?#:]+)/i.exec(String(url || ''));
+    return !!h && /(^|\.)(teams\.microsoft\.com|teams\.live\.com|teams\.microsoft\.us|gov\.teams\.microsoft\.us)$/i.test(h[1]);
+  }
+  /** ไฟล์ปฏิทิน (.ics) — method: PUBLISH (เชิญ/แก้ไข/เตือน) หรือ CANCEL (ยกเลิก) · เวลาในระบบเป็นเวลาไทย */
+  function meetingIcs(m, p, appUrl, method) {
+    var two = function (n) { return (n < 10 ? '0' : '') + n; };
+    var utc = function (local, addMin) {
+      var t = Date.parse(String(local || '') + ':00+07:00');
+      var d = new Date((isFinite(t) ? t : Date.now()) + (addMin || 0) * 60000);
+      return d.getUTCFullYear() + two(d.getUTCMonth() + 1) + two(d.getUTCDate()) + 'T' + two(d.getUTCHours()) + two(d.getUTCMinutes()) + two(d.getUTCSeconds()) + 'Z';
+    };
+    var e = function (x) { return String(x || '').replace(/\\/g, '\\\\').replace(/\r?\n/g, '\\n').replace(/[,;]/g, function (c) { return '\\' + c; }); };
+    var mode = meetingMode(m);
+    var where = mode === 'teams' ? 'Microsoft Teams' : mode === 'hybrid' ? (m.place ? m.place + ' / ' : '') + 'Microsoft Teams' : (m.place || '');
+    var desc = [m.link ? 'เข้าร่วมประชุม Microsoft Teams: ' + m.link : (mode !== 'onsite' ? 'ลิงก์ Microsoft Teams จะแจ้งภายหลัง' : ''),
+      m.agenda ? 'วาระการประชุม:\n' + m.agenda : '', appUrl ? pageLink(appUrl, '/meetings/' + encodeURIComponent(m.id)) : ''].filter(Boolean).join('\n\n');
+    var cancel = method === 'CANCEL' || m.status === 'cancelled';
+    var lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//ProjectTracker//TH', 'CALSCALE:GREGORIAN', 'METHOD:' + (cancel ? 'CANCEL' : 'PUBLISH'), 'BEGIN:VEVENT',
+      'UID:' + m.id + '@project-tracker', 'DTSTAMP:' + utc(null), 'SEQUENCE:' + Math.max(0, Math.floor(((Date.parse(m.updatedAt || '') || 1577836800000) - 1577836800000) / 60000)),
+      'DTSTART:' + utc(m.startAt), 'DTEND:' + utc(m.startAt, +m.durationMin || 60),
+      'SUMMARY:' + e((p && p.code ? '[' + p.code + '] ' : '') + m.title), where ? 'LOCATION:' + e(where) : '', 'DESCRIPTION:' + e(desc),
+      m.link ? 'URL:' + m.link : '', 'STATUS:' + (cancel ? 'CANCELLED' : 'CONFIRMED'), 'END:VEVENT', 'END:VCALENDAR'];
+    // พับบรรทัดยาวเกิน 75 ไบต์ตาม RFC 5545 (ภาษาไทยใช้ 3 ไบต์ต่ออักษร)
+    var fold = function (line) {
+      var out = '', n = 0;
+      for (var i = 0; i < line.length; i++) {
+        var c = line.charAt(i), code = line.charCodeAt(i);
+        if (code >= 0xD800 && code <= 0xDBFF && i + 1 < line.length) { c += line.charAt(++i); }
+        var b = code < 0x80 ? 1 : code < 0x800 ? 2 : code >= 0xD800 && code <= 0xDBFF ? 4 : 3;
+        if (n + b > 74) { out += '\r\n '; n = 1; }
+        out += c; n += b;
+      }
+      return out;
+    };
+    return lines.filter(Boolean).map(fold).join('\r\n');
+  }
   var MAX_MSG = 2000;
   function deptAccess(user) { return !!(user && (user.isDept || user.isAdmin || user.isExec)); }
   function isAttendee(m, user) { return !!(m && user && (m.attendees || []).map(norm).indexOf(norm(user.email)) >= 0); }
@@ -1347,8 +1398,11 @@
     var title = cut(input.title, 200);
     if (!title) throw fail('กรุณาระบุหัวข้อการประชุม', 'invalid');
     if (!validLocalDT(input.startAt)) throw fail('กรุณาระบุวันและเวลาประชุม', 'invalid');
-    var link = cut(input.link, 500);
-    if (link && !/^https?:\/\/\S+$/i.test(link)) throw fail('ลิงก์ประชุมออนไลน์ต้องขึ้นต้นด้วย https://', 'invalid');
+    // 1.0.22 รูปแบบการประชุม · ลิงก์ Microsoft Teams (ประชุมที่สถานที่อย่างเดียวไม่เก็บลิงก์)
+    var mode = MEETING_MODES[input.mode] ? input.mode : meetingMode(input);
+    var rawLink = cut(input.link, 1000);
+    var link = mode === 'onsite' ? '' : cut(teamsLink(rawLink), 500);
+    if (mode !== 'onsite' && rawLink && !link) throw fail('ลิงก์ประชุม Microsoft Teams ต้องขึ้นต้นด้วย https://', 'invalid');
     var seen = {}, attendees = [];
     (Array.isArray(input.attendees) ? input.attendees : parseList(input.attendees)).forEach(function (e) {
       e = norm(e);
@@ -1369,7 +1423,7 @@
     return {
       id: existing ? existing.id : input.id, projectId: audience === 'dept' ? '' : (p ? p.id : ''), audience: audience,
       title: title, startAt: input.startAt, durationMin: Math.min(600, Math.max(15, Math.round(+input.durationMin || 60))),
-      place: cut(input.place, 200), link: link, attendees: attendees, agenda: cut(input.agenda, 4000),
+      mode: mode, place: cut(input.place, 200), link: link, attendees: attendees, agenda: cut(input.agenda, 4000),
       minutes: cut(input.minutes, 20000), actions: acts, status: status,
       createdBy: existing ? existing.createdBy : norm(actor.email), createdByName: existing ? existing.createdByName : (actor.name || ''),
       createdAt: existing ? existing.createdAt : nowIso, updatedAt: nowIso, updatedBy: norm(actor.email), updatedByName: actor.name || '',
@@ -1397,10 +1451,14 @@
     var code = p && p.code ? '[' + p.code + '] ' : '';
     var rows = [['เรื่อง', '<b>' + esc(m.title) + '</b>'], ['วันเวลา', esc(meetingWhen(m))]];
     if (p) rows.unshift(['โครงการ', esc(p.name)]);
-    if (m.place) rows.push(['สถานที่', esc(m.place)]);
-    if (m.link) rows.push(['ประชุมออนไลน์', '<a href="' + esc(m.link) + '">' + esc(m.link) + '</a>']);
+    var mode = meetingMode(m);
+    rows.push(['รูปแบบ', esc(MEETING_MODES[mode])]);
+    if (m.place && mode !== 'teams') rows.push(['สถานที่', esc(m.place)]);
+    if (mode !== 'onsite') rows.push(['Microsoft Teams', m.link ? '<a href="' + esc(m.link) + '">เข้าร่วมประชุม</a>' : 'ลิงก์จะแจ้งภายหลัง']);
     rows.push(['ผู้นัดประชุม', esc(m.createdByName || m.createdBy)]);
     var body = '';
+    // ปุ่มเข้าร่วม Teams เด่นกว่าลิงก์อื่น
+    if (mode !== 'onsite' && m.link && kind !== 'cancel' && kind !== 'minutes') body += '<p style="margin:12px 0"><a href="' + esc(m.link) + '" style="background:#4B53BC;color:#ffffff;text-decoration:none;padding:10px 18px;border-radius:6px;display:inline-block;font-weight:bold">เข้าร่วมประชุม Microsoft Teams</a></p>';
     if (kind !== 'minutes' && m.agenda) body += '<p style="margin:8px 0 4px"><b>วาระการประชุม</b></p><div style="background:#F0F2EE;padding:10px 14px;border-radius:6px;white-space:pre-wrap">' + esc(m.agenda) + '</div>';
     if (kind === 'minutes') {
       if (m.minutes) body += '<p style="margin:8px 0 4px"><b>สรุปการประชุม</b></p><div style="background:#F0F2EE;padding:10px 14px;border-radius:6px;white-space:pre-wrap">' + esc(m.minutes) + '</div>';
@@ -1410,7 +1468,9 @@
       }).join('') + '</ul>';
     }
     var link = pageLink(appUrl, '/meetings/' + encodeURIComponent(m.id));
+    if (kind !== 'minutes') body += '<p style="margin:10px 0 0;font-size:12px;color:#737D90">แนบไฟล์ปฏิทิน (invite.ics) — เปิดเพื่อเพิ่มลงปฏิทิน Outlook / Google / มือถือ</p>';
     return {
+      attachments: kind === 'minutes' ? [] : [{ name: kind === 'cancel' ? 'cancel.ics' : 'invite.ics', mime: 'text/calendar', content: meetingIcs(m, p, appUrl, kind === 'cancel' ? 'CANCEL' : 'PUBLISH') }],
       subject: code + head + ': ' + m.title + (kind === 'minutes' ? '' : ' — ' + meetingWhen(m)),
       html: layout(head, kind === 'remind' ? 'คุณมีนัดประชุมในวันพรุ่งนี้' : esc(actor.name || actor.email) + (kind === 'cancel' ? ' ยกเลิกการประชุมนี้' : kind === 'minutes' ? ' ส่งบันทึกการประชุม' : ' เชิญคุณเข้าร่วมประชุม'), rows, body, link, 'เปิดการประชุมในระบบ'),
     };
@@ -1726,7 +1786,7 @@
     var d = new Date(Date.UTC(y, m, 0));
     return d.toISOString().slice(0, 10);
   }
-  var MSG = function (to, kind, event, pid, m) { return { to: to, kind: kind, event: event, projectId: pid || '', subject: m.subject, html: m.html }; };
+  var MSG = function (to, kind, event, pid, m) { var o = { to: to, kind: kind, event: event, projectId: pid || '', subject: m.subject, html: m.html }; if (m.attachments && m.attachments.length) o.attachments = m.attachments; return o; };
 
   /**
    * อีเมลเตือนงานค้างประจำวัน (ใช้ทั้ง Apps Script และหน้าเว็บ)
@@ -2295,6 +2355,7 @@
     canReadChannel: canReadChannel, canPostChannel: canPostChannel, canSeeMeeting: canSeeMeeting, canCreateMeeting: canCreateMeeting,
     canEditMeeting: canEditMeeting, canToggleAction: canToggleAction, newMessage: newMessage, canDeleteMessage: canDeleteMessage,
     cleanMeeting: cleanMeeting, toggleAction: toggleAction, meetingWhen: meetingWhen, meetingEmail: meetingEmail, validLocalDT: validLocalDT,
+    MEETING_MODES: MEETING_MODES, meetingMode: meetingMode, teamsLink: teamsLink, isTeamsLink: isTeamsLink, meetingIcs: meetingIcs,
     WEATHER: WEATHER, SUB_ATTACH: SUB_ATTACH, WORK_TYPES: WORK_TYPES, cleanSubForm: cleanSubForm, LIB_KINDS: LIB_KINDS, LIB_USE: LIB_USE, cleanDaily: cleanDaily, manpowerTotal: manpowerTotal, DAILY_KINDS: DAILY_KINDS, dailyKind: dailyKind, canWriteDaily: canWriteDaily, cleanWorkRows: cleanWorkRows, attendanceDates: attendanceDates, supDaily: supDaily, DAILY_PHOTO_CATEGORY: DAILY_PHOTO_CATEGORY, DAILY_DOC_CATEGORY: DAILY_DOC_CATEGORY, ownsDailyDoc: ownsDailyDoc, cleanLibrary: cleanLibrary, libraryFor: libraryFor,
     statusOf: statusOf, dailyReportEmail: dailyReportEmail, weeklyReportEmail: weeklyReportEmail, monthlyReportEmail: monthlyReportEmail, reportRecipients: reportRecipients,
     canSeeDaily: canSeeDaily, canSeeDailyRec: canSeeDailyRec, canSeeLibrary: canSeeLibrary, projectActive: projectActive, WEEKDAYS: WEEKDAYS, jobSettings: jobSettings, dueJobs: dueJobs,

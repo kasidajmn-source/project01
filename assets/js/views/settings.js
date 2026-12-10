@@ -900,7 +900,24 @@ function jobsSection(me, S) {
     ${store.direct ? `<label class="check check-block"><input type="checkbox" id="jb-auto" ${S.clientAutoSend ? 'checked' : ''}><span>ส่งอัตโนมัติเมื่อผู้ดูแลระบบเปิดแอปหลังถึงเวลา<small>ส่งจากบัญชีของผู้ดูแลคนแรกที่เปิดแอป ถ้าวันนั้นไม่มีผู้ดูแลเปิดแอป อีเมลรอบนั้นจะไม่ถูกส่ง</small></span></label>` : ''}
     <p class="hint">${icon('shield')}ทุกคนปรับการรับอีเมลของตนเองได้โดยให้เจ้าของโครงการเปลี่ยน "การรับอีเมล" ในแท็บสมาชิกและสิทธิ์ (ทุกเรื่อง / ผลการพิจารณา / เฉพาะเรื่องของตน / ไม่รับ)</p>
     <div class="save-row"><button type="button" class="btn btn-primary" data-act="save-jobs">${icon('check')}บันทึกการตั้งเวลา</button></div>
+    ${backupBlock(jobs)}
   </section>`;
+}
+
+/** 1.0.22 สำรองข้อมูลอัตโนมัติ (Google Sheet) — แสดงเฉพาะระบบหลังบ้าน Google */
+function backupBlock(jobs) {
+  if (store.mode !== 'gas') return '';
+  if (store.serverOutdated('1.0.22')) return `<div class="bk-box"><h3>${icon('shield')}สำรองข้อมูลอัตโนมัติ</h3><p class="notice notice-warn">${icon('alert')}<span>ใช้ได้หลังวาง Code.gs 1.0.22 และ Deploy เวอร์ชันใหม่ — ระบบจะคัดลอกไฟล์ Google Sheet ฐานข้อมูลเก็บไว้ทุกคืน</span></p></div>`;
+  const b = jobs?.backup || {};
+  const keep = jobs?.backupKeep || 30;
+  const hr = String(jobs?.backupHour ?? 2).padStart(2, '0');
+  const last = b.at ? `${b.error ? 'ไม่สำเร็จ' : 'ล่าสุด'} ${esc(fmt.dateTime(b.at))}${b.error ? ` — ${esc(b.error)}` : ` · เก็บไว้ ${esc(b.count || 1)} ชุด`}` : 'ยังไม่เคยสำรอง (ครั้งแรกจะทำในคืนนี้ หรือกด "สำรองตอนนี้")';
+  return `<div class="bk-box"><h3>${icon('shield')}สำรองข้อมูลอัตโนมัติ</h3>
+    <p class="muted small">ทุกคืนหลัง ${hr}:00 น. ระบบคัดลอกไฟล์ Google Sheet ฐานข้อมูลไว้ในโฟลเดอร์ "สำรองข้อมูลอัตโนมัติ" ใต้โฟลเดอร์หลักของระบบ เก็บล่าสุด ${esc(keep)} ชุด (ชุดเก่ากว่านั้นไปอยู่ถังขยะของ Drive อีก 30 วัน) · รูปและไฟล์เอกสารอยู่ใน Google Drive อยู่แล้ว</p>
+    <p class="${b.error ? 'notice notice-warn' : 'notice'}">${icon(b.error ? 'alert' : 'check')}<span>${last}</span>
+      ${b.folderUrl && safeUrl(b.folderUrl) ? `<a class="btn btn-sm" href="${esc(safeUrl(b.folderUrl))}" target="_blank" rel="noopener noreferrer">${icon('folder')}เปิดโฟลเดอร์สำรอง</a>` : ''}
+      <button type="button" class="btn btn-sm" data-act="backup-now">${icon('refresh')}สำรองตอนนี้</button></p>
+  </div>`;
 }
 
 function bindJobs(el) {
@@ -918,6 +935,15 @@ function bindJobs(el) {
       toast('ติดตั้งตัวตั้งเวลาส่งอีเมลอัตโนมัติแล้ว');
       renderSettings(el);
     } catch (ex) { toast(`${ex.message} — เปิด Apps Script แล้วรันฟังก์ชัน installTriggers แทน`, 'bad', 8000); setBusy(btn, false); }
+  });
+  sec.querySelector('[data-act="backup-now"]')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    setBusy(btn, true, 'กำลังสำรอง…');
+    try {
+      store.meta.jobs = await store.backend.jobs('backup');
+      toast(`สำรองข้อมูลแล้ว — ${store.meta.jobs.backup?.name || 'ไฟล์ใหม่ในโฟลเดอร์สำรอง'}`);
+      renderSettings(el);
+    } catch (ex) { toast(`สำรองข้อมูลไม่สำเร็จ: ${ex.message}`, 'bad', 8000); setBusy(btn, false); }
   });
   sec.querySelector('[data-act="save-jobs"]').addEventListener('click', async (e) => {
     const btn = e.currentTarget;

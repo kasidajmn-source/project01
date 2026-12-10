@@ -337,9 +337,10 @@ function renderView(el, ctx) {
               const r = rf(it);
               const done = auto ? Math.max(a.cum[it.id] || 0, r * num(it.qty)) : (a.cum[it.id] || 0);
               const over = done > num(it.qty) + 1e-9;
-              return `<tr${auto ? ' class="is-auto"' : ''}>
+              const fin = r >= 0.999; // 1.0.21 งานครบ 100% ยังแสดง แต่มาร์คว่าเสร็จแล้ว
+              return `<tr class="${[auto ? 'is-auto' : '', fin ? 'is-fin' : ''].filter(Boolean).join(' ')}">
                 <td class="c-no">${esc(it.no)}</td>
-                <td class="c-desc">${esc(it.desc)}${auto ? ' <span class="tag tag-auto" title="ผลงาน = ½ สัดส่วนวันที่มีคนเข้างาน + ½ ความคืบหน้าของงานอื่น">ตามการเข้างาน</span>' : ''}</td>
+                <td class="c-desc">${esc(it.desc)}${fin ? ` <span class="tag tag-done" title="ผลงานสะสมครบ 100% ของปริมาณใน BOQ">${icon('check')}เสร็จแล้ว</span>` : ''}${auto ? ' <span class="tag tag-auto" title="ผลงาน = ½ สัดส่วนวันที่มีคนเข้างาน + ½ ความคืบหน้าของงานอื่น">ตามการเข้างาน</span>' : ''}</td>
                 <td>${esc(it.unit)}</td>
                 <td class="r num">${fmt.num(it.qty)}</td>
                 <td class="r num">${fmt.money(it.mat)}</td>

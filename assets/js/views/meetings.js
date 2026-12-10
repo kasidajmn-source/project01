@@ -14,21 +14,33 @@ const nowLocal = () => new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 
 const toUtc = (local, addMin = 0) => { const t = Date.parse(`${local}:00+07:00`); return new Date((Number.isFinite(t) ? t : Date.now()) + addMin * 60000); };
 const icsTime = (d) => (Number.isFinite(+d) ? d : new Date()).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
 const icsEsc = (s) => String(s || '').replace(/\\/g, '\\\\').replace(/\n/g, '\\n').replace(/[,;]/g, (c) => `\\${c}`);
+const appBase = () => location.href.split('#')[0];
 function details(m) {
-  return [m.link ? `ประชุมออนไลน์: ${m.link}` : '', m.agenda ? `วาระ:\n${m.agenda}` : '', `${location.href.split('#')[0]}#/meetings/${m.id}`].filter(Boolean).join('\n\n');
+  const mode = R.meetingMode(m);
+  return [m.link ? `เข้าร่วมประชุม Microsoft Teams: ${m.link}` : mode !== 'onsite' ? 'ลิงก์ Microsoft Teams จะแจ้งภายหลัง' : '', m.agenda ? `วาระ:\n${m.agenda}` : '', `${appBase()}#/meetings/${m.id}`].filter(Boolean).join('\n\n');
 }
+/** สถานที่สำหรับปฏิทิน: ห้องประชุม และ/หรือ Microsoft Teams */
+function whereOf(m) {
+  const mode = R.meetingMode(m);
+  return mode === 'teams' ? 'Microsoft Teams' : mode === 'hybrid' ? [m.place, 'Microsoft Teams'].filter(Boolean).join(' / ') : m.place || '';
+}
+/** 1.0.22 ไฟล์ปฏิทิน: ใช้ตัวเดียวกับที่แนบในอีเมลเชิญ (rules.js) */
 export function icsOf(m) {
-  const s = toUtc(m.startAt), e = toUtc(m.startAt, +m.durationMin || 60);
-  return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//ProjectTracker//TH', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH', 'BEGIN:VEVENT',
-    `UID:${m.id}@project-tracker`, `DTSTAMP:${icsTime(new Date())}`, `DTSTART:${icsTime(s)}`, `DTEND:${icsTime(e)}`,
-    `SUMMARY:${icsEsc(m.title)}`, m.place ? `LOCATION:${icsEsc(m.place)}` : '', `DESCRIPTION:${icsEsc(details(m))}`,
-    m.status === 'cancelled' ? 'STATUS:CANCELLED' : 'STATUS:CONFIRMED', 'END:VEVENT', 'END:VCALENDAR'].filter(Boolean).join('\r\n');
+  return R.meetingIcs(m, m.projectId ? store.project(m.projectId) : null, appBase(), m.status === 'cancelled' ? 'CANCEL' : 'PUBLISH');
 }
 function calLinks(m) {
   const s = toUtc(m.startAt), e = toUtc(m.startAt, +m.durationMin || 60);
-  const g = new URLSearchParams({ action: 'TEMPLATE', text: m.title, dates: `${icsTime(s)}/${icsTime(e)}`, details: details(m), location: m.place || m.link || '' });
-  const o = new URLSearchParams({ subject: m.title, startdt: s.toISOString(), enddt: e.toISOString(), body: details(m), location: m.place || '' });
+  const g = new URLSearchParams({ action: 'TEMPLATE', text: m.title, dates: `${icsTime(s)}/${icsTime(e)}`, details: details(m), location: whereOf(m) });
+  const o = new URLSearchParams({ subject: m.title, startdt: s.toISOString(), enddt: e.toISOString(), body: details(m), location: whereOf(m) });
   return { google: `https://calendar.google.com/calendar/render?${g}`, outlook: `https://outlook.office.com/calendar/0/deeplink/compose?${o}` };
+}
+/** 1.0.22 ลิงก์เปิดหน้าตั้งนัดของ Microsoft Teams (กรอกหัวข้อ เวลา ผู้เข้าร่วม วาระให้) — นัดใน Teams แล้วคัดลอกลิงก์เข้าร่วมกลับมาวาง */
+export function teamsScheduleUrl({ title, startAt, durationMin, attendees, agenda }) {
+  const s = toUtc(startAt), e = toUtc(startAt, +durationMin || 60);
+  const th = (d) => `${new Date(d.getTime() + 7 * 3600e3).toISOString().slice(0, 19)}+07:00`;
+  const q = [['subject', title || 'ประชุม'], ['startTime', th(s)], ['endTime', th(e)], ['content', agenda || ''], ['attendees', (attendees || []).join(',')]]
+    .filter(([, v]) => v).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&');
+  return `https://teams.microsoft.com/l/meeting/new?${q}`;
 }
 
 // ---------- รายการ ----------
@@ -40,7 +52,7 @@ function rowHTML(m) {
     <a href="#/meetings/${encodeURIComponent(m.id)}">
       <span class="mt-date"><b>${esc(m.startAt.slice(8, 10))}</b><small>${esc(fmt.date(m.startAt.slice(0, 10)).replace(/^\d+\s*/, ''))}</small></span>
       <span class="mt-main"><b>${esc(m.title)}</b>
-        <small>${esc(m.startAt.slice(11, 16))} น. · ${esc(R.AUDIENCES[m.audience])}${p ? ` · ${esc(p.code || p.name)}` : ''}${m.place ? ` · ${esc(m.place)}` : ''}${m.link ? ' · ออนไลน์' : ''}</small></span>
+        <small>${esc(m.startAt.slice(11, 16))} น. · ${esc(R.AUDIENCES[m.audience])}${p ? ` · ${esc(p.code || p.name)}` : ''}${m.place && R.meetingMode(m) !== 'teams' ? ` · ${esc(m.place)}` : ''}${R.meetingMode(m) !== 'onsite' ? ' · <span class="mt-teams">Teams</span>' : ''}</small></span>
       <span class="mt-state">${m.status !== 'scheduled' ? `<span class="chip ${m.status === 'done' ? 'chip-ok' : ''}">${esc(R.MEETING_STATUS[m.status])}</span>` : ''}${open ? `<span class="chip chip-warn">งานค้าง ${open}</span>` : ''}</span>
     </a></li>`;
 }
@@ -100,19 +112,26 @@ export function openMeetingForm({ pid = '', existing = null }) {
   const fixedPid = m ? m.projectId : pid;
   const audiences = m ? [m.audience] : Object.keys(R.AUDIENCES).filter((a) => (a === 'dept' ? canDept && !pid : projects.length));
   if (!audiences.length) { toast('คุณไม่มีสิทธิ์นัดประชุม', 'bad'); return; }
-  const def = m || { audience: audiences.includes('internal') && pid ? 'project' : audiences[0], title: '', startAt: `${nowLocal().slice(0, 10)}T09:00`, durationMin: 60, place: '', link: '', attendees: [], agenda: '' };
+  const def = m || { audience: audiences.includes('internal') && pid ? 'project' : audiences[0], title: '', startAt: `${nowLocal().slice(0, 10)}T09:00`, durationMin: 60, mode: 'onsite', place: '', link: '', attendees: [], agenda: '' };
+  const mode0 = R.meetingMode(def);
   const md = openModal({
     title: m ? 'แก้ไขการประชุม' : 'นัดประชุม',
     size: 'lg',
     body: `<form class="form-grid" id="mf" novalidate>
+      ${store.mode === 'gas' && store.serverOutdated('1.0.22') ? `<p class="notice notice-warn span-2">${icon('alert')}<span>Code.gs ยังเป็นเวอร์ชัน ${esc(store.meta.version || 'เก่า')} — อีเมลเชิญยังไม่มีไฟล์นัดหมายและปุ่มเข้าร่วม Teams และนัดแบบ Teams ที่ยังไม่มีลิงก์จะบันทึกเป็นประชุมที่สถานที่ จนกว่าผู้ดูแลระบบจะอัปเดต Code.gs 1.0.22</span></p>` : ''}
       <label class="field"><span>ประเภท</span><select name="audience" ${m ? 'disabled' : ''}>${audiences.map((a) => `<option value="${a}" ${def.audience === a ? 'selected' : ''}>${esc(R.AUDIENCES[a])}</option>`).join('')}</select></label>
       <label class="field" data-pfield><span>โครงการ</span><select name="pid" ${fixedPid ? 'disabled' : ''}>${(fixedPid ? [store.project(fixedPid)].filter(Boolean) : projects).map((p) => `<option value="${esc(p.id)}" ${p.id === fixedPid ? 'selected' : ''}>${esc(p.code ? `${p.code} ${p.name}` : p.name)}</option>`).join('')}</select></label>
       <label class="field span-2"><span>หัวข้อการประชุม <em>*</em></span><input name="title" maxlength="200" value="${esc(def.title)}" placeholder="เช่น ประชุมติดตามความก้าวหน้า ครั้งที่ 5" required></label>
       <label class="field"><span>วันที่ <em>*</em></span><input type="date" name="date" value="${esc(def.startAt.slice(0, 10))}"></label>
       <div class="field"><span>เวลา</span><div class="row-inline"><input type="time" name="time" value="${esc(def.startAt.slice(11, 16))}">
         <select name="dur" aria-label="ระยะเวลา">${[30, 60, 90, 120, 180, 240].map((n) => `<option value="${n}" ${+def.durationMin === n ? 'selected' : ''}>${n < 60 ? `${n} นาที` : `${n / 60} ชม.`}</option>`).join('')}</select></div></div>
-      <label class="field"><span>สถานที่</span><input name="place" maxlength="200" value="${esc(def.place)}" placeholder="เช่น ห้องประชุม 2 อาคาร ท.100"></label>
-      <label class="field"><span>ลิงก์ประชุมออนไลน์</span><input name="link" maxlength="500" value="${esc(def.link)}" placeholder="https://teams.microsoft.com/…"></label>
+      <div class="field span-2"><span>รูปแบบการประชุม</span>
+        <div class="seg mf-mode" role="radiogroup" aria-label="รูปแบบการประชุม">${Object.entries(R.MEETING_MODES).map(([k, l]) => `<label><input type="radio" name="mode" value="${k}" ${mode0 === k ? 'checked' : ''}>${k === 'onsite' ? icon('pin') : icon('video')}${esc(l)}</label>`).join('')}</div></div>
+      <label class="field span-2" data-mf="place"><span>สถานที่</span><input name="place" maxlength="200" value="${esc(def.place)}" placeholder="เช่น ห้องประชุม 2 อาคาร ท.100"></label>
+      <div class="field span-2" data-mf="teams"><span>ลิงก์เข้าร่วม Microsoft Teams</span>
+        <div class="row-inline mf-teams"><input name="link" maxlength="1000" value="${esc(def.link)}" placeholder="https://teams.microsoft.com/l/meetup-join/…" inputmode="url">
+          <a class="btn btn-sm" data-act="teams-new" href="#" target="_blank" rel="noopener noreferrer">${icon('video')}สร้างนัดใน Teams</a></div>
+        <small class="hint" data-mf="teams-hint">กด "สร้างนัดใน Teams" ระบบเปิด Teams พร้อมหัวข้อ เวลา และผู้เข้าร่วมให้ → กดบันทึก/ส่งใน Teams → คัดลอกลิงก์ "Join the meeting / เข้าร่วมการประชุม" มาวางที่นี่ (เว้นว่างได้ ส่งลิงก์ภายหลังด้วยการแก้ไขนัด)</small></div>
       <div class="field span-2"><span>ผู้เข้าประชุม <button type="button" class="link-btn" data-act="all-people">เลือกทุกคน</button> <button type="button" class="link-btn" data-act="no-people">ไม่เลือกเลย</button></span><div class="mf-people" id="mf-people"></div>
         <input name="extra" placeholder="อีเมลอื่นๆ คั่นด้วยจุลภาค" value=""></div>
       <label class="field span-2"><span>วาระการประชุม</span><textarea name="agenda" rows="5" maxlength="4000" placeholder="1. เรื่องแจ้งเพื่อทราบ&#10;2. ความก้าวหน้าของงาน&#10;3. ปัญหาและอุปสรรค">${esc(def.agenda)}</textarea></label>
@@ -145,15 +164,35 @@ export function openMeetingForm({ pid = '', existing = null }) {
   f.elements.audience.addEventListener('change', drawPeople);
   f.elements.pid.addEventListener('change', drawPeople);
   drawPeople();
+  // 1.0.22 รูปแบบการประชุม: แสดงช่องตามที่เลือก · ลิงก์สร้างนัดใน Teams ใช้ข้อมูลในฟอร์มล่าสุด
+  const modeOf = () => f.querySelector('input[name="mode"]:checked')?.value || 'onsite';
+  const syncMode = () => {
+    const md0 = modeOf();
+    md.el.querySelector('[data-mf="place"]').hidden = md0 === 'teams';
+    md.el.querySelector('[data-mf="teams"]').hidden = md0 === 'onsite';
+  };
+  f.querySelectorAll('input[name="mode"]').forEach((r) => r.addEventListener('change', syncMode));
+  syncMode();
+  const pickedAttendees = () => {
+    const known = new Set(candidates(f.elements.audience.value, f.elements.pid.value).map((x) => x.email));
+    return [...new Set([...[...chosen].filter((x) => known.has(x)), ...R.parseList(f.elements.extra.value)])];
+  };
+  md.el.querySelector('[data-act="teams-new"]').addEventListener('click', (e) => {
+    e.currentTarget.href = teamsScheduleUrl({ title: f.elements.title.value.trim(), startAt: `${f.elements.date.value}T${f.elements.time.value || '09:00'}`, durationMin: +f.elements.dur.value, attendees: pickedAttendees().filter(R.validEmail), agenda: f.elements.agenda.value });
+  });
+  f.elements.link.addEventListener('change', () => { const v = R.teamsLink(f.elements.link.value); if (v && v !== f.elements.link.value.trim()) f.elements.link.value = v; });
   md.el.querySelector('[data-go]').addEventListener('click', async (e) => {
     const btn = e.currentTarget;
-    const extra = R.parseList(f.elements.extra.value);
-    const known = new Set(candidates(f.elements.audience.value, f.elements.pid.value).map((x) => x.email));
-    const attendees = [...new Set([...[...chosen].filter((x) => known.has(x)), ...extra])];
+    const attendees = pickedAttendees();
+    const mode = modeOf();
+    const link = mode === 'onsite' ? '' : R.teamsLink(f.elements.link.value);
+    if (mode !== 'onsite' && f.elements.link.value.trim() && !link) { toast('ลิงก์ Microsoft Teams ต้องขึ้นต้นด้วย https://', 'bad'); f.elements.link.focus(); return; }
+    if (link && !R.isTeamsLink(link) && !(await confirmBox({ title: 'ลิงก์นี้ไม่ใช่ Microsoft Teams', message: `ลิงก์ที่ใส่ (${esc(new URL(link).host)}) ไม่ใช่ลิงก์ Microsoft Teams — ใช้ลิงก์นี้ต่อหรือไม่`, ok: 'ใช้ลิงก์นี้' }))) return;
+    if (mode !== 'onsite' && !link && !(await confirmBox({ title: 'ยังไม่มีลิงก์ Microsoft Teams', message: 'อีเมลเชิญจะแจ้งว่า "ลิงก์จะแจ้งภายหลัง" — แก้ไขนัดเพื่อใส่ลิงก์และส่งอีเมลแจ้งอีกครั้งได้ภายหลัง', ok: 'นัดประชุมต่อ' }))) return;
     const input = {
       ...(m || {}), id: m?.id, audience: f.elements.audience.value, projectId: f.elements.audience.value === 'dept' ? '' : f.elements.pid.value,
       title: f.elements.title.value, startAt: `${f.elements.date.value}T${f.elements.time.value || '09:00'}`, durationMin: +f.elements.dur.value,
-      place: f.elements.place.value, link: f.elements.link.value.trim(), attendees, agenda: f.elements.agenda.value,
+      mode, place: mode === 'teams' ? '' : f.elements.place.value, link, attendees, agenda: f.elements.agenda.value,
     };
     setBusy(btn, true, 'กำลังบันทึก…');
     try {
@@ -195,12 +234,15 @@ function renderDetail(el, id) {
         <h2>${esc(m.title)}</h2>
         <dl class="sd-facts">
           <div><dt>วันเวลา</dt><dd>${esc(R.meetingWhen(m))}</dd></div>
-          ${m.place ? `<div><dt>สถานที่</dt><dd>${esc(m.place)}</dd></div>` : ''}
+          <div><dt>รูปแบบ</dt><dd>${esc(R.MEETING_MODES[R.meetingMode(m)])}</dd></div>
+          ${m.place && R.meetingMode(m) !== 'teams' ? `<div><dt>สถานที่</dt><dd>${esc(m.place)}</dd></div>` : ''}
+          ${R.meetingMode(m) !== 'onsite' && !m.link ? '<div><dt>Microsoft Teams</dt><dd class="muted">ยังไม่มีลิงก์ — ผู้นัดแก้ไขนัดเพื่อใส่ลิงก์ได้</dd></div>' : ''}
           ${p ? `<div><dt>โครงการ</dt><dd><a class="link" href="#/p/${encodeURIComponent(p.id)}">${esc(p.name)}</a></dd></div>` : ''}
           <div><dt>ผู้นัดประชุม</dt><dd>${esc(m.createdByName || m.createdBy)}</dd></div>
         </dl>
         <div class="row-actions">
-          ${safeUrl(m.link) && m.status !== 'cancelled' ? `<a class="btn btn-primary" href="${esc(safeUrl(m.link))}" target="_blank" rel="noopener noreferrer">${icon('external')}เข้าร่วมประชุมออนไลน์</a>` : ''}
+          ${safeUrl(m.link) && m.status !== 'cancelled' ? `<a class="btn btn-primary btn-teams" href="${esc(safeUrl(m.link))}" target="_blank" rel="noopener noreferrer">${icon('video')}${R.isTeamsLink(m.link) ? 'เข้าร่วมผ่าน Microsoft Teams' : 'เข้าร่วมประชุมออนไลน์'}</a>
+            <button type="button" class="btn btn-ghost" data-act="copy-link" title="คัดลอกลิงก์เข้าร่วม">${icon('copy')}คัดลอกลิงก์</button>` : ''}
           ${menu({ label: 'เพิ่มลงปฏิทิน', icon: 'calendar', items: [
             { act: 'ics', icon: 'download', label: 'ไฟล์ปฏิทิน (.ics)', sub: 'Outlook / Apple / ปฏิทินในมือถือ' },
             { href: links.google, icon: 'external', label: 'Google Calendar', attrs: 'target="_blank" rel="noopener noreferrer"' },
@@ -241,6 +283,9 @@ function renderDetail(el, id) {
     </aside>
   </div>`;
   mountRoom(el.querySelector('#mt-room'), { key: `meeting:${m.id}`, channel: 'meeting', pid: m.projectId || '', refId: m.id, compact: true });
+  el.querySelector('[data-act="copy-link"]')?.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(m.link); toast('คัดลอกลิงก์เข้าร่วมแล้ว'); } catch { toast(m.link, 'info', 8000); }
+  });
   el.querySelector('[data-act="ics"]').addEventListener('click', () => download(`${m.title.replace(/[\\/:*?"<>|]/g, '-')}.ics`, icsOf(m), 'text/calendar'));
   el.querySelector('[data-act="f04"]').addEventListener('click', () => openForm('meeting', { p, m: { ...m, minutes: el.querySelector('#mt-minutes')?.value ?? m.minutes } }));
   bindLibraryBox(el);

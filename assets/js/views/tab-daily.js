@@ -11,6 +11,7 @@ import { preview } from './tab-docs.js';
 import { suggestions, learned, splitLine, joinLine, tradeLabel } from '../vocab.js';
 import { saveDailyPdf, savedSignature, rememberSignature, openDailyForm, dailyFormCtx, mountFormPreview, dailyDocStale } from '../daily-pdf.js';
 import '../annotate.js';
+import { dayOf, hasPlan } from '../calc.js';
 
 /** ชื่อผู้บันทึกโดยตัดวงเล็บท้ายชื่อ เช่น "นายช่างวิไล (ผู้ควบคุมงาน)" → "นายช่างวิไล" (ไม่ใช้ regex เพื่อไม่ให้ช้ากับข้อความยาวผิดปกติ) */
 function shortName(n) {
@@ -24,6 +25,12 @@ const R = globalThis.PTRules;
 const ed = { key: '', items: null };
 window.addEventListener('pt:discard', () => { ed.key = ''; });
 const PDF_PREF = 'pt.dy.pdf';
+// 1.0.22 ร่างรายงานที่ยังไม่บันทึก (เก็บในเครื่องนี้ — กันข้อมูลหายเมื่อสลับแอปไปถ่ายรูปหรือเน็ตหลุด) · รูปไม่เก็บในร่าง
+const DRAFT_PREF = 'pt.dy.draft.';
+const draftKey = (pid, kind, id) => `${DRAFT_PREF}${pid}|${kind || 'sup'}|${id || 'new'}`;
+const readDraft = (k) => { try { const x = JSON.parse(localStorage.getItem(k) || 'null'); return x && x.data && x.at ? x : null; } catch { return null; } };
+const writeDraft = (k, data) => { try { localStorage.setItem(k, JSON.stringify({ at: new Date().toISOString(), data })); } catch { /* เต็ม/ปิด — ไม่เป็นไร */ } };
+const dropDraft = (k) => { try { localStorage.removeItem(k); } catch { /* ignore */ } };
 const pdfPref = () => { try { return localStorage.getItem(PDF_PREF) !== '0'; } catch { return true; } };
 const setPdfPref = (on) => { try { localStorage.setItem(PDF_PREF, on ? '1' : '0'); } catch { /* ignore */ } };
 
@@ -344,7 +351,7 @@ function loadThumbs(el, files) {
 /** แถวกรอกหลายช่อง: cols = [{ k, ph, w, type, list, label }] */
 function rowsBox(id, cols, rows, addLabel) {
   const tpl = `minmax(0, 1fr) ${cols.slice(1).map((c) => c.w || '90px').join(' ')} 32px`;
-  return `<div class="dy-rows" id="${id}" style="--dy-cols:${tpl}">${rows.map((r, i) => rowHTML(cols, r, i)).join('')}</div>
+  return `<div class="dy-rows dy-rows-${cols.length}" id="${id}" style="--dy-cols:${tpl}">${rows.map((r, i) => rowHTML(cols, r, i)).join('')}</div>
     <button type="button" class="btn btn-sm btn-ghost" data-addrow="${id}">${icon('plus')}${esc(addLabel || 'เพิ่มแถว')}</button>`;
 }
 function rowHTML(cols, r, i) {
@@ -381,25 +388,30 @@ function workRows(boq, { remain = null, before = null } = {}) {
   const NONE = 'ไม่ระบุหมวด';
   const groups = [...new Set(boq.map((b) => b.group || NONE))];
   const itemOf = (id) => (id ? boq.find((b) => b.id === id) : null);
+  // 1.0.21 งานที่ผลงานสะสม (ก่อนรายงานนี้) ครบ 100% แล้ว: ยังเลือกได้ แต่มาร์คว่าเสร็จแล้ว
+  const finOf = (b) => !!(before && +b.qty > 0 && before(b) >= +b.qty - 1e-9);
   const groupOf = (r) => { const it = itemOf(r.boq); return it ? (it.group || NONE) : (r.g || ''); };
+  const opt = (b, sel) => { const fin = finOf(b); return `<option value="${esc(b.id)}"${b.id === sel ? ' selected' : ''}${fin ? ' class="is-fin"' : ''}>${esc(`${fin ? '✓ ' : ''}${boqLabel(b)}${b.unit ? ` (${b.unit})` : ''}${fin ? ' · เสร็จแล้ว' : ''}`)}</option>`; };
+  // 1.0.22 เลือกรายการ BOQ จากช่องเดียว (จัดกลุ่มตามหมวด) — ไม่ต้องเลือกหมวดก่อน
+  const options = (sel) => (groups.length > 1
+    ? groups.map((g) => `<optgroup label="${esc(g)}">${boq.filter((b) => (b.group || NONE) === g).map((b) => opt(b, sel)).join('')}</optgroup>`).join('')
+    : boq.map((b) => opt(b, sel)).join(''));
   const html = (r, i) => {
     const it = itemOf(r.boq);
-    const g = groupOf(r);
-    const list = boq.filter((b) => !g || (b.group || NONE) === g);
     const left = it && remain ? remain(it) : null;
     const prior = it && before ? before(it) : 0;
     const pctOk = !!(it && before && +it.qty > 0);
     const pctTip = pctOk ? `ก่อนรายงานนี้ทำได้แล้ว ${fmt.num(prior)} ${it.unit || ''} (${fmt.num((prior / +it.qty) * 100)}%) — พิมพ์ % สะสมหลังวันนี้ ระบบคำนวณปริมาณของวันนี้ให้` : 'เลือกรายการ BOQ ก่อน จึงกรอกเป็น % ได้';
+    const meta = pctOk ? `<small class="dy-wmeta${finOf(it) ? ' is-fin' : ''}">${finOf(it) ? '✓ รายการนี้ครบ 100% แล้ว · ' : ''}ก่อนวันนี้ทำได้ ${esc(fmt.num(prior))} จาก ${esc(fmt.num(+it.qty))} ${esc(it.unit || '')} (${esc(fmt.num((prior / +it.qty) * 100))}%)${left != null ? ` · เหลือ ${esc(fmt.num(left))}` : ''}</small>` : '';
     return `<div class="dy-row dy-wrow${boq.length ? '' : ' no-boq'}" data-row="${i}">
-      ${boq.length ? `<select data-k="g" aria-label="หมวดงานใน BOQ"><option value="">— หมวด BOQ —</option>${groups.map((x) => `<option value="${esc(x)}"${x === g ? ' selected' : ''}>${esc(x)}</option>`).join('')}</select>
-      <select data-k="boq" aria-label="รายการ BOQ"><option value="">${g ? '— เลือกรายการ —' : '— ไม่อยู่ใน BOQ —'}</option>${list.map((b) => `<option value="${esc(b.id)}"${b.id === r.boq ? ' selected' : ''}>${esc(`${boqLabel(b)}${b.unit ? ` (${b.unit})` : ''}`)}</option>`).join('')}</select>` : ''}
-      <input data-k="w" value="${esc(r.w ?? '')}" list="dl-work" maxlength="300" placeholder="${esc(it ? `รายละเอียด (เว้นว่าง = ${it.desc})` : 'รายละเอียดของงาน เช่น เทคอนกรีตฐานราก F1–F4')}" aria-label="รายละเอียดของงาน">
+      ${boq.length ? `<select data-k="boq" aria-label="รายการ BOQ"><option value="">${it ? '— งานนอก BOQ —' : '— เลือกรายการ BOQ (หรือเว้นไว้ถ้านอก BOQ) —'}</option>${options(r.boq)}</select>` : ''}
+      <input data-k="w" value="${esc(r.w ?? '')}" list="dl-work" maxlength="300" placeholder="${esc(it ? `รายละเอียด (เว้นว่างได้ = ${it.desc})` : 'งานที่ทำ เช่น เทคอนกรีตฐานราก F1–F4')}" aria-label="รายละเอียดของงาน">
       <input data-k="q" value="${esc(r.q ?? '')}" inputmode="decimal" maxlength="40" placeholder="${esc(left != null ? `เหลือ ${fmt.num(left)}` : 'ปริมาณ')}" aria-label="ปริมาณ"${left != null ? ` title="ปริมาณตาม BOQ ที่ยังเหลือ ${esc(fmt.num(left))} ${esc(it.unit || '')}"` : ''}>
-      <input data-k="u" value="${esc(it ? (it.unit || r.u || '') : (r.u ?? ''))}" list="dl-unit" maxlength="40" placeholder="หน่วย" aria-label="หน่วย"${it ? ' readonly title="หน่วยตามรายการ BOQ"' : ''}>
+      <input data-k="u" value="${esc(it ? (it.unit || r.u || '') : (r.u ?? ''))}" list="dl-unit" maxlength="40" placeholder="หน่วย" aria-label="หน่วย"${it ? ' readonly tabindex="-1" title="หน่วยตามรายการ BOQ"' : ''}>
       ${boq.length && before ? `<label class="dy-pct" title="${esc(pctTip)}"><input data-k="pct" value="${esc(pctOk ? pctFromQty(it, prior, r.q) : '')}" inputmode="decimal" maxlength="8" placeholder="สะสม" aria-label="ความคืบหน้าสะสมของรายการ (%) หลังวันนี้"${pctOk ? '' : ' disabled'}><span aria-hidden="true">%</span></label>` : ''}
-      <button type="button" class="icon-btn" data-rmrow aria-label="ลบแถว">${icon('x')}</button></div>`;
+      <button type="button" class="icon-btn" data-rmrow aria-label="ลบแถว">${icon('x')}</button>${meta}</div>`;
   };
-  return { html, itemOf, groupOf, before };
+  return { html, itemOf, groupOf, before, finOf };
 }
 
 function renderEditor(el, ctx, date, existing, kind, prefill = null) {
@@ -474,52 +486,82 @@ function renderEditor(el, ctx, date, existing, kind, prefill = null) {
   const sigHTML = () => (sig
     ? `<label class="check"><input type="checkbox" id="dy-sign" checked>ลงลายมือชื่อของฉันในไฟล์ <img class="dy-sigimg" src="${esc(sig)}" alt="ลายมือชื่อที่จำไว้"></label><button type="button" class="btn btn-sm btn-ghost" data-act="sig-new">${icon('edit')}เปลี่ยน</button>`
     : `<button type="button" class="btn btn-sm" data-act="sig-new">${icon('edit')}เพิ่มลายมือชื่อในไฟล์</button>`);
+  // 1.0.22 ร่างที่ยังไม่บันทึก (ไม่ใช่กรณีเพิ่งดึงข้อมูล/กู้คืน)
+  const dKey = draftKey(p.id, kind, existing?.id);
+  const draft = !prefill ? readDraft(dKey) : null;
+  const draftOk = draft && (!existing || String(draft.at) > String(existing.updatedAt || existing.createdAt || ''));
+  // ส่วน "บันทึกเพิ่มเติม" เปิดเองเมื่อมีข้อมูล
+  const hasMore = !!(d.weather?.night || (d.weather?.pm25 !== '' && d.weather?.pm25 != null) || linesOf(d.materials).length || d.stoppage?.stopped || d.safety || d.instructions);
+  const wxSeg = (name) => `<div class="seg seg-sm dy-wx" role="radiogroup" aria-label="${name === 'am' ? 'อากาศช่วงเช้า' : 'อากาศช่วงบ่าย'}">${W.map(([k, l]) => `<label><input type="radio" name="${name}" value="${k}" ${d.weather?.[name] === k ? 'checked' : ''}>${esc(l)}</label>`).join('')}</div>`;
   el.innerHTML = `${kindTabs(p, kind)}
   <form class="panel upd dy-form" id="dyf" novalidate data-kind="${kind || 'sup'}">
     <header class="upd-head">
       <div><h2>${existing ? `แก้ไข${esc(K.short)}` : `บันทึก${esc(K.short)}`}</h2><p class="muted">${kind === 'contractor'
-        ? 'ผู้รับจ้างกรอกครั้งเดียว — ใช้ในแบบ PT-F07 Daily Report and Daily Request และผู้ควบคุมงานดึงไปใช้ในรายงานประจำวันได้'
-        : 'กรอกครั้งเดียว — ข้อมูลนี้ใช้ในแบบ FM-002 บันทึกการควบคุมงานประจำวัน · รายงานประจำสัปดาห์ · ความคืบหน้าตาม BOQ และกราฟ S-Curve'}</p></div>
+        ? 'กรอกครั้งเดียว ใช้ในแบบ PT-F07 และผู้ควบคุมงานดึงไปใช้ต่อได้'
+        : 'กรอกครั้งเดียว ใช้ในแบบ FM-002 รายงานประจำสัปดาห์ และความคืบหน้าตาม BOQ'} · ช่องที่ไม่มีข้อมูลเว้นว่างได้</p></div>
       <label class="field field-inline"><span>วันที่</span><input type="date" name="date" value="${esc(date)}" max="${esc(R.addDaysIso(today(), 1))}" required></label>
     </header>
     ${outdated ? `<p class="notice notice-warn">${icon('alert')}<span>Code.gs ยังเป็นเวอร์ชัน ${esc(store.meta.version || 'เก่า')} — งานที่ทำตามรายการ BOQ${kind === 'contractor' ? ' และ Daily Report ของผู้รับจ้าง' : ''} จะบันทึกได้หลังผู้ดูแลวาง Code.gs 1.0.15</span></p>` : ''}
+    ${draftOk ? `<p class="notice dy-draft" id="dy-draft">${icon('refresh')}<span>มีข้อมูลที่กรอกค้างไว้ยังไม่ได้บันทึก (${esc(fmt.dateTime(draft.at))}) — รูปที่เลือกไว้ต้องเลือกใหม่</span><button type="button" class="btn btn-sm btn-primary" data-act="draft-use">${icon('refresh')}กรอกต่อจากที่ค้างไว้</button><button type="button" class="btn btn-sm btn-ghost" data-act="draft-drop">ทิ้ง</button></p>` : ''}
     ${contractorRec ? `<p class="notice dy-other">${icon('users')}<span>ผู้รับจ้างส่ง Daily Report ของวันนี้แล้ว (${R.manpowerTotal(contractorRec)} คน)</span><button type="button" class="btn btn-sm" data-act="from-c">${icon('copy')}ดึงข้อมูลจากรายงานผู้รับจ้าง</button></p>` : ''}
-    <div class="form-grid">
-      <div class="field"><span>อากาศช่วงเช้า</span><div class="seg seg-sm dy-wx">${W.map(([k, l]) => `<label><input type="radio" name="am" value="${k}" ${d.weather?.am === k ? 'checked' : ''}>${esc(l)}</label>`).join('')}</div></div>
-      <div class="field"><span>อากาศช่วงบ่าย</span><div class="seg seg-sm dy-wx">${W.map(([k, l]) => `<label><input type="radio" name="pm" value="${k}" ${d.weather?.pm === k ? 'checked' : ''}>${esc(l)}</label>`).join('')}</div></div>
-      <div class="field dy-night"><span>กลางคืน (18.00–06.00 น.) และฝุ่น</span><div class="dy-inl">
-        <select name="night" aria-label="อากาศกลางคืน"><option value="">— ไม่ระบุ —</option>${W.map(([k, l]) => `<option value="${k}" ${d.weather?.night === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
-        <input name="pm25" type="number" min="0" max="1000" step="1" inputmode="numeric" value="${esc(d.weather?.pm25 ?? '')}" placeholder="PM2.5" aria-label="PM2.5 ไมโครกรัมต่อลูกบาศก์เมตร"><small class="muted">µg/m³</small></div></div>
-      <label class="field"><span>เวลาทำงาน</span><input name="workHours" value="${esc(d.workHours || '')}" maxlength="40" placeholder="เช่น 08:00–17:00, OT ถึง 20:00"></label>
-      <div class="field span-2 dy-copy">${last && !existing && !prefill ? `<button type="button" class="btn btn-sm" data-act="copy" title="คัดลอกคนงานและเครื่องจักรจากรายงานวันที่ ${esc(fmt.date(last.date))}">${icon('copy')}คัดลอกคนงาน/เครื่องจักรจาก ${esc(fmt.date(last.date))}</button>` : ''}</div>
-      <div class="field"><span>ผู้ปฏิบัติงาน/คนงาน <b id="dy-men" class="num"></b></span>${rowsBox('dy-mp', COLS['dy-mp'], st.manpower)}</div>
-      <div class="field"><span>เครื่องจักร/เครื่องมือ</span>${rowsBox('dy-eq', COLS['dy-eq'], st.equipment)}</div>
-      <div class="field span-2"><span>${kind === 'contractor' ? 'งานที่ทำได้วันนี้' : 'งานที่ดำเนินการ'} <small class="muted">${boq.length
-        ? `เลือกหมวดและรายการ BOQ แล้วใส่ปริมาณของวันนี้ <b>หรือ % สะสม</b> ของรายการ (ระบบคำนวณปริมาณให้) — คำบรรยายพิมพ์เองได้ ไม่ต้องตรงกับชื่อรายการ${kind === '' ? (canProg ? ' · <b>ระบบอัปเดตความคืบหน้าของโครงการให้อัตโนมัติ</b> (เปอร์เซ็นต์ผลงาน รายงานประจำสัปดาห์ S-Curve) — แบบฟอร์มพิมพ์เหมือนเดิม' : '') : ' · ผู้ควบคุมงานเป็นผู้ยืนยันเป็นความคืบหน้าของโครงการ'} · งานที่ไม่อยู่ใน BOQ ไม่ต้องเลือกรายการ`
-        : 'ทีละรายการ ใส่ปริมาณและหน่วยถ้ามี — ตาราง "รายละเอียดของงาน / ปริมาณงาน" ในแบบฟอร์ม'}</small></span>
-        <div class="dy-rows dy-wrows" id="dy-work">${st.work.map((r, i) => WR.html(r, i)).join('')}</div>
-        <button type="button" class="btn btn-sm btn-ghost" data-addrow="dy-work">${icon('plus')}เพิ่มรายการ</button></div>
-      ${manualMode ? `<label class="field dy-mpct"><span>ความคืบหน้ารวมของโครงการ ณ วันนี้ (%) <small class="muted">อัปเดตความคืบหน้าของโครงการให้อัตโนมัติ — ไม่แสดงในแบบฟอร์ม${prevManual != null ? ` · ครั้งก่อน ${fmt.num(prevManual)}%` : ''}</small></span>
-        <input type="number" name="manualPct" min="0" max="100" step="0.01" inputmode="decimal" value="${esc(myManual)}" placeholder="${prevManual != null ? `เช่น ${fmt.num(prevManual)}` : 'เช่น 35'}"></label>` : ''}
-      ${showReq ? `<div class="field span-2"><span>งานที่ขอทำวันถัดไป <small class="muted">Daily Request ในแบบ PT-F07${kind === 'contractor' ? ' — ผู้ควบคุมงานเห็นและพิจารณาได้' : ''}</small></span>${rowsBox('dy-req', COLS['dy-req'], st.req, 'เพิ่มงาน')}</div>`
-        : `<p class="field span-2 hint dy-reqhint">${icon('users')}งานที่ขอทำวันถัดไป (Daily Request) ผู้รับจ้างกรอกเองในแท็บ "${esc(KIND.contractor.title)}"</p>`}
-      <div class="field"><span>วัสดุที่นำเข้าหน่วยงาน</span>${rowsBox('dy-mat', COLS['dy-mat'], st.mats, 'เพิ่มวัสดุ')}</div>
-      <div class="field"><span>การหยุดงาน</span>
-        <label class="check"><input type="checkbox" name="stopped" ${d.stoppage?.stopped ? 'checked' : ''}>มีการหยุดงาน/งานล่าช้า</label>
-        <div class="dy-stop" ${d.stoppage?.stopped ? '' : 'hidden'}><input name="hours" type="number" min="0" max="24" step="0.5" value="${esc(d.stoppage?.hours || '')}" placeholder="ชั่วโมง" aria-label="จำนวนชั่วโมง"><input name="reason" value="${esc(d.stoppage?.reason || '')}" maxlength="500" placeholder="สาเหตุ เช่น ฝนตกหนัก รอวัสดุ" aria-label="สาเหตุ"></div></div>
-      <label class="field"><span>ความปลอดภัย/อุบัติเหตุ</span><textarea name="safety" rows="2" maxlength="2000" placeholder="ถ้าไม่มีให้เว้นว่าง">${esc(d.safety || '')}</textarea></label>
-      ${kind === '' ? `<label class="field"><span>ข้อสั่งการ/ข้อแนะนำต่อผู้รับจ้าง <small class="muted">ช่อง "การแก้ไข" ใน FM-002</small></span><textarea name="instructions" rows="2" maxlength="2000" placeholder="พิมพ์เป็นใบสั่งการ (PT-F06) ได้">${esc(d.instructions || '')}</textarea></label>` : ''}
-      <div class="field span-2"><span>ภาพประกอบ <small class="muted">เรียงลำดับและบรรยายใต้ภาพ เช่น "รูปที่ 1 ดำเนินการผูกเหล็ก" · กด "มาร์ค" เพื่อวาดหรือเขียนโน้ตบนรูปใหม่</small></span>
-        <label class="drop drop-sm" id="dy-drop">${icon('image')}<b>เลือกรูปหรือลากมาวาง</b><input type="file" accept="image/*" multiple hidden id="dy-photos"></label>
-        <ol class="dy-photos" id="dy-list"></ol></div>
-    </div>
+
+    <section class="dy-sec" aria-labelledby="dy-s1"><h3 class="dy-sh" id="dy-s1"><span class="dy-n">1</span>สภาพอากาศและเวลาทำงาน</h3>
+      <div class="form-grid">
+        <div class="field"><span>ช่วงเช้า</span>${wxSeg('am')}</div>
+        <div class="field"><span>ช่วงบ่าย <small class="muted">เลือกช่วงเช้าแล้ว ระบบใส่ให้เหมือนกัน เปลี่ยนได้</small></span>${wxSeg('pm')}</div>
+        <label class="field"><span>เวลาทำงาน</span><input name="workHours" value="${esc(d.workHours || '')}" maxlength="40" placeholder="เช่น 08:00–17:00, OT ถึง 20:00"></label>
+      </div>
+    </section>
+
+    <section class="dy-sec" aria-labelledby="dy-s2"><h3 class="dy-sh" id="dy-s2"><span class="dy-n">2</span>${kind === 'contractor' ? 'งานที่ทำได้วันนี้' : 'งานที่ดำเนินการวันนี้'}</h3>
+      <p class="dy-help muted">${boq.length
+        ? `เลือกรายการ BOQ แล้วใส่<b>ปริมาณของวันนี้</b> หรือ <b>% สะสม</b> (ระบบคำนวณให้) · งานนอก BOQ ไม่ต้องเลือกรายการ พิมพ์รายละเอียดได้เลย${kind === '' ? (canProg ? ' · ความคืบหน้าของโครงการอัปเดตให้อัตโนมัติ' : '') : ' · ผู้ควบคุมงานเป็นผู้ยืนยันเป็นความคืบหน้า'}`
+        : 'พิมพ์งานทีละรายการ ใส่ปริมาณและหน่วยถ้ามี · กด Enter เพื่อไปช่องถัดไป/เพิ่มแถว'}</p>
+      <div class="dy-chips" id="dy-plan" hidden></div>
+      <div class="dy-rows dy-wrows" id="dy-work">${st.work.map((r, i) => WR.html(r, i)).join('')}</div>
+      <button type="button" class="btn btn-sm btn-ghost" data-addrow="dy-work">${icon('plus')}เพิ่มรายการ</button>
+      ${manualMode ? `<label class="field dy-mpct"><span>ความคืบหน้ารวมของโครงการ ณ วันนี้ (%) <small class="muted">ไม่แสดงในแบบฟอร์ม${prevManual != null ? ` · ครั้งก่อน ${fmt.num(prevManual)}%` : ''}</small></span>
+        <input type="number" name="manualPct" min="0" max="100" step="0.01" inputmode="decimal" value="${esc(prefill && prefill.manualPct !== undefined ? prefill.manualPct : myManual)}" placeholder="${prevManual != null ? `เช่น ${fmt.num(prevManual)}` : 'เช่น 35'}"></label>` : ''}
+    </section>
+
+    <section class="dy-sec" aria-labelledby="dy-s3"><h3 class="dy-sh" id="dy-s3"><span class="dy-n">3</span>คนงานและเครื่องจักร <b id="dy-men" class="num dy-men"></b>
+      ${last && !existing && !prefill ? `<button type="button" class="btn btn-sm dy-copybtn" data-act="copy" title="คัดลอกคนงาน เครื่องจักร และเวลาทำงานจากรายงานวันที่ ${esc(fmt.date(last.date))}">${icon('copy')}ใช้ชุดเดิมจาก ${esc(fmt.date(last.date))}</button>` : ''}</h3>
+      <div class="form-grid">
+        <div class="field"><span>ผู้ปฏิบัติงาน/คนงาน</span>${rowsBox('dy-mp', COLS['dy-mp'], st.manpower)}</div>
+        <div class="field"><span>เครื่องจักร/เครื่องมือ</span>${rowsBox('dy-eq', COLS['dy-eq'], st.equipment)}</div>
+      </div>
+    </section>
+
+    <section class="dy-sec" aria-labelledby="dy-s4"><h3 class="dy-sh" id="dy-s4"><span class="dy-n">4</span>ภาพถ่ายหน้างาน <small class="muted" id="dy-phn"></small></h3>
+      <label class="drop drop-sm dy-drop" id="dy-drop">${icon('image')}<b>ถ่ายรูปหรือเลือกรูป</b><small class="muted">เลือกได้หลายรูป · ลากมาวางได้ · ใส่คำบรรยายใต้ภาพ เช่น "ดำเนินการผูกเหล็ก"</small><input type="file" accept="image/*" multiple hidden id="dy-photos"></label>
+      <ol class="dy-photos" id="dy-list"></ol>
+    </section>
+
+    ${showReq ? `<section class="dy-sec" aria-labelledby="dy-s5"><h3 class="dy-sh" id="dy-s5"><span class="dy-n">5</span>งานที่ขอทำวันถัดไป <small class="muted">Daily Request ในแบบ PT-F07${kind === 'contractor' ? ' — ผู้ควบคุมงานเห็นและพิจารณาได้' : ''}</small></h3>${rowsBox('dy-req', COLS['dy-req'], st.req, 'เพิ่มงาน')}</section>` : ''}
+
+    <details class="dy-more" id="dy-more"${hasMore ? ' open' : ''}>
+      <summary><span class="dy-sh">${icon('plus')}บันทึกเพิ่มเติม <small class="muted">วัสดุเข้าหน่วยงาน · การหยุดงาน · ความปลอดภัย${kind === '' ? ' · ข้อสั่งการ' : ''} · อากาศกลางคืน/PM2.5</small></span></summary>
+      <div class="form-grid">
+        <div class="field"><span>วัสดุที่นำเข้าหน่วยงาน</span>${rowsBox('dy-mat', COLS['dy-mat'], st.mats, 'เพิ่มวัสดุ')}</div>
+        <div class="field"><span>การหยุดงาน</span>
+          <label class="check"><input type="checkbox" name="stopped" ${d.stoppage?.stopped ? 'checked' : ''}>มีการหยุดงาน/งานล่าช้า</label>
+          <div class="dy-stop" ${d.stoppage?.stopped ? '' : 'hidden'}><input name="hours" type="number" min="0" max="24" step="0.5" value="${esc(d.stoppage?.hours || '')}" placeholder="ชั่วโมง" aria-label="จำนวนชั่วโมง"><input name="reason" value="${esc(d.stoppage?.reason || '')}" maxlength="500" placeholder="สาเหตุ เช่น ฝนตกหนัก รอวัสดุ" aria-label="สาเหตุ"></div></div>
+        <label class="field"><span>ความปลอดภัย/อุบัติเหตุ</span><textarea name="safety" rows="2" maxlength="2000" placeholder="ถ้าไม่มีให้เว้นว่าง">${esc(d.safety || '')}</textarea></label>
+        ${kind === '' ? `<label class="field"><span>ข้อสั่งการ/ข้อแนะนำต่อผู้รับจ้าง <small class="muted">ช่อง "การแก้ไข" ใน FM-002</small></span><textarea name="instructions" rows="2" maxlength="2000" placeholder="พิมพ์เป็นใบสั่งการ (PT-F06) ได้">${esc(d.instructions || '')}</textarea></label>` : ''}
+        <div class="field dy-night"><span>อากาศกลางคืน (18.00–06.00 น.) และฝุ่น</span><div class="dy-inl">
+          <select name="night" aria-label="อากาศกลางคืน"><option value="">— ไม่ระบุ —</option>${W.map(([k, l]) => `<option value="${k}" ${d.weather?.night === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
+          <input name="pm25" type="number" min="0" max="1000" step="1" inputmode="numeric" value="${esc(d.weather?.pm25 ?? '')}" placeholder="PM2.5" aria-label="PM2.5 ไมโครกรัมต่อลูกบาศก์เมตร"><small class="muted">µg/m³</small></div></div>
+        ${showReq ? '' : `<p class="field hint dy-reqhint">${icon('users')}งานที่ขอทำวันถัดไป (Daily Request) ผู้รับจ้างกรอกเองในแท็บ "${esc(KIND.contractor.title)}"</p>`}
+      </div>
+    </details>
     ${dl('dl-trade', sug('trade'))}${dl('dl-equip', sug('equip'))}${dl('dl-work', sug('work'))}${dl('dl-req', sug('req').concat(sug('work')))}${dl('dl-mat', sug('mat'))}${dl('dl-unit', sug('unit'))}${dl('dl-cap', sug('cap'))}
     <div class="dy-pdf" id="dy-pdfbox">
       <label class="check"><input type="checkbox" id="dy-pdf" ${pdfPref() ? 'checked' : ''}>${icon('file')}เก็บเป็นไฟล์ PDF (แบบ ${esc(K.code)}) ในแท็บเอกสาร หมวด "${esc(R.DAILY_DOC_CATEGORY)}"</label>
       <span class="dy-sig" id="dy-sig">${sigHTML()}</span>
     </div>
     <footer class="upd-foot">
-      ${notifyTo.length ? `<label class="check upd-notify" title="${esc(notifyTo.map((e) => personName(p, e)).join(', '))}"><input type="checkbox" id="dy-notify">${icon('mail')}ส่งรายงานนี้ทางอีเมลทันที ${notifyTo.length} คน</label>` : ''}
+      <span class="dy-sum muted" id="dy-sum" aria-live="polite"></span>
+      ${notifyTo.length ? `<label class="check upd-notify" title="${esc(notifyTo.map((e) => personName(p, e)).join(', '))}"><input type="checkbox" id="dy-notify">${icon('mail')}ส่งอีเมลทันที ${notifyTo.length} คน</label>` : ''}
       <a class="btn" href="${base}${existing ? `/${existing.date}` : ''}" data-act="cancel">ยกเลิก</a>
       <button class="btn btn-primary" type="submit" data-act="save">${icon('check')}บันทึก</button>
     </footer>
@@ -531,11 +573,45 @@ function renderEditor(el, ctx, date, existing, kind, prefill = null) {
     const b = box(id);
     if (!b) return;
     b.innerHTML = id === 'dy-work' ? st.work.map((r, i) => WR.html(r, i)).join('') : st[STATE[id]].map((r, i) => rowHTML(COLS[id], r, i)).join('');
+    if (id === 'dy-work') drawPlan();
+  };
+  // 1.0.22 งานตามแผนช่วงนี้ (แผนงานรายรายการ BOQ) — แตะเพื่อเพิ่มแถว
+  const planBox = box('dy-plan');
+  const drawPlan = () => {
+    const n = dayOf(p, curDate);
+    const used = new Set([...box('dy-work').querySelectorAll('[data-k="boq"]')].map((x) => x.value).filter(Boolean));
+    const list = n == null ? [] : boq.filter((b) => hasPlan(b) && n >= +b.ps && n <= Math.max(+b.pe, +b.ps) && !WR.finOf(b) && !used.has(b.id));
+    planBox.hidden = !list.length;
+    planBox.innerHTML = list.length ? `<span class="muted">งานตามแผนช่วงนี้ แตะเพื่อเพิ่ม:</span>${list.slice(0, 12).map((b) => `<button type="button" class="chip-btn dy-pchip" data-addboq="${esc(b.id)}" title="${esc(boqLabel(b))}">${icon('plus')}${esc(boqLabel(b))}</button>`).join('')}${list.length > 12 ? `<small class="muted">และอีก ${list.length - 12} รายการ (เลือกจากช่องรายการ BOQ)</small>` : ''}` : '';
+  };
+  planBox.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-addboq]');
+    if (!b) return;
+    const it = WR.itemOf(b.dataset.addboq);
+    if (!it) return;
+    read('dy-work');
+    const lastRow = st.work[st.work.length - 1];
+    const row = { boq: it.id, w: '', q: '', u: it.unit || '' };
+    let i = st.work.length;
+    if (lastRow && !lastRow.boq && !String(lastRow.w || '').trim() && !String(lastRow.q || '').trim()) { i = st.work.length - 1; st.work[i] = row; } else st.work.push(row);
+    draw('dy-work'); summary();
+    guard.dirty = true;
+    box('dy-work').querySelector(`.dy-row[data-row="${i}"] [data-k="q"]`)?.focus();
+  });
+  drawPlan();
+  // สรุปท้ายฟอร์ม: งาน · คน · รูป (เห็นก่อนกดบันทึก)
+  const summary = () => {
+    const works = [...box('dy-work').querySelectorAll('.dy-row')].filter((r) => r.querySelector('[data-k="boq"]')?.value || r.querySelector('[data-k="w"]').value.trim()).length;
+    const men = [...box('dy-mp').querySelectorAll('[data-k="count"]')].reduce((a, x) => a + Math.max(0, Math.round(+x.value || 0)), 0);
+    const ph = ed.items?.length || 0;
+    el.querySelector('#dy-sum').textContent = [`งาน ${works} รายการ`, `คนงาน ${men} คน`, `รูป ${ph} รูป`].join(' · ');
+    el.querySelector('#dy-phn').textContent = ph ? `${ph} รูป` : '';
   };
   const total = () => {
     read('dy-mp');
     const n = st.manpower.reduce((a, r) => a + Math.max(0, Math.round(+r.count || 0)), 0);
     el.querySelector('#dy-men').textContent = n ? `รวม ${n} คน` : '';
+    summary();
   };
   total();
   el.querySelector('#dy-mp').addEventListener('input', total);
@@ -546,18 +622,15 @@ function renderEditor(el, ctx, date, existing, kind, prefill = null) {
     read('dy-work');
     const i = +sel.closest('.dy-row').dataset.row;
     const r = st.work[i];
-    if (sel.dataset.k === 'g') {
-      const it = WR.itemOf(r.boq);
-      if (it && (it.group || 'ไม่ระบุหมวด') !== r.g) r.boq = '';
-    } else if (sel.dataset.k === 'boq') {
-      const it = WR.itemOf(r.boq);
-      if (it) { r.g = it.group || 'ไม่ระบุหมวด'; r.u = it.unit || ''; }
-    }
+    const it = WR.itemOf(r.boq);
+    if (it) r.u = it.unit || '';
     const rowEl = sel.closest('.dy-row');
     const tmp = document.createElement('div');
     tmp.innerHTML = WR.html(r, i);
     rowEl.replaceWith(tmp.firstElementChild);
-    box('dy-work').querySelector(`.dy-row[data-row="${i}"] [data-k="${sel.dataset.k === 'g' ? 'boq' : 'w'}"]`)?.focus();
+    // เลือกรายการแล้ว ไปที่ช่องปริมาณ (รายละเอียดเว้นว่างได้)
+    box('dy-work').querySelector(`.dy-row[data-row="${i}"] [data-k="${it ? 'q' : 'w'}"]`)?.focus();
+    drawPlan(); summary();
     guard.dirty = true;
   });
   // 1.0.16 % สะสม ⇄ ปริมาณของวันนี้
@@ -584,6 +657,14 @@ function renderEditor(el, ctx, date, existing, kind, prefill = null) {
   });
   // เปลี่ยนวันที่ของรายงาน → ผลงานสะสมก่อนหน้าเปลี่ยน คำนวณ % ใหม่
   form.elements.date.addEventListener('change', () => { curDate = form.elements.date.value || date; read('dy-work'); draw('dy-work'); });
+  // 1.0.22 อากาศบ่าย = เช้า โดยอัตโนมัติ (จนกว่าจะเลือกช่วงบ่ายเอง)
+  let pmAuto = !form.querySelector('[name="pm"]:checked');
+  form.querySelectorAll('[name="am"]').forEach((r) => r.addEventListener('change', () => {
+    if (!pmAuto) return;
+    const t = form.querySelector(`[name="pm"][value="${r.value}"]`);
+    if (t) t.checked = true;
+  }));
+  form.querySelectorAll('[name="pm"]').forEach((r) => r.addEventListener('change', () => { pmAuto = false; }));
   form.addEventListener('click', (e) => {
     const rm = e.target.closest('[data-rmrow]');
     if (rm) {
@@ -592,7 +673,7 @@ function renderEditor(el, ctx, date, existing, kind, prefill = null) {
       st[STATE[b.id]].splice(+rm.closest('.dy-row').dataset.row, 1);
       if (!st[STATE[b.id]].length) st[STATE[b.id]].push({});
       draw(b.id);
-      if (b.id === 'dy-mp') total();
+      if (b.id === 'dy-mp') total(); else summary();
       guard.dirty = true;
       return;
     }
@@ -601,8 +682,7 @@ function renderEditor(el, ctx, date, existing, kind, prefill = null) {
       const id = add.dataset.addrow;
       read(id);
       // แถวงานใหม่ใช้หมวด BOQ เดียวกับแถวก่อนหน้า (กรอกงานในหมวดเดียวกันต่อได้เร็ว)
-      const prev = id === 'dy-work' ? st.work[st.work.length - 1] : null;
-      st[STATE[id]].push(prev ? { g: WR.groupOf(prev) } : {});
+      st[STATE[id]].push({});
       draw(id);
       box(id).querySelector('.dy-row:last-of-type [data-k]')?.focus();
     }
@@ -619,8 +699,7 @@ function renderEditor(el, ctx, date, existing, kind, prefill = null) {
     const b = rowEl.closest('.dy-rows');
     if (rowEl.nextElementSibling) { rowEl.nextElementSibling.querySelector('input[data-k]')?.focus(); return; }
     read(b.id);
-    const prev = b.id === 'dy-work' ? st.work[st.work.length - 1] : null;
-    st[STATE[b.id]].push(prev ? { g: WR.groupOf(prev) } : {});
+    st[STATE[b.id]].push({});
     draw(b.id);
     b.querySelector('.dy-row:last-of-type input[data-k]')?.focus();
   });
@@ -645,7 +724,37 @@ function renderEditor(el, ctx, date, existing, kind, prefill = null) {
     toast('ดึงข้อมูลจากรายงานผู้รับจ้างแล้ว — ตรวจทานปริมาณงานก่อนบันทึก', 'info', 5000);
   };
   el.querySelector('[data-act="from-c"]')?.addEventListener('click', fromC);
-  form.addEventListener('input', () => { guard.dirty = true; });
+  form.addEventListener('input', (e) => { guard.dirty = true; if (e.target.closest('#dy-work')) summary(); saveDraftSoon(); });
+  form.addEventListener('change', () => saveDraftSoon());
+  // ---------- 1.0.22 ร่างอัตโนมัติ ----------
+  const snapshot = () => {
+    Object.keys(STATE).forEach(read);
+    const f = form.elements;
+    return {
+      date: f.date.value, workHours: f.workHours.value,
+      weather: { am: form.querySelector('[name="am"]:checked')?.value || '', pm: form.querySelector('[name="pm"]:checked')?.value || '', night: f.night.value, pm25: f.pm25.value },
+      manpower: st.manpower, equipment: st.equipment,
+      rows: st.work.map((r) => ({ boq: r.boq || '', w: r.w || '', q: r.q ?? '', u: r.u || '' })),
+      materials: st.mats.map((r) => joinLine(r.w, r.q, r.u)).filter(Boolean).join('\n'),
+      request: st.req.filter((r) => String(r.w || '').trim()).map((r) => ({ work: r.w, qty: r.q, unit: r.u, men: r.m })),
+      stoppage: { stopped: f.stopped.checked, hours: f.hours.value, reason: f.reason.value },
+      safety: f.safety.value, instructions: f.instructions?.value || '',
+      ...(f.manualPct ? { manualPct: f.manualPct.value } : {}),
+    };
+  };
+  let draftT = 0;
+  const saveDraftSoon = () => {
+    clearTimeout(draftT);
+    draftT = setTimeout(() => { if (guard.dirty && el.isConnected && form.isConnected) writeDraft(dKey, snapshot()); }, 700);
+  };
+  el.querySelector('[data-act="draft-use"]')?.addEventListener('click', () => {
+    const x = draft.data;
+    readCaps();
+    renderEditor(el, ctx, x.date || date, existing, kind, x);
+    guard.dirty = true;
+    toast('กรอกต่อจากที่ค้างไว้แล้ว — ตรวจทานแล้วกดบันทึก', 'info', 4000);
+  });
+  el.querySelector('[data-act="draft-drop"]')?.addEventListener('click', () => { dropDraft(dKey); el.querySelector('#dy-draft')?.remove(); });
   form.elements.stopped.addEventListener('change', (e) => { el.querySelector('.dy-stop').hidden = !e.target.checked; });
   form.elements.date.addEventListener('change', () => {
     const v = form.elements.date.value;
@@ -685,6 +794,7 @@ function renderEditor(el, ctx, date, existing, kind, prefill = null) {
           <button type="button" class="btn btn-sm btn-ghost" data-rmp="${i}" aria-label="เอารูปที่ ${i + 1} ออก">${icon('x')}เอาออก</button>
         </div></div></li>`).join('');
     loadThumbs(list, ed.items.filter((x) => !x.file).map((x) => filesById(x.id)).filter(Boolean));
+    summary();
   };
   list.addEventListener('input', () => { readCaps(); guard.dirty = true; });
   list.addEventListener('click', async (e) => {
@@ -722,7 +832,7 @@ function renderEditor(el, ctx, date, existing, kind, prefill = null) {
   drop.addEventListener('dragleave', () => drop.classList.remove('is-over'));
   drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('is-over'); addPhotos(e.dataTransfer.files); });
   drawPhotos();
-  el.querySelector('[data-act="cancel"]').addEventListener('click', () => { guard.dirty = false; ed.key = ''; ed.items = null; });
+  el.querySelector('[data-act="cancel"]').addEventListener('click', () => { clearTimeout(draftT); dropDraft(dKey); guard.dirty = false; ed.key = ''; ed.items = null; });
   // เปิดจาก "บันทึกโดยดึงข้อมูลจากรายงานนี้" ในรายงานผู้รับจ้าง
   if (!existing && !prefill && contractorRec && /[?&]from=c\b/.test(location.hash)) { fromC(); return; }
 
@@ -769,6 +879,7 @@ function renderEditor(el, ctx, date, existing, kind, prefill = null) {
         onProgress: (label) => { btn.innerHTML = `<span class="spin"></span>${esc(label)}…`; },
       });
       guard.dirty = false;
+      clearTimeout(draftT); dropDraft(dKey);
       ed.key = ''; ed.items = null;
       urls.forEach((u) => URL.revokeObjectURL(u));
       if (saved._boqError) toast(`บันทึกรายงานแล้ว แต่บันทึกปริมาณงาน BOQ ไม่สำเร็จ: ${saved._boqError}`, 'bad', 8000);

@@ -1319,7 +1319,7 @@ button.sk:hover { border-color: var(--ink-3); }
 .mt-main small { color: var(--ink-3); }
 .mt-state { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 .mt-detail { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 16px; align-items: start; }
-.mt-main-col { display: grid; gap: 16px; }
+.mt-main-col { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-width: 0; }
 .mt-head h2 { margin: 6px 0 10px; }
 .mt-head.is-cancelled h2 { text-decoration: line-through; color: var(--ink-3); }
 .mt-people { position: sticky; top: 16px; }
@@ -2686,3 +2686,81 @@ table.boq .c-desc .tag-auto { display: table; margin: 3px 0 0; }
 .pe-grid td.axc.is-grp i { background: var(--ink-3); opacity: .45; top: 11px; bottom: 11px; }
 .pe-grid td.axc.is-grp:hover { box-shadow: none; }
 .pe-grid.is-painting td.axc.sel { background: var(--actual-soft); }
+
+/* ---------- 1.0.21 งานที่เสร็จแล้ว (ครบ 100%) ---------- */
+.tag-done { margin-left: 6px; padding: 0 7px; font-size: 11.5px; background: var(--ok-soft); border-color: transparent; color: var(--ok); font-weight: 600; vertical-align: 1px; }
+.tag-done .ic { width: 12px; height: 12px; }
+tr.is-fin > td { background: color-mix(in srgb, var(--ok-soft) 45%, transparent); }
+tr.is-fin .c-desc { color: var(--ink-2); }
+.gt-row.is-fin .gt-label span { color: var(--ink-2); }
+option.is-fin { color: var(--ok); }
+
+/* ---------- 1.0.22 ประชุม: รูปแบบ + Microsoft Teams ---------- */
+.seg.mf-mode { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%; }
+.seg.mf-mode > label { justify-content: center; text-align: center; }
+.mf-mode .ic { width: 15px; height: 15px; }
+.mf-teams { display: flex; gap: 8px; align-items: center; }
+.mf-teams input { flex: 1 1 auto; min-width: 0; }
+.mf-teams .btn { white-space: nowrap; }
+.mt-teams { color: #4B53BC; font-weight: 600; }
+.btn.btn-teams { background: #4B53BC; border-color: #4B53BC; }
+.btn.btn-teams:hover { background: #3D44A0; border-color: #3D44A0; }
+@media (max-width: 600px) {
+  .mf-teams { flex-wrap: wrap; } .mf-teams .btn { width: 100%; justify-content: center; }
+  .seg.mf-mode { grid-template-columns: 1fr; }
+  .seg.mf-mode > label { justify-content: flex-start; }
+  .seg.mf-mode > * + * { border-left: 0 !important; border-top: 1px solid var(--line-strong); }
+}
+
+/* ---------- 1.0.22 รายงานประจำวัน: กรอกเป็นขั้น ๆ ---------- */
+.dy-sec { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }
+.dy-sh { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; font-size: 15.5px; margin: 0 0 10px; color: var(--ink); }
+.dy-sh small { font-weight: 400; font-size: 12.5px; }
+.dy-n { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: var(--primary); color: var(--primary-ink); font-family: var(--font-num); font-size: 13px; font-weight: 700; flex: none; }
+.dy-men { font-size: 13px; color: var(--ink-2); font-weight: 600; }
+.dy-copybtn { margin-left: auto; font-weight: 400; }
+.dy-help { margin: -4px 0 10px; font-size: 13px; }
+.dy-sec .form-grid { margin-top: 0; }
+.dy-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 10px; font-size: 13px; }
+.dy-pchip { padding: 4px 10px; font-size: 13px; max-width: 100%; }
+.dy-pchip .ic { width: 14px; height: 14px; flex: none; }
+.dy-pchip:hover { border-color: var(--primary); color: var(--primary); }
+.dy-wmeta { grid-column: 1 / -1; margin-top: -2px; font-size: 12px; color: var(--ink-3); }
+.dy-wmeta.is-fin { color: var(--ok); }
+.dy-wrows .dy-row + .dy-row { padding-top: 6px; border-top: 1px dashed var(--line); }
+.dy-wrow, .dy-wrow:has(> .dy-pct) { grid-template-columns: minmax(0, 1.6fr) minmax(0, 1.4fr) 92px 80px 84px 32px; }
+.dy-wrow:not(:has(> .dy-pct)) { grid-template-columns: minmax(0, 1.6fr) minmax(0, 1.4fr) 92px 88px 32px; }
+.dy-wrow.no-boq { grid-template-columns: minmax(0, 1fr) 90px 96px 32px; }
+.dy-drop { flex-wrap: wrap; gap: 4px 10px; padding: 16px; }
+.dy-drop small { flex-basis: 100%; padding-left: 30px; text-align: left; }
+.dy-more { margin-top: 18px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--surface); }
+.dy-more > summary { list-style: none; cursor: pointer; padding: 12px 14px; }
+.dy-more > summary::-webkit-details-marker { display: none; }
+.dy-more > summary .dy-sh { margin: 0; font-size: 15px; }
+.dy-more > summary .ic { width: 18px; height: 18px; color: var(--ink-3); transition: transform .15s; }
+.dy-more[open] > summary .ic { transform: rotate(45deg); }
+.dy-more > .form-grid { padding: 0 14px 14px; margin-top: 0; }
+.dy-draft { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.dy-draft > span { flex: 1 1 260px; }
+.dy-sum { margin-right: auto; align-self: center; font-size: 13px; }
+@media (prefers-reduced-motion: reduce) { .dy-more > summary .ic { transition: none; } }
+@media (max-width: 760px) {
+  .dy-row.dy-wrow { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 32px; }
+  .dy-row.dy-wrow > [data-k="boq"], .dy-row.dy-wrow > [data-k="w"] { grid-column: 1 / -1; }
+  .dy-wrows .dy-row + .dy-row { padding-top: 10px; }
+  .dy-copybtn { margin-left: 0; }
+}
+@media (max-width: 720px) {
+  .dy-rows-2 .dy-row { display: grid; grid-template-columns: minmax(0, 1fr) 76px 32px; }
+  .dy-sum { flex-basis: 100%; order: -1; font-size: 12.5px; }
+  .dy-form .upd-notify .ic { display: none; }
+  .dy-form .upd-foot { gap: 6px; padding-top: 10px; }
+  .upd-foot { flex-wrap: wrap; }
+  .dy-drop small { padding-left: 0; }
+}
+
+/* ---------- 1.0.22 สำรองข้อมูลอัตโนมัติ ---------- */
+.bk-box { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
+.bk-box h3 { display: flex; align-items: center; gap: 8px; font-size: 15px; margin: 0 0 6px; }
+.bk-box .notice { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.bk-box .notice > span { flex: 1 1 240px; }

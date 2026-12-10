@@ -80,7 +80,10 @@ export function dueText(sla) {
 export function mailNote(mail, mode) {
   if (!mail) return '';
   if (mail.error) return ` — แต่ส่งอีเมลไม่สำเร็จ: ${mail.error}`;
-  if (mail.disabled || mail.skipped) return '';
+  // 1.0.22 บอกให้ชัดว่าไม่ได้ส่ง (เดิมเงียบ ผู้ใช้เข้าใจว่าส่งแล้ว)
+  if (mail.disabled) return ' — ไม่ได้ส่งอีเมล เพราะปิดการส่งอีเมลไว้ใน Code.gs (CONFIG.SEND_EMAIL)';
+  if (mail.skipped) return ' — ไม่ได้ส่งอีเมล เพราะยังไม่ได้เปิด "ส่งอีเมลแจ้งเตือนผ่าน Microsoft 365" ที่หน้า ตั้งค่า';
+  if (mail.none) return ' — ไม่มีผู้เข้าร่วมคนอื่นให้ส่งอีเมล (ระบบไม่ส่งถึงตัวผู้นัดเอง)';
   if (!mail.sent) return '';
   return mail.simulated || mode === 'local'
     ? ` — สร้างอีเมลแจ้ง ${mail.sent} คน (โหมดทดลอง ดูได้ที่ ตั้งค่า › กล่องอีเมลจำลอง)`
