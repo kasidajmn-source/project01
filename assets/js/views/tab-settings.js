@@ -134,6 +134,10 @@ export function renderProjectSettings(el, ctx) {
       box.innerHTML = n
         ? `<p class="hint">${icon('calendar')}ใช้แผนงานของ ${n} รายการ BOQ ที่กำหนดวันไว้แล้ว — แก้ไขได้ที่ <a class="link" href="#/p/${encodeURIComponent(p.id)}/boq/plan">BOQ › แผนงาน</a></p>`
         : `<div class="notice notice-warn">${icon('alert')}<div><b>ยังไม่ได้กำหนดแผนงานรายรายการ</b><span>ระบบจะใช้ S-Curve อัตโนมัติไปก่อน กำหนดวันเริ่ม–วันจบของแต่ละรายการได้ที่ <a class="link" href="#/p/${encodeURIComponent(p.id)}/boq/plan">BOQ › แผนงาน</a></span></div></div>`;
+    } else if (mode === 'scurve') {
+      // 1.0.24 อัตโนมัติ: มีตารางแผนงาน = ใช้ตารางแผนงาน
+      const n = store.boqOf(p.id).filter(hasPlan).length;
+      box.innerHTML = `<p class="hint">${icon(n ? 'calendar' : 'chart')}${n ? `ตอนนี้ใช้<b>ตารางแผนงาน</b>ของ ${n} รายการ BOQ — แก้ไขได้ที่ <a class="link" href="#/p/${encodeURIComponent(p.id)}/boq/plan">BOQ › แผนงาน</a>` : `ยังไม่มีตารางแผนงาน จึงใช้ S-Curve มาตรฐาน — กำหนดได้ที่ <a class="link" href="#/p/${encodeURIComponent(p.id)}/boq/plan">BOQ › แผนงาน</a> หรือแบบ F-04-03-07 › "บันทึกแผนนี้เข้าโครงการ"`}</p>`;
     } else box.innerHTML = '';
     drawChart();
   };

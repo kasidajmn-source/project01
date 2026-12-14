@@ -761,8 +761,6 @@ function systemSection(me, S) {
   const approval = mode === 'gas' && R.approvalOn(S);
   const regOk = mode === 'gas' && !store.serverOutdated('1.0.15');
   const openLogin = gasAdmin && !R.parseList(S.projectCreators).length && !approval;
-  const myDomain = (String(me.email || '').split('@')[1] || '').toLowerCase();
-  const orgDomain = myDomain && !/^(gmail|hotmail|outlook|yahoo|live|icloud)\./.test(myDomain) ? `@${myDomain}` : '';
   return `<section class="panel" id="sys-users">
     ${gasAdmin && store.serverOutdated('1.0.8') ? `<p class="notice notice-warn">${icon('shield')}<span><b>มีการปรับปรุงความปลอดภัยของ Code.gs (1.0.8)</b> — ระงับอีเมลที่ใส่รหัสผิดหลายครั้งและแจ้งผู้ดูแล · ลิงก์ในอีเมลใช้เฉพาะลิงก์ที่ผู้ดูแลตั้ง · ออกจากระบบทุกเครื่อง · ซ่อนรายชื่ออีเมลภายในจากผู้รับจ้าง — วาง Code.gs ใหม่ แล้ว "จัดการการทำให้ใช้งานได้ › แก้ไข › เวอร์ชันใหม่"</span></p>`
     : gasAdmin && store.serverOutdated('1.0.9') ? `<p class="notice notice-warn">${icon('shield')}<span><b>มี Code.gs เวอร์ชัน 1.0.9</b> — เซิร์ฟเวอร์ตรวจข้อมูลเข้มขึ้น (รหัสข้อมูล วันที่และปริมาณงานในบันทึกความคืบหน้า ไฟล์นำเข้า) กันข้อมูลผิดรูปแบบทำให้ระบบใช้งานไม่ได้ — วาง Code.gs ใหม่ แล้ว "จัดการการทำให้ใช้งานได้ › แก้ไข › เวอร์ชันใหม่"</span></p>` : ''}
@@ -775,18 +773,20 @@ function systemSection(me, S) {
         ${mode === 'onedrive' ? '<small class="hint">เจ้าของ OneDrive ที่เก็บโฟลเดอร์หลักเป็นผู้ดูแลระบบเสมอ</small>' : ''}</label>
       <label class="field"><span>ผู้บริหาร <small class="muted">ดูได้ทุกโครงการ (อ่านอย่างเดียว)</small></span>
         <textarea id="sy-execs" rows="2" ${dis} placeholder="อีเมล คั่นด้วยจุลภาค">${esc(listText(S.executives))}</textarea></label>
-      <div class="field span-2"><span>สมาชิกแผนก <small class="muted">ดูความเคลื่อนไหวและห้องสนทนาของทุกโครงการ (อ่านอย่างเดียว) · คุยในห้องแผนก · นัดประชุมแผนก — ใส่เป็นอีเมลรายคน</small></span>
+      <div class="field span-2"><span>คนในแผนก <small class="muted">สร้างโครงการได้ (ทำหน้าที่ผู้ควบคุมงาน) · ดูข้อมูลทุกโครงการ — โครงการที่ไม่ได้เป็นสมาชิกดูได้อย่างเดียว · คุยในห้องแผนก · นัดประชุมแผนก — ใส่เป็นอีเมลรายคน</small></span>
         <textarea id="sy-dept" rows="3" ${dis} placeholder="อีเมลของคนในแผนก คั่นด้วยจุลภาค">${esc(listText(S.deptMembers))}</textarea>
-        ${me.isAdmin ? `<div class="row-actions"><button type="button" class="btn btn-sm btn-ghost" data-act="dept-fill">${icon('users')}เพิ่มเจ้าของโครงการและผู้ควบคุมงานทุกโครงการ</button></div>` : ''}</div>
-      <label class="field span-2"><span>ผู้ที่สร้างโครงการได้ <small class="muted">อีเมล หรือโดเมนขึ้นต้นด้วย @ เช่น @egat.co.th — เว้นว่าง = ทุกคนที่เข้าระบบได้</small></span>
-        <input id="sy-creators" ${dis} value="${esc(listText(S.projectCreators))}" placeholder="@egat.co.th">
-        ${openLogin ? `<span class="notice notice-warn sy-open">${icon('alert')}<span><b>ยังเปิดกว้าง:</b> ทุกคนที่มีลิงก์เชิญเข้าสู่ระบบและสร้างโครงการได้ (รวมผู้รับจ้างภายนอก) — แนะนำให้ระบุโดเมนของหน่วยงาน${orgDomain ? ` <button type="button" class="link-btn" data-act="creators-domain" data-v="${esc(orgDomain)}">ใช้ ${esc(orgDomain)}</button>` : ''}</span></span>` : ''}
-        ${mode === 'gas' ? '<small class="hint">ถ้ากำหนดไว้ ผู้ที่เข้าสู่ระบบได้คือ ผู้ที่สร้างโครงการได้ ผู้บริหาร และสมาชิกของโครงการใดโครงการหนึ่งเท่านั้น</small>' : ''}</label>
+        ${me.isAdmin ? `<div class="row-actions"><button type="button" class="btn btn-sm btn-ghost" data-act="dept-fill">${icon('users')}เพิ่มเจ้าของโครงการทุกโครงการ</button></div>` : ''}
+        <small class="hint">${icon('shield')}<b>ผู้ควบคุมงานนอกแผนก</b> ไม่ต้องใส่ที่นี่ — ให้ขอเข้าร่วมเฉพาะโครงการ (ลงทะเบียน › "ผู้ควบคุมงาน (นอกแผนก)") หรือเจ้าของโครงการเพิ่มเป็นสมาชิกตำแหน่งผู้ควบคุมงาน จะเห็นและทำงานได้เฉพาะโครงการนั้น สร้างโครงการใหม่ไม่ได้</small></div>
+      <label class="field span-2"><span>ผู้สร้างโครงการเพิ่มเติม <small class="muted">ไม่บังคับ — คนในแผนกและผู้ดูแลระบบสร้างโครงการได้อยู่แล้ว ใส่เฉพาะกรณีพิเศษ (อีเมลรายคน) · ผู้ที่อยู่ในช่องนี้เห็นเฉพาะโครงการของตนเอง</small></span>
+        <input id="sy-creators" ${dis} value="${esc(listText(S.projectCreators))}" placeholder="เว้นว่างได้">
+        ${creatorsReview(S)}
+        ${openLogin ? `<span class="notice notice-warn sy-open">${icon('alert')}<span><b>ยังเปิดกว้าง:</b> ทุกคนที่มีลิงก์เชิญเข้าสู่ระบบและสร้างโครงการได้ (รวมผู้รับจ้างภายนอก) — แนะนำให้ติ๊ก "ผู้ใช้ใหม่ต้องลงทะเบียนและได้รับอนุมัติก่อน" ด้านล่าง แล้วใส่รายชื่อคนในแผนก</span></span>` : ''}
+        ${mode === 'gas' ? '<small class="hint">ผู้ที่เข้าสู่ระบบได้: ผู้ดูแลระบบ ผู้บริหาร คนในแผนก ผู้สร้างโครงการเพิ่มเติม และสมาชิกของโครงการใดโครงการหนึ่ง</small>' : ''}</label>
     </div>
     ${regOk ? `<h3 class="sub-h" id="sys-access">การลงทะเบียนขอสิทธิ์${me.isAdmin && store.accessQueue('admin').length ? ` <span class="tag tag-bad">รออนุมัติ ${store.accessQueue('admin').length}</span>` : ''}</h3>
     <label class="check check-block"><input type="checkbox" id="sy-approval" ${approval ? 'checked' : ''} ${dis}>
-      <span>ผู้ใช้ใหม่ต้องลงทะเบียนและได้รับอนุมัติก่อน<small>ผู้ที่ยังไม่มีสิทธิ์ยืนยันอีเมลด้วยรหัส แล้วกรอกแบบขอสิทธิ์ — ผู้ควบคุมงานและผู้บริหาร: ผู้ดูแลระบบอนุมัติ · ผู้รับจ้าง คณะกรรมการ และตำแหน่งอื่นในโครงการ: ผู้ควบคุมงานที่สร้างโครงการอนุมัติ (ในอีเมลหรือหน้าสมาชิกของโครงการ) · ผู้ที่อยู่ในรายชื่อ "ผู้ที่สร้างโครงการได้" ไม่ต้องขอ</small></span></label>
-    ${me.isAdmin ? accessQueueHTML(store.accessQueue('admin'), store.accessDone('admin')) || '<p class="muted small">ยังไม่มีคำขอเป็นผู้ควบคุมงาน/ผู้บริหาร</p>' : ''}` : ''}
+      <span>ผู้ใช้ใหม่ต้องลงทะเบียนและได้รับอนุมัติก่อน<small>ผู้ที่ยังไม่มีสิทธิ์ยืนยันอีเมลด้วยรหัส แล้วกรอกแบบขอสิทธิ์ — คนในแผนกและผู้บริหาร: ผู้ดูแลระบบอนุมัติ · ผู้ควบคุมงานนอกแผนก ผู้รับจ้าง คณะกรรมการ และตำแหน่งอื่นในโครงการ: ผู้ควบคุมงานที่สร้างโครงการอนุมัติ (ในอีเมลหรือหน้าสมาชิกของโครงการ) · ผู้ที่อยู่ในรายชื่อคนในแผนกไม่ต้องขอ</small></span></label>
+    ${me.isAdmin ? accessQueueHTML(store.accessQueue('admin'), store.accessDone('admin')) || '<p class="muted small">ยังไม่มีคำขอเป็นคนในแผนก/ผู้บริหาร</p>' : ''}` : ''}
     <h3 class="sub-h">ระยะเวลาพิจารณาเรื่องขออนุมัติ (ค่าเริ่มต้นของทุกโครงการ)</h3>
     <div class="form-grid form-grid-3">
       <label class="field"><span><i class="dot dot-warn"></i>สีเหลืองเมื่อค้างเกิน (วัน)</span><input id="sy-warn" type="number" min="1" value="${esc(S.slaWarnDays)}" ${dis}></label>
@@ -807,15 +807,24 @@ function bindSystem(el) {
   el.querySelector('[data-act="dept-fill"]')?.addEventListener('click', () => {
     const box = el.querySelector('#sy-dept');
     const set = new Set(R.parseList(box.value));
-    for (const p of store.data.projects) for (const m of R.members(p)) if (m.role === 'owner' || m.role === 'supervisor') set.add(m.email);
+    // 1.0.24 เฉพาะเจ้าของโครงการ (ผู้ควบคุมงานที่เป็นสมาชิกโครงการอาจเป็นคนนอกแผนก — เพิ่มเองถ้าใช่)
+    for (const p of store.data.projects) for (const m of R.members(p)) if (m.role === 'owner') set.add(m.email);
     box.value = [...set].join(', ');
-    toast(`รายชื่อสมาชิกแผนก ${set.size} คน — ตรวจสอบแล้วกด "บันทึกผู้ใช้และสิทธิ์"`, 'info', 6000);
+    toast(`รายชื่อคนในแผนก ${set.size} คน — ตรวจว่าไม่มีคนนอกแผนก แล้วกด "บันทึกผู้ใช้และสิทธิ์"`, 'info', 7000);
   });
-  el.querySelector('[data-act="creators-domain"]')?.addEventListener('click', (e) => {
-    const inp = el.querySelector('#sy-creators');
-    inp.value = e.currentTarget.dataset.v;
-    inp.focus();
-    toast('ใส่โดเมนแล้ว — กด "บันทึกผู้ใช้และสิทธิ์" เพื่อใช้งาน', 'info');
+  // 1.0.24 ทบทวนผู้สร้างโครงการที่ไม่ได้อยู่ในแผนก: ย้ายเข้าแผนก หรือเอาออก (แก้ในช่อง แล้วกดบันทึก)
+  el.querySelector('#sy-creators-review')?.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-cr]');
+    if (!b) return;
+    const v = b.dataset.v;
+    const cr = el.querySelector('#sy-creators');
+    const dept = el.querySelector('#sy-dept');
+    const without = (list, x) => R.parseList(list).filter((y) => y.toLowerCase() !== x.toLowerCase());
+    if (b.dataset.cr === 'to-dept' || b.dataset.cr === 'drop') cr.value = without(cr.value, v).join(', ');
+    if (b.dataset.cr === 'to-dept') dept.value = [...new Set([...R.parseList(dept.value), v])].join(', ');
+    b.closest('li')?.remove();
+    toast(b.dataset.cr === 'to-dept' ? `ย้าย ${v} ไปคนในแผนกแล้ว` : `เอา ${v} ออกจากผู้สร้างโครงการแล้ว`, 'info');
+    toast('กด "บันทึกผู้ใช้และสิทธิ์" เพื่อใช้งาน', 'info', 5000);
   });
   el.querySelector('[data-act="revoke"]')?.addEventListener('click', async () => {
     const email = await promptBox({ title: 'บังคับออกจากระบบ / ปลดล็อกอีเมล', label: 'อีเมลของผู้ใช้', placeholder: 'name@example.com' });
@@ -902,6 +911,17 @@ function jobsSection(me, S) {
     <div class="save-row"><button type="button" class="btn btn-primary" data-act="save-jobs">${icon('check')}บันทึกการตั้งเวลา</button></div>
     ${backupBlock(jobs)}
   </section>`;
+}
+
+/** 1.0.24 ผู้สร้างโครงการที่ไม่ได้อยู่ในรายชื่อคนในแผนก (รวมโดเมนทั้งโดเมน) — ให้ผู้ดูแลทบทวน */
+function creatorsReview(S) {
+  const dept = R.parseList(S.deptMembers).map((x) => x.toLowerCase());
+  const extra = R.parseList(S.projectCreators).filter((x) => !dept.includes(x.toLowerCase()));
+  if (!extra.length || !store.me?.isAdmin) return '';
+  return `<div class="notice notice-warn sy-review"><span>${icon('alert')}</span><div><b>ทบทวนผู้สร้างโครงการ ${extra.length} รายการ</b> — สร้างโครงการได้ทั้งที่ไม่อยู่ในรายชื่อคนในแผนก${extra.some((x) => x.startsWith('@')) ? ' · <b>โดเมนทั้งโดเมน</b> (เช่น @egat.co.th) ทำให้ทุกคนในหน่วยงาน รวมผู้ควบคุมงานนอกแผนก สร้างโครงการได้' : ''}
+    <ul class="sy-crlist" id="sy-creators-review">${extra.map((x) => `<li><code>${esc(x)}</code>
+      ${x.startsWith('@') ? '' : `<button type="button" class="btn btn-sm" data-cr="to-dept" data-v="${esc(x)}">${icon('users')}ย้ายไปคนในแผนก</button>`}
+      <button type="button" class="btn btn-sm btn-ghost" data-cr="drop" data-v="${esc(x)}">${icon('x')}เอาออก</button></li>`).join('')}</ul></div></div>`;
 }
 
 /** 1.0.22 สำรองข้อมูลอัตโนมัติ (Google Sheet) — แสดงเฉพาะระบบหลังบ้าน Google */

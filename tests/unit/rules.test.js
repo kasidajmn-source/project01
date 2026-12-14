@@ -70,3 +70,34 @@ test('วันที่และอีเมล', () => {
   assert.equal(R.validEmail('somchai@egat.co.th'), true);
   assert.equal(R.validEmail('somchai@egat'), false);
 });
+
+test('1.0.24 สิทธิ์: คนในแผนกสร้างโครงการได้และเห็นทุกโครงการ · ผู้ควบคุมงานนอกแผนกเห็นเฉพาะโครงการที่เป็นสมาชิก', () => {
+  const settings = { accessApproval: '1', deptMembers: 'dept@egat.co.th', projectCreators: '' };
+  const dept = { email: 'dept@egat.co.th', isDept: R.isDept(settings, { email: 'dept@egat.co.th' }) };
+  const ext = { email: 'ext@egat.co.th', isDept: R.isDept(settings, { email: 'ext@egat.co.th' }) };
+  const p1 = { id: 'P1', ownerEmail: 'dept@egat.co.th', members: [{ email: 'ext@egat.co.th', role: 'supervisor' }] };
+  const p2 = { id: 'P2', ownerEmail: 'other@egat.co.th', members: [] };
+  assert.equal(R.canCreateProject(settings, dept), true);
+  assert.equal(R.canCreateProject(settings, ext), false);
+  assert.equal(R.canView(p2, dept), true);
+  assert.equal(R.canView(p1, ext), true);
+  assert.equal(R.canView(p2, ext), false);
+  assert.equal(R.can(p1, ext, 'editBoq'), true, 'ผู้ควบคุมงานนอกแผนกทำงานในโครงการของตนได้');
+  assert.equal(R.can(p2, dept, 'editBoq'), false, 'คนในแผนกดูโครงการอื่นได้อย่างเดียว');
+  // โดเมนทั้งโดเมนในผู้สร้างโครงการเพิ่มเติม = ทุกคนในหน่วยงานสร้างได้ (หน้าตั้งค่าเตือนให้ทบทวน)
+  assert.equal(R.canCreateProject({ ...settings, projectCreators: '@egat.co.th' }, ext), true);
+});
+
+test('1.0.24 คำขอสิทธิ์: คนในแผนก = ผู้ดูแลอนุมัติ · ผู้ควบคุมงานนอกแผนกต้องเลือกโครงการ เจ้าของโครงการอนุมัติ', () => {
+  assert.equal(R.ACCESS_ROLES.dept.by, 'admin');
+  assert.equal(R.ACCESS_ROLES.supervisor.by, 'owner');
+  assert.throws(() => R.cleanAccessRequest({ role: 'supervisor', name: 'นายช่าง' }, 'ext@egat.co.th'), /เลือกโครงการ/);
+  const req = R.cleanAccessRequest({ role: 'supervisor', name: 'นายช่าง', projectId: 'P1' }, 'ext@egat.co.th');
+  const p1 = { id: 'P1', ownerEmail: 'dept@egat.co.th' };
+  assert.equal(R.canDecideAccess({ email: 'dept@egat.co.th' }, { ...req, role: 'supervisor' }, p1), true);
+  assert.equal(R.canDecideAccess({ email: 'admin@egat.co.th', isAdmin: true }, req, p1), false);
+  // คำขอแบบเดิม (ไม่ระบุโครงการ) ผู้ดูแลระบบพิจารณา
+  assert.equal(R.accessBy({ role: 'supervisor', projectId: '' }), 'admin');
+  assert.equal(R.canDecideAccess({ email: 'admin@egat.co.th', isAdmin: true }, { role: 'supervisor', projectId: '' }, null), true);
+  assert.equal(R.accessBy({ role: 'dept' }), 'admin');
+});

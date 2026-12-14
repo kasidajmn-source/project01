@@ -33,7 +33,7 @@ export const PRICE_BASIS = {
 };
 
 export const PLAN_MODES = {
-  scurve: { label: 'S-Curve อัตโนมัติ', desc: 'ช่วงแรกและช่วงท้ายงานช้า ช่วงกลางเร่ง ตามลักษณะงานก่อสร้างทั่วไป' },
+  scurve: { label: 'อัตโนมัติ (ตามตารางแผนงาน)', desc: 'มีตารางแผนงานแล้ว (BOQ › แผนงาน หรือแบบ F-04-03-07 ที่บันทึกเข้าโครงการ) ใช้ตารางแผนงาน · ยังไม่มี ใช้ S-Curve มาตรฐาน (ช่วงแรกและท้ายช้า ช่วงกลางเร่ง)' },
   linear: { label: 'เส้นตรง', desc: 'ความคืบหน้าตามแผนเพิ่มขึ้นเท่ากันทุกวัน' },
   custom: { label: 'กำหนดจุดแผนงานเอง', desc: 'กรอก % ตามแผนที่วันต่างๆ เช่น จากแผนงานในสัญญา ระบบลากเส้นเชื่อมให้' },
   boq: { label: 'ตามแผนงานรายการ BOQ', desc: 'คำนวณจากวันเริ่ม–วันจบของแต่ละรายการในแท็บแผนงาน ถ่วงน้ำหนักตามมูลค่างาน' },
@@ -289,8 +289,14 @@ function planPoints(p) {
   return pts;
 }
 
+/** 1.0.24 วิธีคิดเส้นแผนที่ใช้จริง: ค่าเริ่มต้น (อัตโนมัติ) + มีตารางแผนงานรายรายการ = ใช้ตารางแผนงาน */
+export function planModeOf(p, items = []) {
+  const m = p.planMode || 'scurve';
+  return m === 'scurve' && hasSchedule(items) ? 'boq' : m;
+}
+
 export function planAt(p, iso, items = []) {
-  const mode = p.planMode || 'scurve';
+  const mode = planModeOf(p, items);
   if (mode === 'boq' && items.length) {
     const v = schedulePlan(p, items, iso);
     if (v != null) return v;
@@ -318,7 +324,7 @@ export function planSeries(p, steps = 60, items = []) {
   const dates = new Set();
   for (let i = 0; i <= steps; i++) dates.add(addDays(p.startDate, Math.round((total * i) / steps)));
   if (p.planMode === 'custom') for (const pt of p.planPoints || []) if (pt.date) dates.add(pt.date);
-  if (p.planMode === 'boq') {
+  if (planModeOf(p, items) === 'boq') {
     for (const it of items) {
       if (!hasPlan(it)) continue;
       dates.add(dayToIso(p, num(it.ps) - 1));

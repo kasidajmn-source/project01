@@ -283,6 +283,8 @@
   function canCreateProject(settings, user) {
     if (!user || !user.email) return false;
     if (user.isAdmin) return true;
+    // 1.0.24 คนในแผนกสร้างโครงการได้เสมอ (และดูได้ทุกโครงการ) · ผู้ควบคุมงานนอกแผนกทำงานได้เฉพาะโครงการที่ได้รับสิทธิ์
+    if (user.isDept || isDept(settings, user)) return true;
     var list = parseList(settings && settings.projectCreators);
     // ไม่ได้กำหนดรายชื่อ: เดิม = ทุกคนสร้างได้ · โหมดลงทะเบียน = เฉพาะผู้ดูแลระบบและผู้ควบคุมงานที่ได้รับอนุมัติ
     if (!list.length) return !approvalOn(settings);
@@ -291,8 +293,11 @@
 
   // ---------- 1.0.15 ลงทะเบียนขอสิทธิ์ ----------
   // by: admin = ผู้ดูแลระบบอนุมัติ · owner = ผู้ควบคุมงานที่สร้างโครงการ (เจ้าของโครงการ) อนุมัติ
+  // 1.0.24 คนในแผนก = สร้างโครงการได้และเห็นทุกโครงการ (ผู้ดูแลระบบอนุมัติ)
+  //        ผู้ควบคุมงานนอกแผนก = ทำงานเฉพาะโครงการที่ขอเข้าร่วม ไม่เห็นและสร้างโครงการอื่นไม่ได้ (เจ้าของโครงการอนุมัติ)
   var ACCESS_ROLES = {
-    supervisor: { label: 'ผู้ควบคุมงาน', desc: 'สร้างและดูแลโครงการของตนเอง', by: 'admin' },
+    dept: { label: 'คนในแผนก', desc: 'สร้างและดูแลโครงการของตนเอง และดูข้อมูลทุกโครงการของแผนก', by: 'admin' },
+    supervisor: { label: 'ผู้ควบคุมงาน (นอกแผนก)', desc: 'ควบคุมงานเฉพาะโครงการที่ขอเข้าร่วม — ไม่เห็นโครงการอื่น และสร้างโครงการใหม่ไม่ได้', by: 'owner' },
     exec: { label: 'ผู้บริหาร', desc: 'ดูข้อมูลทุกโครงการ และรับรายงานสรุป', by: 'admin' },
     contractor: { label: 'ผู้รับจ้าง', desc: 'ส่งเอกสารขออนุมัติ และบันทึก Daily Report & Request ของโครงการ', by: 'owner' },
     committee: { label: 'คณะกรรมการตรวจรับ', desc: 'พิจารณาเรื่องที่ต้องผ่านคณะกรรมการของโครงการ', by: 'owner' },
@@ -318,9 +323,15 @@
     return o;
   }
   /** ผู้มีสิทธิ์อนุมัติคำขอนี้ไหม: ตำแหน่งระดับระบบ = ผู้ดูแลระบบ · ตำแหน่งในโครงการ = เจ้าของโครงการ (ผู้ควบคุมงานที่สร้างโครงการ) */
+  /** ผู้อนุมัติคำขอ: admin | owner · คำขอ "ผู้ควบคุมงาน" แบบเดิม (ก่อน 1.0.24 ไม่ระบุโครงการ) = ผู้ดูแลระบบ (อนุมัติแล้วเป็นคนในแผนก) */
+  function accessBy(req) {
+    if (!req || !ownKey(ACCESS_ROLES, req.role)) return '';
+    if (req.role === 'supervisor' && !req.projectId) return 'admin';
+    return ACCESS_ROLES[req.role].by;
+  }
   function canDecideAccess(user, req, project) {
     if (!user || !req || !ownKey(ACCESS_ROLES, req.role)) return false;
-    if (ACCESS_ROLES[req.role].by === 'admin') return !!user.isAdmin;
+    if (accessBy(req) === 'admin') return !!user.isAdmin;
     return !!project && project.id === req.projectId && !!project.ownerEmail && norm(project.ownerEmail) === norm(user.email);
   }
   /** 1.0.15 โครงการที่ผู้ลงทะเบียนเลือกขอเข้าร่วมได้ (ยังไม่ปิด/ยกเลิก และมีผู้ควบคุมงานเจ้าของโครงการ) — แสดงหลังยืนยันอีเมลแล้วเท่านั้น */
@@ -2327,7 +2338,7 @@
   }
 
   root.PTRules = {
-    approvalOn: approvalOn, ACCESS_ROLES: ACCESS_ROLES, ACCESS_STATUS: ACCESS_STATUS, cleanAccessRequest: cleanAccessRequest, canDecideAccess: canDecideAccess,
+    approvalOn: approvalOn, ACCESS_ROLES: ACCESS_ROLES, accessBy: accessBy, ACCESS_STATUS: ACCESS_STATUS, cleanAccessRequest: cleanAccessRequest, canDecideAccess: canDecideAccess,
     projectByCode: projectByCode, joinableProjects: joinableProjects, accessRequestEmail: accessRequestEmail, accessResultEmail: accessResultEmail, pageLink: pageLink,
     ROLES: ROLES, MEMBER_ROLES: MEMBER_ROLES, OWNER_ACTS: OWNER_ACTS, PERMS: PERMS, PERM_KEYS: PERM_KEYS,
     MAX_SEAT: MAX_SEAT, MAX_TITLE: MAX_TITLE, MAX_DETAIL: MAX_DETAIL, MAX_COMMENT: MAX_COMMENT, STEP_MODES: STEP_MODES, VOTE_STATUS: VOTE_STATUS, seatLabel: seatLabel, seatOf: seatOf, committeeSeats: committeeSeats, stepMode: stepMode,

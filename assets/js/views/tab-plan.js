@@ -4,9 +4,9 @@ import {
   contractDays, dayOf, dayToIso, hasPlan, hasSchedule, itemPlanFrac, groupBreakdown, itemRatioFn, num, todayISO,
 } from '../calc.js';
 import { esc, fmt, icon, emptyState, toast, confirmBox, setBusy, guard } from '../ui.js';
-import { annexMonths, annexCols, cellFill } from '../forms.js';
+import { annexMonths, annexCols, cellFill, planVsActual, pvaTable, openForm } from '../forms.js';
 
-const st = { pid: null, editing: false, draft: [], per: 0 };
+const st = { pid: null, editing: false, draft: [], per: 0, pvaPer: 0 };
 window.addEventListener('pt:discard', () => { st.editing = false; st.draft = []; st.off?.(); });
 
 export function renderPlan(el, ctx) {
@@ -96,7 +96,7 @@ function renderGantt(el, ctx) {
     <div class="tb-info">วันที่ 1 = ${fmt.date(p.startDate)} (เริ่มสัญญา) <span class="sep"></span> วันที่ ${N} = ${fmt.date(p.endDate)} (สิ้นสุดสัญญา)${tDay >= 1 && tDay <= N ? ` <span class="sep"></span> วันนี้คือวันที่ <b>${tDay}</b>` : ''}</div>
     <div class="tb-actions">${canEdit ? `<button class="btn btn-primary" data-act="edit">${icon('edit')}${scheduled ? 'แก้ไขแผนงาน' : 'กำหนดแผนงาน'}</button>` : ''}</div>
   </div>
-  ${scheduled && p.planMode !== 'boq' && store.can(p.id, 'editProject') ? `<div class="notice">${icon('chart')}<div><b>ใช้แผนงานนี้เป็นเส้นแผนใน S-Curve</b><span>ตอนนี้เส้นแผนคำนวณแบบ "${p.planMode === 'linear' ? 'เส้นตรง' : p.planMode === 'custom' ? 'กำหนดจุดเอง' : 'S-Curve อัตโนมัติ'}" กดเพื่อเปลี่ยนให้เทียบกับแผนงานรายรายการ</span></div><button class="btn" data-act="use">ใช้แผนนี้</button></div>` : ''}
+  ${scheduled && ['linear', 'custom'].includes(p.planMode) && store.can(p.id, 'editProject') ? `<div class="notice">${icon('chart')}<div><b>ใช้แผนงานนี้เป็นเส้นแผนใน S-Curve</b><span>ตอนนี้เส้นแผนคำนวณแบบ "${p.planMode === 'linear' ? 'เส้นตรง' : 'กำหนดจุดเอง'}" ที่เลือกไว้ในตั้งค่าโครงการ กดเพื่อให้ S-Curve อิงตารางแผนงานนี้</span></div><button class="btn" data-act="use">ใช้แผนนี้</button></div>` : ''}
   ${!scheduled ? `<section class="panel">${emptyState({ ic: 'calendar', title: 'ยังไม่ได้กำหนดแผนงาน', text: `กำหนดว่าแต่ละรายการทำวันที่เท่าไรถึงเท่าไรของสัญญา เช่น ระยะเวลา ${N} วัน เทคอนกรีตวันที่ 3–5 ระบบจะเทียบแผนกับผลงานจริงให้`, actions: canEdit ? `<button class="btn btn-primary" data-act="edit2">${icon('edit')}กำหนดแผนงาน</button>` : '' })}</section>` : `
   <section class="panel panel-flush gantt-panel">
     <div class="gt-legend"><span><i class="lg-plan"></i>ช่วงเวลาตามแผน</span><span><i class="lg-a"></i>ผลงานจริง</span><span><i class="lg-behind"></i>ตามหลังแผนเกิน 5%</span><span><i class="lg-today"></i>วันนี้</span></div>
@@ -106,8 +106,11 @@ function renderGantt(el, ctx) {
         <div class="gt-body">${grid}${rows}</div>
       </div>
     </div>
-  </section>`}`;
+  </section>`}
+  ${pvaPanel(p)}`;
 
+  el.querySelector('[data-act="pva-per"]')?.addEventListener('change', (e) => { st.pvaPer = +e.target.value; renderGantt(el, ctx); });
+  el.querySelector('[data-act="pva-weekly"]')?.addEventListener('click', () => openForm('weekly', { p, today: todayISO() }));
   el.querySelector('[data-act="edit"]')?.addEventListener('click', () => startEdit(el, ctx));
   el.querySelector('[data-act="edit2"]')?.addEventListener('click', () => startEdit(el, ctx));
   el.querySelector('[data-act="use"]')?.addEventListener('click', async (e) => {
@@ -116,6 +119,24 @@ function renderGantt(el, ctx) {
     try { await store.saveProject({ ...p, planMode: 'boq' }); toast('เส้นแผนใน S-Curve ใช้แผนงานรายรายการแล้ว'); ctx.rerender(); }
     catch (ex) { toast(ex.message, 'bad'); setBusy(btn, false); }
   });
+}
+
+// ---------- 1.0.24 ตารางแผนงานเทียบผลงาน (รูปแบบ F-04-03-07) ----------
+function pvaPanel(p) {
+  const x = planVsActual(p, { per: st.pvaPer || 0 });
+  if (!x || !x.rows.length) return '';
+  const opts = [[0, 'อัตโนมัติ'], [1, 'เดือนละ 1 ช่อง'], [2, 'ครึ่งเดือน'], [4, 'รายสัปดาห์'], [7, 'สัปดาห์จริง']];
+  return `<section class="panel pva-panel" id="pva">
+    <header class="panel-head"><h2>${icon('table')}ตารางแผนงานเทียบผลงาน</h2>
+      <span class="pva-sum">ณ วันนี้ แผน <b class="num">${x.plan.toLocaleString('th-TH', { maximumFractionDigits: 2 })}%</b> · จริง <b class="num ${x.actual < x.plan - 0.05 ? 'is-bad' : 'is-ok'}">${x.actual.toLocaleString('th-TH', { maximumFractionDigits: 2 })}%</b></span></header>
+    <div class="pva-tools">
+      <label class="field field-inline"><span>ช่องย่อย</span><select data-act="pva-per">${opts.map(([v, l]) => `<option value="${v}"${+(st.pvaPer || 0) === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+      <span class="pva-lg"><i class="lg-pb"></i>ช่วงเวลาตามแผน</span><span class="pva-lg"><i class="lg-ab"></i>ผลงานที่ทำได้</span><span class="pva-lg"><i class="lg-now"></i>ช่วงของวันนี้</span>
+      <button type="button" class="btn btn-sm" data-act="pva-weekly">${icon('print')}พิมพ์ในรายงานประจำสัปดาห์ (PT-F03)</button>
+    </div>
+    <p class="hint">${x.scheduled ? 'แผนคิดจากตารางแผนงาน (วันเริ่ม–วันเสร็จของแต่ละรายการ ถ่วงตามมูลค่า) — ตรงกับเส้นแผนใน S-Curve ของโครงการ' : 'ยังไม่ได้กำหนดตารางแผนงาน — เส้นแผนเป็น S-Curve มาตรฐาน กด "กำหนดแผนงาน" ด้านบนเพื่อให้เทียบตามแผนจริง'} · ผลงานจริงจากบันทึกความคืบหน้าและรายงานประจำวัน · ตารางนี้อยู่ในรายงานประจำสัปดาห์ด้วย</p>
+    <div class="table-wrap pva-scroll">${pvaTable(x, { vertAt: 24 })}</div>
+  </section>`;
 }
 
 // ---------- แก้ไขแผนงาน (1.0.20: กรอกแบบตารางแผนงาน) ----------
@@ -133,13 +154,16 @@ function renderEdit(el, ctx) {
   const maxPe = Math.max(N, ...st.draft.map((x) => num(x.pe) || 0));
   const tl = { from: p.startDate.slice(0, 7), to: dayToIso(p, maxPe).slice(0, 7), per: st.per || 0 };
   const months = annexMonths(tl);
-  const { per, cols } = annexCols(months, tl.per);
+  const { per, cols, spans } = annexCols(months, tl.per);
   const years = [];
-  months.forEach((mo) => { const l = years[years.length - 1]; if (l && l.y === mo.y) l.n += per; else years.push({ y: mo.y, n: per }); });
+  months.forEach((mo, j) => { const l = years[years.length - 1]; if (l && l.y === mo.y) l.n += spans[j]; else years.push({ y: mo.y, n: spans[j] }); });
+  // 1.0.24 สัปดาห์จริง (จันทร์–อาทิตย์ เดือนละ 4–5 ช่อง) + แถวหัวบอกวันที่เริ่มของแต่ละสัปดาห์
+  const wkRow = per === 7;
+  const rs = wkRow ? 3 : 2;
   const outCol = cols.map((c) => c.end < p.startDate || c.start > p.endDate);
   const cells = (ps, pe, attrs, cls = '') => cols.map((col, ci) => {
     const bars = num(ps) > 0 && num(pe) >= num(ps) ? [{ from: iso(ps), to: iso(pe) }] : [];
-    return `<td class="axc${col.mi % 2 ? ' odd' : ''}${ci % per === per - 1 ? ' mend' : ''}${outCol[ci] ? ' out' : ''}${cls}" ${attrs} data-c="${ci}">${cellFill(bars, col).map((x) => `<i style="left:${x.l.toFixed(2)}%;width:${x.w.toFixed(2)}%"></i>`).join('')}</td>`;
+    return `<td class="axc${col.mi % 2 ? ' odd' : ''}${col.last ? ' mend' : ''}${outCol[ci] ? ' out' : ''}${cls}" ${attrs} data-c="${ci}">${cellFill(bars, col).map((x) => `<i style="left:${x.l.toFixed(2)}%;width:${x.w.toFixed(2)}%"></i>`).join('')}</td>`;
   }).join('');
   const has = (v) => v !== '' && v != null && Number.isFinite(Number(v));
   const durOf = (it) => (has(it.ps) && has(it.pe) && num(it.pe) >= num(it.ps) ? num(it.pe) - num(it.ps) + 1 : num(it._dur) || '');
@@ -152,7 +176,7 @@ function renderEdit(el, ctx) {
   <div class="toolbar sticky-bar">
     <div class="tb-info">กำหนดแผนงาน <span class="sep"></span> สัญญา ${fmt.date(p.startDate)} – ${fmt.date(p.endDate)} (วันที่ 1–${N}) <span class="sep"></span> วางแผนแล้ว <b id="pe-count">${planned}</b>/${st.draft.length} รายการ</div>
     <div class="tb-actions">
-      <label class="field field-inline"><span>ช่องย่อย</span><select data-act="per">${[[0, 'อัตโนมัติ'], [1, 'เดือนละ 1 ช่อง'], [2, 'ครึ่งเดือน'], [4, 'รายสัปดาห์']].map(([v, l]) => `<option value="${v}"${+tl.per === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label class="field field-inline"><span>ช่องย่อย</span><select data-act="per">${[[0, 'อัตโนมัติ'], [1, 'เดือนละ 1 ช่อง'], [2, 'ครึ่งเดือน'], [4, 'รายสัปดาห์'], [7, 'สัปดาห์จริง (เดือนละ 4–5 ช่อง)']].map(([v, l]) => `<option value="${v}"${+tl.per === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
       <button class="btn" data-act="cancel">ยกเลิก</button>
       <button class="btn btn-primary" data-act="save">${icon('check')}บันทึกแผนงาน</button>
     </div>
@@ -160,9 +184,10 @@ function renderEdit(el, ctx) {
   <p class="hint ax-how">${icon('calendar')}<span>ใส่<b>วันเริ่ม</b> แล้วใส่<b>จำนวนวัน</b>หรือ<b>วันเสร็จ</b> อย่างใดอย่างหนึ่ง ระบบคิดอีกช่องให้ (นับวันเริ่มเป็นวันที่ 1 ของงาน) · หรือ<b>ลากบนช่องเดือน</b>เพื่อวาดช่วงงาน · กรอกที่แถวหมวดแล้วกด "ใช้กับทุกรายการในหมวด" เพื่อกรอกทีเดียวทั้งหมวด</span></p>
   <section class="panel panel-flush ax">
     <div class="ax-gwrap table-wrap"><table class="ax-grid pe-grid plan-edit">
-      <thead><tr><th rowspan="2" class="ax-no">ลำดับ</th><th rowspan="2">รายการ</th><th rowspan="2">วันเริ่ม</th><th rowspan="2" class="r">จำนวนวัน</th><th rowspan="2">วันเสร็จ</th><th rowspan="2">วันที่ของสัญญา</th>
-        ${years.map((x) => `<th colspan="${x.n}" class="ax-y">${x.y + 543}</th>`).join('')}<th rowspan="2"></th></tr>
-        <tr>${months.map((mo) => `<th colspan="${per}" class="ax-m">${SHORT_M[mo.m - 1]}</th>`).join('')}</tr></thead>
+      <thead><tr><th rowspan="${rs}" class="ax-no">ลำดับ</th><th rowspan="${rs}">รายการ</th><th rowspan="${rs}">วันเริ่ม</th><th rowspan="${rs}" class="r">จำนวนวัน</th><th rowspan="${rs}">วันเสร็จ</th><th rowspan="${rs}">วันที่ของสัญญา</th>
+        ${years.map((x) => `<th colspan="${x.n}" class="ax-y">${x.y + 543}</th>`).join('')}<th rowspan="${rs}"></th></tr>
+        <tr>${months.map((mo, j) => `<th colspan="${spans[j]}" class="ax-m">${SHORT_M[mo.m - 1]}</th>`).join('')}</tr>
+        ${wkRow ? `<tr class="ax-wk">${cols.map((col) => `<th class="${col.last ? 'mend' : ''}" title="${esc(`${SHORT_M[months[col.mi].m - 1]} สัปดาห์ที่ ${col.wk}: ${fmt.date(col.start)} – ${fmt.date(col.end)}`)}">${+col.start.slice(8, 10)}</th>`).join('')}</tr>` : ''}</thead>
       ${groups.map((g, gi) => { const gs = gSpan(g); return `<tbody>
         <tr class="grp">
           <td colspan="2" class="pe-desc"><b>${esc(g)}</b></td>

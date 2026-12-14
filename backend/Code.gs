@@ -56,7 +56,7 @@ var CONFIG = {
   MAIL_RESERVE: 15,
 };
 
-var VERSION = '1.0.22';
+var VERSION = '1.0.24';
 var LIBRARY_FOLDER = 'คลังแบบฟอร์มและระเบียบ';
 var DAILY_FILE_CATEGORY = 'รูปถ่ายความคืบหน้า';
 var SUB_FILE_CATEGORY = 'เอกสารแนบเรื่องขออนุมัติ';
@@ -359,7 +359,7 @@ var ACTIONS = {
     }
     var p = rec.projectId ? findById_('Projects', rec.projectId) : null;
     if (p && p.deletedAt) p = null;
-    if (me && !R.canDecideAccess(me, rec, p)) forbid_(R.ACCESS_ROLES[rec.role] && R.ACCESS_ROLES[rec.role].by === 'admin' ? 'เฉพาะผู้ดูแลระบบเท่านั้นที่อนุมัติตำแหน่งนี้ได้' : 'เฉพาะผู้ควบคุมงานที่สร้างโครงการนี้เท่านั้นที่อนุมัติได้');
+    if (me && !R.canDecideAccess(me, rec, p)) forbid_(R.accessBy(rec) === 'admin' ? 'เฉพาะผู้ดูแลระบบเท่านั้นที่อนุมัติตำแหน่งนี้ได้' : 'เฉพาะผู้ควบคุมงานที่สร้างโครงการนี้เท่านั้นที่อนุมัติได้');
     if (rec.status !== 'pending') fail_('คำขอนี้' + (R.ACCESS_STATUS[rec.status] || 'ถูกพิจารณา') + 'แล้ว', 'conflict');
     if (rec.projectId && !p) fail_('ไม่พบโครงการของคำขอนี้แล้ว', 'notfound');
     // ผู้อนุมัติจากลิงก์: ใช้ชื่อเจ้าของโครงการ/ผู้ดูแลระบบ
@@ -368,8 +368,10 @@ var ACTIONS = {
     if (!ok && b.decision !== 'reject') fail_('คำสั่งไม่ถูกต้อง', 'invalid');
     var role = rec.role;
     if (ok) {
-      if (role === 'supervisor' || role === 'exec') {
-        var key = role === 'supervisor' ? 'projectCreators' : 'executives';
+      // 1.0.24 คนในแผนก (รวมคำขอ "ผู้ควบคุมงาน" แบบเดิมที่ไม่ระบุโครงการ) → รายชื่อคนในแผนก · ผู้บริหาร → รายชื่อผู้บริหาร
+      //        ผู้ควบคุมงานนอกแผนก → สมาชิกตำแหน่งผู้ควบคุมงานของโครงการที่ขอ (ไม่ได้สิทธิ์สร้างโครงการ)
+      if (role === 'dept' || role === 'exec' || (role === 'supervisor' && !rec.projectId)) {
+        var key = role === 'exec' ? 'executives' : 'deptMembers';
         var list = R.parseList(settings[key]);
         if (!R.listHas(list, rec.email)) list.push(rec.email);
         upsertKey_('Settings', 'key', { key: key, value: list.join(', ') });
@@ -1620,15 +1622,15 @@ function accessByToken_(id, tok) {
 function publicAccess_(rec, p) {
   var R = R_();
   return {
-    id: rec.id, email: rec.email, name: rec.name, org: rec.org, phone: rec.phone, role: rec.role, roleLabel: (R.ACCESS_ROLES[rec.role] || {}).label || rec.role,
-    by: (R.ACCESS_ROLES[rec.role] || {}).by || '', projectId: rec.projectId || '', projectName: p ? p.name : '', projectCode: p ? (p.code || '') : '', note: rec.note, scope: rec.scope || '',
+    id: rec.id, email: rec.email, name: rec.name, org: rec.org, phone: rec.phone, role: rec.role, roleLabel: rec.role === 'supervisor' && !rec.projectId ? 'ผู้ควบคุมงาน (คำขอแบบเดิม — อนุมัติแล้วเป็นคนในแผนก)' : (R.ACCESS_ROLES[rec.role] || {}).label || rec.role,
+    by: R.accessBy(rec), projectId: rec.projectId || '', projectName: p ? p.name : '', projectCode: p ? (p.code || '') : '', note: rec.note, scope: rec.scope || '',
     status: rec.status, createdAt: rec.createdAt, decidedAt: rec.decidedAt, decidedBy: rec.decidedBy, reason: rec.reason,
   };
 }
 /** ผู้อนุมัติคำขอ: ผู้ดูแลระบบ (ตำแหน่งระดับระบบ) หรือเจ้าของโครงการ */
 function accessApprovers_(rec, p, settings) {
   var R = R_();
-  if (R.ACCESS_ROLES[rec.role].by === 'owner') return p && p.ownerEmail ? [R.norm(p.ownerEmail)] : [];
+  if (R.accessBy(rec) === 'owner') return p && p.ownerEmail ? [R.norm(p.ownerEmail)] : [];
   var out = [];
   var add = function (e) { e = R.norm(e); if (R.validEmail(e) && out.indexOf(e) < 0) out.push(e); };
   add(scriptOwner_());
@@ -2323,7 +2325,7 @@ const PRICE_BASIS = {
 };
 
 const PLAN_MODES = {
-  scurve: { label: 'S-Curve อัตโนมัติ', desc: 'ช่วงแรกและช่วงท้ายงานช้า ช่วงกลางเร่ง ตามลักษณะงานก่อสร้างทั่วไป' },
+  scurve: { label: 'อัตโนมัติ (ตามตารางแผนงาน)', desc: 'มีตารางแผนงานแล้ว (BOQ › แผนงาน หรือแบบ F-04-03-07 ที่บันทึกเข้าโครงการ) ใช้ตารางแผนงาน · ยังไม่มี ใช้ S-Curve มาตรฐาน (ช่วงแรกและท้ายช้า ช่วงกลางเร่ง)' },
   linear: { label: 'เส้นตรง', desc: 'ความคืบหน้าตามแผนเพิ่มขึ้นเท่ากันทุกวัน' },
   custom: { label: 'กำหนดจุดแผนงานเอง', desc: 'กรอก % ตามแผนที่วันต่างๆ เช่น จากแผนงานในสัญญา ระบบลากเส้นเชื่อมให้' },
   boq: { label: 'ตามแผนงานรายการ BOQ', desc: 'คำนวณจากวันเริ่ม–วันจบของแต่ละรายการในแท็บแผนงาน ถ่วงน้ำหนักตามมูลค่างาน' },
@@ -2579,8 +2581,14 @@ function planPoints(p) {
   return pts;
 }
 
+/** 1.0.24 วิธีคิดเส้นแผนที่ใช้จริง: ค่าเริ่มต้น (อัตโนมัติ) + มีตารางแผนงานรายรายการ = ใช้ตารางแผนงาน */
+function planModeOf(p, items = []) {
+  const m = p.planMode || 'scurve';
+  return m === 'scurve' && hasSchedule(items) ? 'boq' : m;
+}
+
 function planAt(p, iso, items = []) {
-  const mode = p.planMode || 'scurve';
+  const mode = planModeOf(p, items);
   if (mode === 'boq' && items.length) {
     const v = schedulePlan(p, items, iso);
     if (v != null) return v;
@@ -2608,7 +2616,7 @@ function planSeries(p, steps = 60, items = []) {
   const dates = new Set();
   for (let i = 0; i <= steps; i++) dates.add(addDays(p.startDate, Math.round((total * i) / steps)));
   if (p.planMode === 'custom') for (const pt of p.planPoints || []) if (pt.date) dates.add(pt.date);
-  if (p.planMode === 'boq') {
+  if (planModeOf(p, items) === 'boq') {
     for (const it of items) {
       if (!hasPlan(it)) continue;
       dates.add(dayToIso(p, num(it.ps) - 1));
@@ -2748,7 +2756,7 @@ function portfolio(rows) {
   };
 }
 
-return { METHODS: METHODS, PRICE_BASIS: PRICE_BASIS, PLAN_MODES: PLAN_MODES, STATUS: STATUS, STATUS_ORDER: STATUS_ORDER, parseISO: parseISO, toISO: toISO, todayISO: todayISO, addDays: addDays, diffDays: diffDays, num: num, timeFraction: timeFraction, weekNo: weekNo, unitPrice: unitPrice, amount: amount, boqTotal: boqTotal, EXTRA_GROUP: EXTRA_GROUP, VAT_DEFAULT: VAT_DEFAULT, boqMult: boqMult, itemMult: itemMult, contractAmount: contractAmount, boqContractTotal: boqContractTotal, sortUpdates: sortUpdates, cumulative: cumulative, ratio: ratio, OVERHEAD_RE: OVERHEAD_RE, isAutoItem: isAutoItem, attendDays: attendDays, attendFrac: attendFrac, itemRatioFn: itemRatioFn, progressFromCum: progressFromCum, progressAt: progressAt, dayOf: dayOf, dayToIso: dayToIso, contractDays: contractDays, hasPlan: hasPlan, hasSchedule: hasSchedule, itemPlanFrac: itemPlanFrac, weightFn: weightFn, schedulePlan: schedulePlan, planAt: planAt, planSeries: planSeries, actualSeries: actualSeries, groupBreakdown: groupBreakdown, analyze: analyze, portfolio: portfolio };
+return { METHODS: METHODS, PRICE_BASIS: PRICE_BASIS, PLAN_MODES: PLAN_MODES, STATUS: STATUS, STATUS_ORDER: STATUS_ORDER, parseISO: parseISO, toISO: toISO, todayISO: todayISO, addDays: addDays, diffDays: diffDays, num: num, timeFraction: timeFraction, weekNo: weekNo, unitPrice: unitPrice, amount: amount, boqTotal: boqTotal, EXTRA_GROUP: EXTRA_GROUP, VAT_DEFAULT: VAT_DEFAULT, boqMult: boqMult, itemMult: itemMult, contractAmount: contractAmount, boqContractTotal: boqContractTotal, sortUpdates: sortUpdates, cumulative: cumulative, ratio: ratio, OVERHEAD_RE: OVERHEAD_RE, isAutoItem: isAutoItem, attendDays: attendDays, attendFrac: attendFrac, itemRatioFn: itemRatioFn, progressFromCum: progressFromCum, progressAt: progressAt, dayOf: dayOf, dayToIso: dayToIso, contractDays: contractDays, hasPlan: hasPlan, hasSchedule: hasSchedule, itemPlanFrac: itemPlanFrac, weightFn: weightFn, schedulePlan: schedulePlan, planModeOf: planModeOf, planAt: planAt, planSeries: planSeries, actualSeries: actualSeries, groupBreakdown: groupBreakdown, analyze: analyze, portfolio: portfolio };
 })();
 // ===================== CALC END =====================
 
@@ -3038,6 +3046,8 @@ return { METHODS: METHODS, PRICE_BASIS: PRICE_BASIS, PLAN_MODES: PLAN_MODES, STA
   function canCreateProject(settings, user) {
     if (!user || !user.email) return false;
     if (user.isAdmin) return true;
+    // 1.0.24 คนในแผนกสร้างโครงการได้เสมอ (และดูได้ทุกโครงการ) · ผู้ควบคุมงานนอกแผนกทำงานได้เฉพาะโครงการที่ได้รับสิทธิ์
+    if (user.isDept || isDept(settings, user)) return true;
     var list = parseList(settings && settings.projectCreators);
     // ไม่ได้กำหนดรายชื่อ: เดิม = ทุกคนสร้างได้ · โหมดลงทะเบียน = เฉพาะผู้ดูแลระบบและผู้ควบคุมงานที่ได้รับอนุมัติ
     if (!list.length) return !approvalOn(settings);
@@ -3046,8 +3056,11 @@ return { METHODS: METHODS, PRICE_BASIS: PRICE_BASIS, PLAN_MODES: PLAN_MODES, STA
 
   // ---------- 1.0.15 ลงทะเบียนขอสิทธิ์ ----------
   // by: admin = ผู้ดูแลระบบอนุมัติ · owner = ผู้ควบคุมงานที่สร้างโครงการ (เจ้าของโครงการ) อนุมัติ
+  // 1.0.24 คนในแผนก = สร้างโครงการได้และเห็นทุกโครงการ (ผู้ดูแลระบบอนุมัติ)
+  //        ผู้ควบคุมงานนอกแผนก = ทำงานเฉพาะโครงการที่ขอเข้าร่วม ไม่เห็นและสร้างโครงการอื่นไม่ได้ (เจ้าของโครงการอนุมัติ)
   var ACCESS_ROLES = {
-    supervisor: { label: 'ผู้ควบคุมงาน', desc: 'สร้างและดูแลโครงการของตนเอง', by: 'admin' },
+    dept: { label: 'คนในแผนก', desc: 'สร้างและดูแลโครงการของตนเอง และดูข้อมูลทุกโครงการของแผนก', by: 'admin' },
+    supervisor: { label: 'ผู้ควบคุมงาน (นอกแผนก)', desc: 'ควบคุมงานเฉพาะโครงการที่ขอเข้าร่วม — ไม่เห็นโครงการอื่น และสร้างโครงการใหม่ไม่ได้', by: 'owner' },
     exec: { label: 'ผู้บริหาร', desc: 'ดูข้อมูลทุกโครงการ และรับรายงานสรุป', by: 'admin' },
     contractor: { label: 'ผู้รับจ้าง', desc: 'ส่งเอกสารขออนุมัติ และบันทึก Daily Report & Request ของโครงการ', by: 'owner' },
     committee: { label: 'คณะกรรมการตรวจรับ', desc: 'พิจารณาเรื่องที่ต้องผ่านคณะกรรมการของโครงการ', by: 'owner' },
@@ -3073,9 +3086,15 @@ return { METHODS: METHODS, PRICE_BASIS: PRICE_BASIS, PLAN_MODES: PLAN_MODES, STA
     return o;
   }
   /** ผู้มีสิทธิ์อนุมัติคำขอนี้ไหม: ตำแหน่งระดับระบบ = ผู้ดูแลระบบ · ตำแหน่งในโครงการ = เจ้าของโครงการ (ผู้ควบคุมงานที่สร้างโครงการ) */
+  /** ผู้อนุมัติคำขอ: admin | owner · คำขอ "ผู้ควบคุมงาน" แบบเดิม (ก่อน 1.0.24 ไม่ระบุโครงการ) = ผู้ดูแลระบบ (อนุมัติแล้วเป็นคนในแผนก) */
+  function accessBy(req) {
+    if (!req || !ownKey(ACCESS_ROLES, req.role)) return '';
+    if (req.role === 'supervisor' && !req.projectId) return 'admin';
+    return ACCESS_ROLES[req.role].by;
+  }
   function canDecideAccess(user, req, project) {
     if (!user || !req || !ownKey(ACCESS_ROLES, req.role)) return false;
-    if (ACCESS_ROLES[req.role].by === 'admin') return !!user.isAdmin;
+    if (accessBy(req) === 'admin') return !!user.isAdmin;
     return !!project && project.id === req.projectId && !!project.ownerEmail && norm(project.ownerEmail) === norm(user.email);
   }
   /** 1.0.15 โครงการที่ผู้ลงทะเบียนเลือกขอเข้าร่วมได้ (ยังไม่ปิด/ยกเลิก และมีผู้ควบคุมงานเจ้าของโครงการ) — แสดงหลังยืนยันอีเมลแล้วเท่านั้น */
@@ -5082,7 +5101,7 @@ return { METHODS: METHODS, PRICE_BASIS: PRICE_BASIS, PLAN_MODES: PLAN_MODES, STA
   }
 
   root.PTRules = {
-    approvalOn: approvalOn, ACCESS_ROLES: ACCESS_ROLES, ACCESS_STATUS: ACCESS_STATUS, cleanAccessRequest: cleanAccessRequest, canDecideAccess: canDecideAccess,
+    approvalOn: approvalOn, ACCESS_ROLES: ACCESS_ROLES, accessBy: accessBy, ACCESS_STATUS: ACCESS_STATUS, cleanAccessRequest: cleanAccessRequest, canDecideAccess: canDecideAccess,
     projectByCode: projectByCode, joinableProjects: joinableProjects, accessRequestEmail: accessRequestEmail, accessResultEmail: accessResultEmail, pageLink: pageLink,
     ROLES: ROLES, MEMBER_ROLES: MEMBER_ROLES, OWNER_ACTS: OWNER_ACTS, PERMS: PERMS, PERM_KEYS: PERM_KEYS,
     MAX_SEAT: MAX_SEAT, MAX_TITLE: MAX_TITLE, MAX_DETAIL: MAX_DETAIL, MAX_COMMENT: MAX_COMMENT, STEP_MODES: STEP_MODES, VOTE_STATUS: VOTE_STATUS, seatLabel: seatLabel, seatOf: seatOf, committeeSeats: committeeSeats, stepMode: stepMode,

@@ -2779,3 +2779,49 @@ option.is-fin { color: var(--ok); }
 .dy-perr { color: var(--bad); display: inline-flex; gap: 4px; align-items: flex-start; }
 .dy-perr .ic { width: 14px; height: 14px; margin-top: 2px; flex: none; }
 @media (max-width: 600px) { .netbar { font-size: 12.5px; padding: 6px 10px; } .netbar .nb-more { display: none; } }
+
+/* ---------- 1.0.24 ทบทวนผู้สร้างโครงการ ---------- */
+.sy-review { display: flex; gap: 8px; align-items: flex-start; margin-top: 8px; }
+.sy-review > div { flex: 1 1 auto; min-width: 0; }
+.sy-crlist { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; }
+.sy-crlist li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.sy-crlist code { font-size: 13px; padding: 2px 6px; border-radius: 4px; background: var(--surface); border: 1px solid var(--line); word-break: break-all; }
+
+/* ---------- 1.0.24 แผนงานรายสัปดาห์จริง: หัวสัปดาห์ · % รายช่องและสะสม ---------- */
+.ax-grid tr.ax-wk th { font-size: 10.5px; font-weight: 500; color: var(--ink-3); padding: 1px 0; height: 20px; text-align: center; min-width: 18px; }
+.ax-grid th.mend, .ax-grid td.ax-cv.mend { border-right-color: var(--line-strong); }
+.ax-grid tr.ax-cvrow td { vertical-align: middle; }
+.ax-grid td.ax-cv { padding: 0 1px; text-align: center; font-size: 11px; font-variant-numeric: tabular-nums; min-width: 18px; }
+.ax-grid td.ax-cv.is-v { height: 46px; }
+.ax-grid td.ax-cv.is-v span { display: inline-block; writing-mode: vertical-rl; transform: rotate(180deg); font-size: 10px; line-height: 1.1; white-space: nowrap; }
+.ax-grid td.ax-cv.ax-cum { font-weight: 600; }
+
+/* ---------- 1.0.24 ตารางแผนงานเทียบผลงาน (หน้าแผนงาน) ---------- */
+.pva-panel .panel-head h2 { display: inline-flex; align-items: center; gap: 8px; }
+.pva-sum { font-size: 14px; color: var(--ink-2); }
+.pva-sum .is-bad { color: var(--bad); } .pva-sum .is-ok { color: var(--ok); }
+.pva-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-bottom: 8px; font-size: 13px; }
+.pva-tools .btn { margin-left: auto; }
+.pva-lg { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-2); }
+.pva-lg i { display: inline-block; width: 18px; height: 8px; border-radius: 2px; }
+.pva-lg .lg-pb { background: var(--plan); } .pva-lg .lg-ab { background: var(--actual); } .pva-lg .lg-now { background: var(--warn-soft); border: 1px solid var(--warn); }
+.pva-scroll { overflow-x: auto; }
+.pva-panel table.pva { border-collapse: collapse; font-size: 12.5px; min-width: 100%; }
+.pva-panel table.pva th, .pva-panel table.pva td { border: 1px solid var(--line); padding: 2px 4px; height: 26px; }
+.pva-panel table.pva thead th { background: var(--surface-2); font-size: 12px; font-weight: 600; text-align: center; white-space: nowrap; }
+.pva-panel table.pva col.pva-k-no { width: 36px; } .pva-panel table.pva col.pva-k-desc { width: 240px; } .pva-panel table.pva col.pva-k-w, .pva-panel table.pva col.pva-k-s { width: 64px; }
+.pva-panel table.pva td.pva-desc { max-width: 320px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pva-panel table.pva td.c { text-align: center; } .pva-panel table.pva td.r { text-align: right; font-variant-numeric: tabular-nums; }
+.pva-panel table.pva td.pva-c { position: relative; padding: 0; min-width: 18px; height: 30px; background: var(--surface); }
+.pva-panel table.pva td.pva-mend, .pva-panel table.pva th.pva-mend { border-right-color: var(--line-strong); }
+.pva-panel table.pva .pva-now { background: var(--warn-soft); }
+.pva-panel table.pva i.pva-pb { position: absolute; top: 5px; height: 9px; background: var(--plan); border-radius: 1px; }
+.pva-panel table.pva i.pva-ab { position: absolute; bottom: 5px; height: 7px; background: var(--actual); border-radius: 1px; }
+.pva-panel table.pva tfoot td { font-size: 11.5px; background: var(--surface-2); }
+.pva-panel table.pva td.pva-fl { text-align: right; font-weight: 600; white-space: nowrap; }
+.pva-panel table.pva td.pva-v { text-align: center; padding: 0 1px; font-variant-numeric: tabular-nums; min-width: 18px; }
+.pva-panel table.pva td.pva-v.is-v { height: 46px; }
+.pva-panel table.pva td.pva-v.is-v span { display: inline-block; writing-mode: vertical-rl; transform: rotate(180deg); font-size: 10.5px; line-height: 1.1; white-space: nowrap; }
+.pva-panel table.pva tr.pva-plan td.pva-v { color: var(--ink-2); font-weight: 700; }
+.pva-panel table.pva tr.pva-act td.pva-v { color: var(--actual); font-weight: 700; }
+.pva-panel table.pva td.is-bad { color: var(--bad); } .pva-panel table.pva td.is-ok { color: var(--ok); }

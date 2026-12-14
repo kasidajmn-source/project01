@@ -140,10 +140,13 @@ export function openAnnex(kind, ctx = {}) {
   // ---------- ตารางแผนงาน / ความปลอดภัย ----------
   function gridTable() {
     const c = annexCalc(a);
-    const { months, per, cols } = c;
+    const { months, cols, spans } = c;
     const isPlan = kind === 'plan';
     const years = [];
-    months.forEach((mo) => { const l = years[years.length - 1]; if (l && l.y === mo.y) l.n += per; else years.push({ y: mo.y, n: per }); });
+    months.forEach((mo, j) => { const l = years[years.length - 1]; if (l && l.y === mo.y) l.n += spans[j]; else years.push({ y: mo.y, n: spans[j] }); });
+    // 1.0.24 แถวหัวสัปดาห์: วันที่เริ่มของแต่ละช่อง (สัปดาห์จริง จันทร์–อาทิตย์)
+    const wkRow = c.per === 7 && cols.length > 0;
+    const rs = wkRow ? 3 : 2;
     const lead = isPlan ? 4 : 2;
     const rows = a.rows.map((r, i) => {
       const bars = cleanBars(r.bars);
@@ -154,17 +157,21 @@ export function openAnnex(kind, ctx = {}) {
         <td class="ax-desc"><input data-axr="desc" data-i="${i}" data-kf="d|${i}" value="${esc(r.desc)}" placeholder="${isPlan ? 'รายการงาน' : 'กิจกรรมความปลอดภัย'}" ${isPlan ? '' : 'list="ax-safety"'} aria-label="รายละเอียดแถวที่ ${i + 1}"></td>
         ${isPlan ? `<td class="r ax-val"><input data-axr="value" data-i="${i}" data-kf="v|${i}" value="${esc(hasVal ? fmt.money(r.value) : '')}" inputmode="decimal" class="r" placeholder="–" aria-label="มูลค่าแถวที่ ${i + 1}"></td>
         <td class="r ax-pct">${hasVal ? `<b class="num">${pctTxt(r2(c.pcts[i]))}</b>` : `<input data-axr="pct" data-i="${i}" data-kf="p|${i}" value="${esc(r.pct ?? '')}" inputmode="decimal" class="r" placeholder="%" aria-label="ร้อยละแถวที่ ${i + 1}">`}</td>` : ''}
-        ${cols.map((col, ci) => `<td class="axc${col.mi % 2 ? ' odd' : ''}${ci % per === per - 1 ? ' mend' : ''}" data-r="${i}" data-c="${ci}">${cellFill(bars, col).map((x) => `<i style="left:${x.l.toFixed(2)}%;width:${x.w.toFixed(2)}%"></i>`).join('')}</td>`).join('')}
+        ${cols.map((col, ci) => `<td class="axc${col.mi % 2 ? ' odd' : ''}${col.last ? ' mend' : ''}" data-r="${i}" data-c="${ci}">${cellFill(bars, col).map((x) => `<i style="left:${x.l.toFixed(2)}%;width:${x.w.toFixed(2)}%"></i>`).join('')}</td>`).join('')}
         <td><input type="date" data-axr="from" data-i="${i}" data-kf="f|${i}" value="${esc(from)}" aria-label="เริ่มแถวที่ ${i + 1}"></td>
         <td><input type="date" data-axr="to" data-i="${i}" data-kf="t|${i}" value="${esc(to)}" aria-label="สิ้นสุดแถวที่ ${i + 1}"></td>
         <td class="row-tools"><button type="button" class="icon-btn" data-axmv="${i}" data-dir="-1" aria-label="เลื่อนขึ้น">${icon('arrowUp')}</button><button type="button" class="icon-btn" data-axmv="${i}" data-dir="1" aria-label="เลื่อนลง">${icon('arrowDown')}</button><button type="button" class="icon-btn danger" data-axdel="${i}" aria-label="ลบแถว">${icon('trash')}</button></td>
       </tr>`;
     }).join('');
-    const monthsRow = (vals, fmtV, cls = '') => months.map((mo, j) => `<td class="r num ${cls}" colspan="${per}">${fmtV(vals[j])}</td>`).join('');
+    const monthsRow = (vals, fmtV, cls = '') => months.map((mo, j) => `<td class="r num ${cls}" colspan="${spans[j]}">${fmtV(vals[j])}</td>`).join('');
+    // 1.0.24 % รายช่องและสะสม ซอยตามช่องของบาร์ (ตัวเลขแนวตั้งเมื่อช่องแคบ)
+    const vert = cols.length > 20;
+    const colsRow = (vals, cls = '') => cols.map((col, k) => `<td class="ax-cv${vert ? ' is-v' : ''}${col.last ? ' mend' : ''} ${cls}" title="${esc(`${fmt.date(col.start)} – ${fmt.date(col.end)}: ${vals[k] ? pctTxt(vals[k]) : 0}%`)}"><span>${vals[k] ? pctTxt(vals[k]) : ''}</span></td>`).join('');
+    const unit = c.per === 7 || c.per === 4 ? 'แต่ละสัปดาห์' : c.per === 2 ? 'แต่ละครึ่งเดือน' : 'แต่ละเดือน';
     const foot = isPlan ? `<tfoot>
         <tr><td colspan="${lead}" class="r">ราคางานแต่ละเดือน (บาท)</td>${monthsRow(c.amount, (v) => (v ? fmt.money(v) : ''), 'ax-amt')}<td colspan="3"></td></tr>
-        <tr><td colspan="${lead}" class="r">% ผลงานที่คาดหมาย แต่ละเดือน</td>${monthsRow(c.mon, (v) => (v ? pctTxt(v) : ''))}<td colspan="3"></td></tr>
-        <tr><td colspan="${lead}" class="r">% สะสม</td>${monthsRow(c.cum, (v) => (v ? pctTxt(v) : ''), 'ax-cum')}<td colspan="3"></td></tr>
+        <tr class="ax-cvrow"><td colspan="${lead}" class="r">% ผลงานที่คาดหมาย ${unit}</td>${colsRow(c.col)}<td colspan="3"></td></tr>
+        <tr class="ax-cvrow"><td colspan="${lead}" class="r">% สะสม</td>${colsRow(c.colCum, 'ax-cum')}<td colspan="3"></td></tr>
       </tfoot>` : '';
     const warn = [];
     if (isPlan && a.rows.length && Math.abs(c.total - 100) > 0.01) warn.push(`ร้อยละรวม ${pctTxt(c.total)}% (ควรเป็น 100%) — ใส่มูลค่าทุกแถว หรือแก้ร้อยละที่กรอกเอง`);
@@ -176,14 +183,15 @@ export function openAnnex(kind, ctx = {}) {
         <span class="ax-step"><button type="button" class="btn btn-sm" data-ax-act="m-" data-end="from" title="เพิ่มเดือนก่อนหน้า">+ เดือน</button><button type="button" class="btn btn-sm btn-ghost" data-ax-act="m+" data-end="from" title="ตัดเดือนแรกออก"${months.length < 2 ? ' disabled' : ''}>− เดือน</button></span>
         <label class="field field-inline"><span>เดือนสุดท้าย</span><input type="month" data-ax="tl.to" data-kf="tl.to" value="${esc(a.tl.to)}"></label>
         <span class="ax-step"><button type="button" class="btn btn-sm btn-ghost" data-ax-act="m-" data-end="to" title="ตัดเดือนสุดท้ายออก"${months.length < 2 ? ' disabled' : ''}>− เดือน</button><button type="button" class="btn btn-sm" data-ax-act="m+" data-end="to" title="เพิ่มเดือนถัดไป"${months.length >= 48 ? ' disabled' : ''}>+ เดือน</button></span>
-        <label class="field field-inline"><span>ช่องย่อย</span><select data-ax="tl.per" data-kf="tl.per">${[[0, 'อัตโนมัติ'], [1, 'เดือนละ 1 ช่อง'], [2, 'ครึ่งเดือน'], [4, 'รายสัปดาห์']].map(([v, l]) => `<option value="${v}"${+a.tl.per === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
-        <span class="muted small">${months.length} เดือน</span>
+        <label class="field field-inline"><span>ช่องย่อย</span><select data-ax="tl.per" data-kf="tl.per">${[[0, 'อัตโนมัติ'], [1, 'เดือนละ 1 ช่อง'], [2, 'ครึ่งเดือน'], [4, 'รายสัปดาห์'], [7, 'สัปดาห์จริง (เดือนละ 4–5 ช่อง)']].map(([v, l]) => `<option value="${v}"${+a.tl.per === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+        <span class="muted small">${months.length} เดือน · ${cols.length} ช่อง${+a.tl.per ? '' : ` (อัตโนมัติ: ${c.per === 4 ? 'รายสัปดาห์' : c.per === 2 ? 'ครึ่งเดือน' : 'เดือนละ 1 ช่อง'})`}</span>
       </div>
-      <p class="hint ax-how">${icon('edit')}<span><b>ลากบนช่องเดือน</b>เพื่อวาดบาร์ · เริ่มลากบนบาร์เดิมเพื่อลบช่วงนั้น · ใส่วันที่เริ่ม–สิ้นสุดเพื่อความแม่นยำ — บาร์ยาวตามจำนวนวันจริง${isPlan ? ' และ % รายเดือนกระจายตามความยาวบาร์ · ร้อยละของงาน = มูลค่าแถว ÷ มูลค่ารวม' : ''}</span></p>
+      <p class="hint ax-how">${icon('edit')}<span><b>ลากบนช่องเดือน</b>เพื่อวาดบาร์ · เริ่มลากบนบาร์เดิมเพื่อลบช่วงนั้น · ใส่วันที่เริ่ม–สิ้นสุดเพื่อความแม่นยำ — บาร์ยาวตามจำนวนวันจริง${isPlan ? ` และ % รายช่อง/สะสมกระจายตามความยาวบาร์ · ร้อยละของงาน = มูลค่าแถว ÷ มูลค่ารวม` : ''}${c.per === 7 ? ' · ตัวเลขใต้ชื่อเดือน = วันที่เริ่มของสัปดาห์ (จันทร์–อาทิตย์)' : ''}</span></p>
       <div class="ax-gwrap table-wrap"><table class="ax-grid${isPlan ? ' is-plan' : ''}">
-        <thead><tr><th rowspan="2" class="ax-no">ที่</th><th rowspan="2">รายละเอียด</th>${isPlan ? '<th rowspan="2" class="r">มูลค่า (บาท)</th><th rowspan="2" class="r">ร้อยละ<br>ของงาน</th>' : ''}
-          ${years.map((x) => `<th colspan="${x.n}" class="ax-y">${x.y + 543}</th>`).join('') || '<th></th>'}<th rowspan="2">เริ่ม</th><th rowspan="2">สิ้นสุด</th><th rowspan="2"></th></tr>
-          <tr>${months.map((mo) => `<th colspan="${per}" class="ax-m">${SHORT_M[mo.m - 1]}</th>`).join('') || '<th></th>'}</tr></thead>
+        <thead><tr><th rowspan="${rs}" class="ax-no">ที่</th><th rowspan="${rs}">รายละเอียด</th>${isPlan ? `<th rowspan="${rs}" class="r">มูลค่า (บาท)</th><th rowspan="${rs}" class="r">ร้อยละ<br>ของงาน</th>` : ''}
+          ${years.map((x) => `<th colspan="${x.n}" class="ax-y">${x.y + 543}</th>`).join('') || '<th></th>'}<th rowspan="${rs}">เริ่ม</th><th rowspan="${rs}">สิ้นสุด</th><th rowspan="${rs}"></th></tr>
+          <tr>${months.map((mo, j) => `<th colspan="${spans[j]}" class="ax-m">${SHORT_M[mo.m - 1]}</th>`).join('') || '<th></th>'}</tr>
+          ${wkRow ? `<tr class="ax-wk">${cols.map((col) => `<th class="${col.last ? 'mend' : ''}" title="${esc(`${SHORT_M[cols.length && months[col.mi] ? months[col.mi].m - 1 : 0]} สัปดาห์ที่ ${col.wk}: ${fmt.date(col.start)} – ${fmt.date(col.end)}`)}">${+col.start.slice(8, 10)}</th>`).join('')}</tr>` : ''}</thead>
         <tbody>${rows || `<tr><td colspan="${lead + cols.length + 3}" class="muted c">ยังไม่มีแถว — กด "เพิ่มแถว"</td></tr>`}</tbody>
         ${foot}
       </table></div>
