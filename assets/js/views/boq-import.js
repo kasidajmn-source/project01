@@ -1,131 +1,39 @@
 // นำเข้า BOQ จาก Excel / CSV / วางจาก Excel พร้อมจับคู่คอลัมน์อัตโนมัติ (รองรับรูปแบบ ปร.4)
 import { openModal, esc, icon, toast, fmt, uid } from '../ui.js';
 import { readTableFile, parseDelimited } from '../excel.js';
+import { FIELDS, colName, detectHeader, labels, autoMap, convert, bestSheet } from '../boq-parse.js';
 import { num } from '../calc.js';
 
-const FIELDS = [
-  ['group', 'หมวดงาน', (l) => /หมวด|group|section/i.test(l)],
-  ['no', 'ลำดับ', (l) => /^(ลำดับ|ลำดับที่|ที่|no\.?|item)(\s|$)/i.test(l)],
-  ['desc', 'รายการ', (l) => /รายการ|รายละเอียด|description/i.test(l)],
-  ['unit', 'หน่วย', (l) => /^(หน่วย|unit)(\s|$)/i.test(l)],
-  ['qty', 'ปริมาณ', (l) => /จำนวน|ปริมาณ|qty|quantity/i.test(l) && !/เงิน|amount|ราคา/i.test(l)],
-  ['mat', 'ค่าวัสดุ/หน่วย', (l) => /วัสดุ|material/i.test(l) && !/จำนวนเงิน|amount|^รวม/i.test(l)],
-  ['labor', 'ค่าแรง/หน่วย', (l) => /แรง|labou?r/i.test(l) && !/จำนวนเงิน|amount|^รวม/i.test(l)],
-  ['price', 'ราคารวม/หน่วย', (l) => /ราคาต่อหน่วย|หน่วยละ|unit\s*price|ราคา\/หน่วย/i.test(l) && !/วัสดุ|แรง/i.test(l)],
-];
-const KEYWORDS = /ลำดับ|รายการ|หน่วย|จำนวน|ปริมาณ|วัสดุ|แรง|ราคา|description|qty|unit|item/i;
-const colName = (i) => { let s = ''; i++; while (i > 0) { const m = (i - 1) % 26; s = String.fromCharCode(65 + m) + s; i = Math.floor((i - 1) / 26); } return s; };
-
-function detectHeader(rows) {
-  let best = 0, bestScore = 0;
-  for (let r = 0; r < Math.min(rows.length, 40); r++) {
-    const score = rows[r].filter((c) => typeof c === 'string' && KEYWORDS.test(c)).length;
-    if (score > bestScore) { best = r; bestScore = score; }
+/** 1.0.26 ยอดรวมที่พิมพ์ไว้ในไฟล์ (แถว "รวม…" ตัวเลขมากที่สุด) — ใช้ตรวจว่าอ่านตัวเลขครบ */
+function fileTotal(rows) {
+  let best = 0;
+  for (const r of rows) {
+    if (!r.some((c) => /^\s*(รวม|ยอดรวม|total)/i.test(String(c ?? '')))) continue;
+    for (const c of r) { const v = num(c); if (v > best && /\d/.test(String(c))) best = v; }
   }
-  const next = rows[best + 1] || [];
-  const twoRow = next.some((c) => typeof c === 'string' && /ต่อหน่วย|หน่วยละ|จำนวนเงิน|ราคา/.test(c))
-    && next.filter((c) => typeof c === 'number').length < 2;
-  return { headerRow: best, twoRow };
-}
-
-function labels(rows, h, twoRow) {
-  const top = rows[h] || [], sec = twoRow ? (rows[h + 1] || []) : [];
-  const width = Math.max(...rows.slice(h, h + 30).map((r) => r.length), 1);
-  const out = [];
-  let last = '';
-  for (let c = 0; c < width; c++) {
-    let t = String(top[c] ?? '').replace(/\s+/g, ' ').trim();
-    if (!t && twoRow && String(sec[c] ?? '').trim()) t = last; else if (t) last = t;
-    const s = String(sec[c] ?? '').replace(/\s+/g, ' ').trim();
-    out.push([t, s].filter(Boolean).join(' '));
-  }
-  return out;
-}
-
-function guessMap(labs) {
-  const map = {}, used = new Set();
-  for (const [f, , test] of FIELDS) {
-    const i = labs.findIndex((l, k) => !used.has(k) && l && test(l));
-    if (i >= 0) { map[f] = i; used.add(i); }
-  }
-  return map;
-}
-
-function convert(rows, cfg) {
-  const { map, headerRow, twoRow, groupRows, skipTotals } = cfg;
-  const start = headerRow + (twoRow ? 2 : 1);
-  const get = (r, f) => (map[f] == null || map[f] === -1 ? '' : r[map[f]]);
-  const items = [];
-  let group = '';
-  // 1.0.11: หัวข้อหลายระดับตามเลขลำดับ (เช่น 3 หมวดสถาปัตยกรรม › 3.1 งานผนัง › 3.1.1 …) — รายการ 3.4 กลับไปอยู่ใต้หมวด 3 ถูกต้อง
-  const heads = new Map();
-  const numKey = (v) => { const t = String(v ?? '').trim().replace(/\.$/, ''); return /^\d+(\.\d+)*$/.test(t) ? t : ''; };
-  const pathOf = (no) => {
-    const parts = no.split('.');
-    const names = [];
-    for (let i = 1; i < parts.length; i++) { const h = heads.get(parts.slice(0, i).join('.')); if (h) names.push(h); }
-    return names.join(' › ');
-  };
-  for (const r of rows.slice(start)) {
-    const desc = String(get(r, 'desc') ?? '').replace(/\s+/g, ' ').trim();
-    const qtyRaw = get(r, 'qty');
-    const qty = num(qtyRaw);
-    const mat = num(get(r, 'mat')), labor = num(get(r, 'labor')), price = num(get(r, 'price'));
-    if (!desc && !qty) continue;
-    if (skipTotals && /^(รวม|ยอดรวม|total|sum)/i.test(desc)) continue;
-    if (groupRows && desc && !qty && !mat && !labor && !price) {
-      const k = numKey(get(r, 'no'));
-      if (k) { [...heads.keys()].forEach((x) => { if (x === k || x.startsWith(`${k}.`)) heads.delete(x); }); heads.set(k, desc); group = pathOf(`${k}.x`) || desc; } else group = desc;
-      continue;
-    }
-    const g = String(get(r, 'group') ?? '').trim();
-    const k = numKey(get(r, 'no'));
-    const byNo = k && heads.size ? pathOf(k) : '';
-    items.push({
-      id: uid('B'),
-      group: g || byNo || group,
-      no: String(get(r, 'no') ?? '').trim(),
-      desc, unit: String(get(r, 'unit') ?? '').trim(),
-      qty, mat: map.mat != null && map.mat !== -1 ? mat : price, labor: map.labor != null && map.labor !== -1 ? labor : 0,
-      weight: '',
-    });
-  }
-  return items;
-}
-
-/** 1.0.11: เลือกชีตที่อ่านรายการได้มากที่สุด (ไฟล์ราคากลางมักมี ปร.5 เป็นชีตแรก) — ชื่อ ปร.4/BOQ ได้ก่อนเมื่อเท่ากัน */
-function bestSheet(sheets) {
-  let best = 0, score = -1;
-  sheets.forEach((s, i) => {
-    let n = 0;
-    try {
-      const { headerRow, twoRow } = detectHeader(s.rows);
-      n = convert(s.rows, { headerRow, twoRow, groupRows: true, skipTotals: true, map: guessMap(labels(s.rows, headerRow, twoRow)) }).filter((x) => x.qty > 0).length;
-    } catch { n = 0; }
-    const sc = n * 10 + (/ปร\.?\s*4|boq/i.test(s.name) ? 5 : 0);
-    if (sc > score) { score = sc; best = i; }
-  });
   return best;
 }
 
 export function openBoqImport({ mode = 'file', onDone }) {
-  let sheets = null, sheetIdx = 0, cfg = null;
+  let sheets = null, sheetIdx = 0, cfg = null, pdfInfo = null, abort = null;
   const m = openModal({ title: 'นำเข้ารายการ BOQ', size: 'xl', body: '<div id="bi"></div>' });
   const root = m.el.querySelector('#bi');
 
   const stepSource = () => {
     root.innerHTML = `
       <div class="seg" role="tablist">
-        <button class="${mode === 'file' ? 'is-on' : ''}" data-mode="file">${icon('upload')}ไฟล์ Excel / CSV</button>
+        <button class="${mode === 'file' ? 'is-on' : ''}" data-mode="file">${icon('upload')}ไฟล์ Excel / CSV / PDF</button>
         <button class="${mode === 'paste' ? 'is-on' : ''}" data-mode="paste">${icon('paste')}วางจาก Excel</button>
       </div>
       ${mode === 'file' ? `
         <label class="drop" id="bi-drop">
           ${icon('upload')}
           <b>ลากไฟล์มาวางที่นี่ หรือคลิกเพื่อเลือกไฟล์</b>
-          <span>รองรับ .xlsx .xls .csv — แบบฟอร์ม ปร.4 ที่มีหัวตาราง 2 แถวก็ได้</span>
-          <input type="file" accept=".xlsx,.xls,.xlsm,.csv,.tsv,.txt" hidden>
+          <span>รองรับ .xlsx .xls .csv และ <b>.pdf</b> — แบบฟอร์ม ปร.4 ที่มีหัวตาราง 2 แถวก็ได้</span>
+          <input type="file" accept=".xlsx,.xls,.xlsm,.csv,.tsv,.txt,.pdf,application/pdf" hidden>
         </label>
+        <div class="bi-prog" id="bi-prog" hidden><div class="bi-prog-bar"><i style="width:0%"></i></div><span class="bi-prog-t" role="status" aria-live="polite"></span><button type="button" class="btn btn-sm" data-act="cancel">ยกเลิก</button></div>
+        <p class="hint">${icon('help')}PDF: ไฟล์ที่บันทึกจาก Excel/Word อ่านได้แม่นยำ · ไฟล์สแกนใช้ OCR อ่านในเครื่องนี้ (หน้าละประมาณ 10–20 วินาที) ตัวเลขส่วนใหญ่ถูกต้องแต่คำไทยอาจผิดบ้าง — ตรวจในตัวอย่างและแก้ได้หลังนำเข้า</p>
         <p class="hint">ยังไม่มีไฟล์? ดาวน์โหลด <a class="link" href="templates/BOQ_template.csv" download>แม่แบบ BOQ (CSV)</a> ไปกรอกแล้วนำเข้า</p>`
       : `
         <label class="field"><span>คัดลอกตาราง BOQ จาก Excel (รวมแถวหัวตาราง) แล้ววางที่นี่</span>
@@ -134,11 +42,29 @@ export function openBoqImport({ mode = 'file', onDone }) {
     root.querySelectorAll('[data-mode]').forEach((b) => b.addEventListener('click', () => { mode = b.dataset.mode; stepSource(); }));
     if (mode === 'file') {
       const drop = root.querySelector('#bi-drop'), input = drop.querySelector('input');
+      const prog = root.querySelector('#bi-prog');
       const take = async (file) => {
         if (!file) return;
         drop.classList.add('is-busy');
-        try { sheets = (await readTableFile(file)).sheets; sheetIdx = bestSheet(sheets); prepare(); stepMap(); }
-        catch (e) { toast(e.message, 'bad', 6000); drop.classList.remove('is-busy'); }
+        pdfInfo = null;
+        try {
+          if (/\.pdf$/i.test(file.name) || file.type === 'application/pdf') {
+            // 1.0.26 PDF: อ่านข้อความ/OCR ในเครื่อง พร้อมแถบความคืบหน้าและปุ่มยกเลิก
+            const { readPdfTable } = await import('../pdf-import.js');
+            abort = new AbortController();
+            prog.hidden = false; drop.hidden = true;
+            prog.querySelector('[data-act="cancel"]').onclick = () => abort?.abort();
+            const res = await readPdfTable(file, { signal: abort.signal, onProgress: (t, f) => { prog.querySelector('.bi-prog-t').textContent = t; prog.querySelector('i').style.width = `${Math.round(f * 100)}%`; } });
+            if (res.rows.length < 2) throw new Error('ไม่พบตารางในไฟล์ PDF นี้');
+            pdfInfo = { ...res, name: file.name, total: fileTotal(res.rows) };
+            sheets = [{ name: `${file.name} (${res.pages} หน้า${res.ocrPages.length ? ` · OCR ${res.ocrPages.length} หน้า` : ''})`, rows: res.rows }];
+            sheetIdx = 0;
+          } else { sheets = (await readTableFile(file)).sheets; sheetIdx = bestSheet(sheets); }
+          prepare(); stepMap();
+        } catch (e) {
+          if (e.name === 'AbortError') toast('ยกเลิกการอ่าน PDF แล้ว'); else toast(e.message, 'bad', 8000);
+          drop.classList.remove('is-busy'); drop.hidden = false; if (prog) prog.hidden = true;
+        } finally { abort = null; }
       };
       input.addEventListener('change', () => take(input.files[0]));
       drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('is-over'); });
@@ -156,13 +82,13 @@ export function openBoqImport({ mode = 'file', onDone }) {
   const prepare = () => {
     const rows = sheets[sheetIdx].rows;
     const { headerRow, twoRow } = detectHeader(rows);
-    cfg = { headerRow, twoRow, groupRows: true, skipTotals: true, how: 'replace', map: guessMap(labels(rows, headerRow, twoRow)) };
+    cfg = { headerRow, twoRow, groupRows: true, skipTotals: true, how: 'replace', map: autoMap(rows, headerRow, twoRow) };
   };
 
   const stepMap = () => {
     const rows = sheets[sheetIdx].rows;
     const labs = labels(rows, cfg.headerRow, cfg.twoRow);
-    const items = convert(rows, cfg);
+    const items = convert(rows, cfg).map((x) => ({ id: uid('B'), ...x }));
     const total = items.reduce((s, i) => s + i.qty * (i.mat + i.labor), 0);
     const opt = (f) => `<option value="-1">— ไม่ใช้ —</option>${labs.map((l, i) => `<option value="${i}" ${cfg.map[f] === i ? 'selected' : ''}>${colName(i)}${l ? `: ${esc(l.slice(0, 40))}` : ''}</option>`).join('')}`;
     root.innerHTML = `
@@ -176,11 +102,12 @@ export function openBoqImport({ mode = 'file', onDone }) {
       <h3 class="sub-h">จับคู่คอลัมน์</h3>
       <div class="bi-map">${FIELDS.map(([f, label]) => `<label class="field"><span>${label}</span><select data-map="${f}">${opt(f)}</select></label>`).join('')}</div>
       ${cfg.map.price != null && cfg.map.price !== -1 && (cfg.map.mat == null || cfg.map.mat === -1) ? '<p class="hint">ไม่มีคอลัมน์ค่าวัสดุ — ราคารวมต่อหน่วยจะถูกใส่ในช่องค่าวัสดุ และค่าแรงเป็น 0</p>' : ''}
+      ${pdfInfo ? pdfNote(pdfInfo, total) : ''}
       <h3 class="sub-h">ตัวอย่างผลการนำเข้า <small>${items.length} รายการ <span class="sep"></span> ยอดรวม ${fmt.money(total)} บาท</small></h3>
       <div class="table-wrap bi-prev">
         <table class="boq"><thead><tr><th>หมวดงาน</th><th>ลำดับ</th><th>รายการ</th><th>หน่วย</th><th class="r">ปริมาณ</th><th class="r">ค่าวัสดุ</th><th class="r">ค่าแรง</th></tr></thead>
-        <tbody>${items.slice(0, 14).map((i) => `<tr><td>${esc(i.group)}</td><td>${esc(i.no)}</td><td class="c-desc">${esc(i.desc)}</td><td>${esc(i.unit)}</td><td class="r num">${fmt.num(i.qty)}</td><td class="r num">${fmt.money(i.mat)}</td><td class="r num">${fmt.money(i.labor)}</td></tr>`).join('')}
-        ${items.length > 14 ? `<tr><td colspan="7" class="muted">… และอีก ${items.length - 14} รายการ</td></tr>` : ''}
+        <tbody>${items.slice(0, pdfInfo ? 300 : 14).map((i) => `<tr><td>${esc(i.group)}</td><td>${esc(i.no)}</td><td class="c-desc">${esc(i.desc)}</td><td>${esc(i.unit)}</td><td class="r num">${fmt.num(i.qty)}</td><td class="r num">${fmt.money(i.mat)}</td><td class="r num">${fmt.money(i.labor)}</td></tr>`).join('')}
+        ${items.length > (pdfInfo ? 300 : 14) ? `<tr><td colspan="7" class="muted">… และอีก ${items.length - (pdfInfo ? 300 : 14)} รายการ</td></tr>` : ''}
         ${!items.length ? '<tr><td colspan="7" class="muted">ไม่พบรายการ — ตรวจสอบแถวหัวตารางและการจับคู่คอลัมน์ "รายการ" กับ "ปริมาณ"</td></tr>' : ''}</tbody></table>
       </div>
       <div class="bi-foot">
@@ -195,13 +122,13 @@ export function openBoqImport({ mode = 'file', onDone }) {
     root.querySelector('[data-c="sheet"]')?.addEventListener('change', (e) => { sheetIdx = +e.target.value; prepare(); stepMap(); });
     root.querySelector('[data-c="headerRow"]').addEventListener('change', (e) => {
       cfg.headerRow = Math.max(0, (+e.target.value || 1) - 1);
-      cfg.map = guessMap(labels(rows, cfg.headerRow, cfg.twoRow));
+      cfg.map = autoMap(rows, cfg.headerRow, cfg.twoRow);
       stepMap();
     });
     for (const k of ['twoRow', 'groupRows', 'skipTotals']) {
       root.querySelector(`[data-c="${k}"]`).addEventListener('change', (e) => {
         cfg[k] = e.target.checked;
-        if (k === 'twoRow') cfg.map = guessMap(labels(rows, cfg.headerRow, cfg.twoRow));
+        if (k === 'twoRow') cfg.map = autoMap(rows, cfg.headerRow, cfg.twoRow);
         stepMap();
       });
     }
@@ -211,5 +138,14 @@ export function openBoqImport({ mode = 'file', onDone }) {
     root.querySelector('[data-act="ok"]').addEventListener('click', () => { m.close(); onDone(items, cfg.how); });
   };
 
+  // ผลอ่าน PDF: บอกว่าใช้ OCR หน้าไหน · ตรวจยอดรวมกับยอดที่พิมพ์ในไฟล์ · เตือนให้ตรวจคำไทย
+  const pdfNote = (x, total) => {
+    const diff = x.total ? Math.abs(total - x.total) / x.total : null;
+    const ok = diff != null && diff < 0.005;
+    return `<div class="notice ${diff == null ? '' : ok ? 'notice-ok' : 'notice-warn'} bi-pdf">${icon(ok ? 'check' : 'alert')}<div>
+      <b>อ่านจาก PDF ${x.pages} หน้า</b>${x.ocrPages.length ? ` — ใช้ OCR ${x.ocrPages.length === x.pages ? 'ทุกหน้า' : `หน้า ${x.ocrPages.join(', ')}`}` : ' (อ่านข้อความในไฟล์)'}${x.truncated ? ` · ไฟล์มี ${x.truncated} หน้า อ่านเฉพาะ 30 หน้าแรก` : ''}
+      ${diff != null ? `<br>ยอดรวมที่อ่านได้ ${fmt.money(total)} บาท · ยอดรวมในไฟล์ ${fmt.money(x.total)} บาท — ${ok ? '<b>ตรงกัน</b>' : `<b>ต่างกัน ${fmt.money(Math.abs(total - x.total))} บาท</b> ตรวจตัวเลขในตารางด้านล่าง หรือแก้หลังนำเข้า`}` : ''}
+      <br><small>${x.ocrPages.length ? 'OCR อ่านตัวเลขได้ดี แต่คำไทยอาจผิดหรือขาดวรรณยุกต์ ' : ''}${x.bad ? `มีอักขระที่ถอดไม่ได้ ${x.bad} จุด (มักเป็นวรรณยุกต์) ` : ''}— ตรวจทานรายการแล้วแก้ไขได้ที่ตาราง BOQ หลังนำเข้า</small></div></div>`;
+  };
   stepSource();
 }

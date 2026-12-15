@@ -282,7 +282,7 @@ function renderView(el, ctx) {
       text: noBoq
         ? `โครงการนี้คิดความคืบหน้าแบบ "${esc(METHODS[p.progressMethod].label)}" จึงไม่จำเป็นต้องมี BOQ แต่ใส่ไว้เพื่ออ้างอิงได้`
         : 'ใส่รายการตามใบแจ้งปริมาณงาน (ปร.4) เพื่อให้ระบบคำนวณเปอร์เซ็นต์ความคืบหน้าจากมูลค่างาน',
-      actions: canEdit ? `<button class="btn btn-primary" data-act="import">${icon('upload')}นำเข้าจาก Excel / CSV</button>
+      actions: canEdit ? `<button class="btn btn-primary" data-act="import">${icon('upload')}นำเข้าจาก Excel / CSV / PDF</button>
                 <button class="btn" data-act="paste">${icon('paste')}วางจาก Excel</button>
                 <button class="btn" data-act="edit">${icon('edit')}พิมพ์รายการเอง</button>` : '',
     })}</section>`;

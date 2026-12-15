@@ -4,6 +4,7 @@ import { STATUS, STATUS_ORDER } from '../calc.js';
 import { esc, icon, emptyState, debounce } from '../ui.js';
 import { projectRow, pageHead } from './common.js';
 import { openProjectForm } from './project-form.js';
+import { roleRequestReady, openRoleRequest } from './myaccess.js';
 
 const state = { q: '', type: '', status: '', sort: 'status', group: true };
 
@@ -45,7 +46,9 @@ export function renderProjects(el) {
     r = r.sort((x, y) => cmp(x, y) || x.p.name.localeCompare(y.p.name, 'th'));
     if (!rows.length) {
       const can = store.me.canCreate;
-      list.innerHTML = `<section class="panel">${emptyState({ ic: 'grid', title: can ? 'ยังไม่มีโครงการ' : 'ยังไม่มีโครงการที่คุณเป็นสมาชิก', text: can ? 'เริ่มจากสร้างโครงการแรก' : `ให้เจ้าของโครงการเพิ่มอีเมล ${esc(store.me.email)} เป็นสมาชิก`, actions: can ? `<button class="btn btn-primary" data-act="new2">${icon('plus')}สร้างโครงการ</button>` : '' })}</section>`;
+      const askRole = !can && roleRequestReady(); // 1.0.26 ขอเข้าร่วมโครงการจากหน้านี้ได้เลย
+      list.innerHTML = `<section class="panel">${emptyState({ ic: 'grid', title: can ? 'ยังไม่มีโครงการ' : 'ยังไม่มีโครงการที่คุณเป็นสมาชิก', text: can ? 'เริ่มจากสร้างโครงการแรก' : askRole ? 'ขอเข้าร่วมโครงการ (เจ้าของโครงการอนุมัติ) หรือให้เจ้าของโครงการเพิ่มอีเมลของคุณเป็นสมาชิก' : `ให้เจ้าของโครงการเพิ่มอีเมล ${esc(store.me.email)} เป็นสมาชิก`, actions: can ? `<button class="btn btn-primary" data-act="new2">${icon('plus')}สร้างโครงการ</button>` : askRole ? `<button class="btn btn-primary" data-act="ask-role">${icon('plus')}ขอเข้าร่วมโครงการ / ขอสิทธิ์</button>` : '' })}</section>`;
+      list.querySelector('[data-act="ask-role"]')?.addEventListener('click', () => openRoleRequest({ role: 'viewer' }));
       list.querySelector('[data-act="new2"]')?.addEventListener('click', openProjectForm);
       return;
     }

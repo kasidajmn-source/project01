@@ -44,3 +44,19 @@ test('แผนรวมจากตารางงานอยู่ระห�
   }
   assert.equal(C.schedulePlan(p, items, '2027-12-31'), 1);
 });
+
+test('1.0.25 weeklyCurve: เดือนปัจจุบัน = ณ วันที่รายงาน · ผลงานหลังวันที่รายงานว่าง · แผนถึง 100% ที่ท้ายแผน', () => {
+  const p = { startDate: '2026-09-01', endDate: '2027-02-28', planMode: 'scurve', progressMethod: 'boq_value' };
+  const items = [{ id: 'a', group: 'G1', qty: 10, mat: 100, labor: 0, ps: 1, pe: 40 }, { id: 'b', group: 'G2', qty: 5, mat: 400, labor: 0, ps: 30, pe: 170 }];
+  const ups = [{ date: '2026-10-01', entries: { a: 10 } }, { date: '2026-12-10', entries: { b: 1 } }, { date: '2026-12-20', entries: { b: 4 } }];
+  const cv = C.weeklyCurve(p, items, ups, '2026-12-14');
+  assert.equal(cv.scheduled, true);
+  assert.equal(cv.actual, 46.67, 'ไม่นับบันทึกหลังวันที่รายงาน');
+  const cur = cv.months.find((m) => m.now);
+  assert.deepEqual([cur.ym, cur.end, cur.actual], ['2026-12', '2026-12-14', 46.67]);
+  assert.equal(cv.months[cv.months.length - 1].plan, 100);
+  assert.ok(cv.grid.every((g) => (g.date > '2026-12-14') === (g.actual == null)));
+  assert.ok(cv.grid.some((g) => g.date === '2026-12-14'));
+  assert.equal(Math.round(cv.groups.reduce((s, g) => s + g.w, 0)), 100);
+  assert.equal(C.weeklyCurve({ startDate: '', endDate: '' }, [], [], '2026-12-14'), null);
+});

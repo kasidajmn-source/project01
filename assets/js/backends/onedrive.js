@@ -693,12 +693,14 @@ export const odBackend = {
     return res;
   },
 
-  async sendMail({ to, subject, html, kind, attachments }) {
+  async sendMail({ to, subject, html, kind, attachments, images }) {
     const rcpt = (list) => list.map((address) => ({ emailAddress: { address } }));
     const message = { subject, body: { contentType: 'HTML', content: html } };
     // 1.0.22 ไฟล์แนบที่เป็นข้อความ (invite.ics ของการประชุม)
     const b64 = (str) => { const u = new TextEncoder().encode(String(str || '')); let bin = ''; for (let i = 0; i < u.length; i += 0x8000) bin += String.fromCharCode(...u.subarray(i, i + 0x8000)); return btoa(bin); };
     if (Array.isArray(attachments) && attachments.length) message.attachments = attachments.slice(0, 3).map((x) => ({ '@odata.type': '#microsoft.graph.fileAttachment', name: x.name || 'file.txt', contentType: x.mime || 'text/plain', contentBytes: b64(x.content) }));
+    // 1.0.25 รูปในเนื้ออีเมล (S-Curve / รูปถ่ายประจำสัปดาห์) — ไฟล์แนบแบบ inline อ้างด้วย cid
+    if (Array.isArray(images) && images.length) message.attachments = (message.attachments || []).concat(images.slice(0, 12).map((x) => ({ '@odata.type': '#microsoft.graph.fileAttachment', name: x.name || `${x.cid}.png`, contentType: x.mime || 'image/png', contentBytes: x.base64, isInline: true, contentId: x.cid })));
     if (kind === 'info' && to.length > 1) message.bccRecipients = rcpt(to);
     else message.toRecipients = rcpt(to);
     await gfetch('/me/sendMail', { method: 'POST', body: { message, saveToSentItems: false } });

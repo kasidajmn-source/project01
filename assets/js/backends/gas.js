@@ -71,6 +71,10 @@ export const gasBackend = {
   requestAccess: (ticket, request) => api('requestAccess', { ticket, request }),
   accessInfo: (id, atok) => api('accessInfo', { id, atok }),
   decideAccess: ({ id, decision, reason = '', atok = '' }) => api('decideAccess', { id, decision, reason, ...(atok ? { atok } : {}) }),
+  // ---------- 1.0.26 ขอสิทธิ์/เปลี่ยนบทบาทหลังเข้าสู่ระบบ ----------
+  accessOptions: () => api('accessOptions'),
+  requestRole: (request) => api('requestRole', { request }),
+  cancelAccess: (id) => api('cancelAccess', { id }),
   async logout() {
     try { if (conf.token) await api('logout', {}, { timeout: 15000 }); } catch { /* ignore */ }
     conf.token = '';

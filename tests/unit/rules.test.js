@@ -101,3 +101,72 @@ test('1.0.24 คำขอสิทธิ์: คนในแผนก = ผู�
   assert.equal(R.canDecideAccess({ email: 'admin@egat.co.th', isAdmin: true }, { role: 'supervisor', projectId: '' }, null), true);
   assert.equal(R.accessBy({ role: 'dept' }), 'admin');
 });
+
+test('1.0.25 รูปถ่ายในรายงานประจำสัปดาห์: เฉพาะในสัปดาห์ · กระจายตามวัน (ใหม่ก่อน) · ไม่เกินจำนวนที่กำหนด · รูปที่ไม่ได้ถูกแทนด้วยข้อความ', () => {
+  const files = [];
+  const daily = [];
+  ['2026-12-08', '2026-12-10', '2026-12-12', '2026-12-01'].forEach((date, i) => {
+    const ids = [0, 1, 2].map((k) => { const id = `F${i}${k}`; files.push({ id, projectId: 'P', mime: 'image/jpeg', driveId: `d${id}` }); return id; });
+    daily.push({ id: `D${i}`, projectId: 'P', date, files: ids.concat(['nope']), captions: { [ids[0]]: `cap${i}` } });
+  });
+  files.push({ id: 'PDF', projectId: 'P', mime: 'application/pdf', driveId: 'x' });
+  daily[0].files.push('PDF');
+  files.push({ id: 'U1', projectId: 'P', mime: 'image/png', driveId: 'u', updateId: 'UP1', note: 'จากบันทึกความคืบหน้า' });
+  const r = R.weeklyPhotos(daily, [{ id: 'UP1', projectId: 'P', date: '2026-12-13' }], files, '2026-12-08', '2026-12-14', 6);
+  assert.equal(r.list.length, 6);
+  assert.equal(r.more, 4, 'อีก 4 รูปในสัปดาห์ (ไม่นับรูปนอกสัปดาห์และ PDF)');
+  const byDate = r.list.reduce((o, x) => ((o[x.date] = (o[x.date] || 0) + 1), o), {});
+  assert.deepEqual(byDate, { '2026-12-08': 1, '2026-12-10': 2, '2026-12-12': 2, '2026-12-13': 1 });
+  assert.ok(r.list.every((x, i) => !i || r.list[i - 1].date <= x.date), 'เรียงตามวันที่');
+  assert.ok(!r.list.some((x) => x.date === '2026-12-01'));
+  assert.equal(r.list.find((x) => x.f.id === 'U1').src, 'บันทึกความคืบหน้า');
+  const html = 'a<!--pt:img:ph2--><img src="cid:ph2"><!--/pt:img:ph2-->b<img src="cid:scurve">';
+  assert.equal(R.dropInline(html, 'ph2', 'ไม่มีรูป'), 'a<span style="color:#737D90;font-size:12px">ไม่มีรูป</span>b<img src="cid:scurve">');
+  assert.equal(R.inlineToSrc(html, { scurve: 'data:image/png;base64,AA' }).endsWith('src="data:image/png;base64,AA">'), true);
+});
+
+test('1.0.26 ผู้บริหารสร้างโครงการได้', () => {
+  const s = { accessApproval: '1', executives: 'boss@egat.co.th', projectCreators: '' };
+  assert.equal(R.canCreateProject(s, { email: 'boss@egat.co.th' }), true);
+  assert.equal(R.canCreateProject(s, { email: 'x@egat.co.th', isExec: true }), true);
+  assert.equal(R.canCreateProject(s, { email: 'other@egat.co.th' }), false);
+});
+
+test('1.0.26 ตั้งค่าอีเมลอัตโนมัติ: ค่าเริ่มต้นจากค่าเดิม · วัน/เวลาแยกชนิด · รายงานประจำเดือนตามวันที่ตั้ง', () => {
+  const old = R.mailRules({ reportHour: 16, reportWeekday: 4, reminderHour: 7, reportMonthlyTo: 'chief@egat.co.th', reportDaily: false });
+  assert.deepEqual([old.daily.on, old.daily.hour, old.weekly.days, old.weekly.hour, old.reminders.hour, old.monthly.extra], [false, 16, [4], 16, 7, ['chief@egat.co.th']]);
+  const s = { mailRules: JSON.stringify({ daily: { on: true, days: [1, 2, 3, 4, 5], hour: 18 }, weekly: { on: true, days: [1, 5], hour: 9 }, monthly: { on: true, dom: 5, hour: 10 }, reminders: { on: false } }) };
+  // 2026-12-14 = จันทร์
+  assert.deepEqual(R.dueJobs(s, { date: '2026-12-14', hour: 9 }, {}), ['weekly']);
+  assert.deepEqual(R.dueJobs(s, { date: '2026-12-14', hour: 18 }, { weekly: '2026-12-14' }), ['daily']);
+  assert.deepEqual(R.dueJobs(s, { date: '2026-12-13', hour: 20 }, {}), [], 'วันอาทิตย์ไม่ส่งรายงานประจำวัน');
+  assert.deepEqual(R.dueJobs(s, { date: '2026-12-05', hour: 10 }, {}), ['monthly']);
+  assert.deepEqual(R.dueJobs(s, { date: '2026-12-08', hour: 10 }, {}), [], 'เลยวันที่ตั้ง + 2 วันแล้ว');
+  assert.equal(R.scheduleText(R.mailRules(s).daily, 'daily'), 'จันทร์–ศุกร์ 18:00 น.');
+  assert.throws(() => R.cleanMailRules({ daily: { extra: 'not-an-email' } }), /ไม่ใช่อีเมล/);
+  assert.throws(() => R.cleanMailRules({ weekly: { on: true, days: [] } }), /เลือกวันส่ง/);
+  const clean = JSON.parse(R.cleanMailRules({ daily: { to: ['owner', 'contractor', 'hack'], photos: 99, parts: ['work', 'x'] } }));
+  assert.deepEqual([clean.daily.to, clean.daily.photos, clean.daily.parts], [['owner'], 6, ['work']], 'ค่านอกขอบเขตถูกตัดทิ้ง');
+  assert.equal(R.checkSettings({ mailRules: { daily: { hour: 25 } } }).mailRules.includes('"hour":17'), true);
+});
+
+test('1.0.26 ผู้รับรายงานตามบทบาทที่เลือก + ผู้ที่ตั้งรับทุกเรื่อง − ผู้ที่ตั้งไม่รับ · ไม่รวมผู้รับจ้าง', () => {
+  const p = { id: 'P', ownerEmail: 'own@egat.co.th', members: [
+    { email: 'sup@egat.co.th', role: 'supervisor' }, { email: 'c1@egat.co.th', role: 'committee' }, { email: 'v1@egat.co.th', role: 'viewer', notify: 'all' },
+    { email: 'h1@egat.co.th', role: 'head', notify: 'none' }, { email: 'k@co.th', role: 'contractor', notify: 'all' }] };
+  const s = { deptMembers: 'd1@egat.co.th', mailRules: JSON.stringify({ weekly: { to: ['committee', 'head', 'dept'], extra: 'x@egat.co.th, k@co.th' } }) };
+  assert.deepEqual(R.reportRecipients(p, 'weekly', true, s).sort(), ['c1@egat.co.th', 'd1@egat.co.th', 'v1@egat.co.th', 'x@egat.co.th']);
+  assert.deepEqual(R.reportRecipients(p, 'daily', true, {}).sort(), ['own@egat.co.th', 'sup@egat.co.th', 'v1@egat.co.th'], 'ค่าเริ่มต้นเหมือนเดิม');
+  assert.deepEqual(R.reportRecipients(p, 'daily', false, s).sort(), ['own@egat.co.th', 'sup@egat.co.th'], 'ยังไม่บันทึก = เตือนผู้ควบคุมงานและเจ้าของ');
+});
+
+test('1.0.26 รายงานประจำวันแบบกระชับ: เฉพาะส่วนที่เลือก', () => {
+  const p = { id: 'P', name: 'งานทดสอบ', code: 'T1', ownerEmail: 'own@egat.co.th' };
+  const d = { date: '2026-12-14', workHours: '08:00–17:00', manpower: [{ trade: 'ช่างไม้', count: 4 }], equipment: [], weather: { am: 'clear' }, stoppage: { stopped: false }, safety: '', rows: [{ w: 'เทคอนกรีตพื้น', q: '12', u: 'ลบ.ม.' }], work: '', files: [], request: [], materials: 'ปูน 50 ถุง' };
+  const m = R.dailyReportEmail({ p, daily: d, subs: [], reqs: [], settings: {}, today: '2026-12-14', nowIso: '2026-12-14T10:00:00Z', appUrl: 'https://x/', progress: { actual: 0.4567, plan: 0.5, prevActual: 0.44 } });
+  assert.match(m.html, /เวลาเข้า–ออกงาน/); assert.match(m.html, /08:00–17:00/); assert.match(m.html, /ผู้ปฏิบัติงาน 4 คน/);
+  assert.match(m.html, /เทคอนกรีตพื้น 12 ลบ\.ม\./); assert.match(m.html, /ผลการดำเนินงานเทียบแผน/); assert.match(m.html, /ช้ากว่าแผน 4\.33%/); assert.match(m.html, /เพิ่มขึ้นวันนี้ <b>\+1\.67%/);
+  assert.doesNotMatch(m.html, /วัสดุเข้าหน่วยงาน|สภาพอากาศ|เรื่องที่รอพิจารณา/, 'ส่วนที่ไม่ได้เลือกไม่แสดง');
+  const full = R.dailyReportEmail({ p, daily: d, subs: [], reqs: [], settings: {}, today: '2026-12-14', nowIso: '2026-12-14T10:00:00Z', appUrl: 'https://x/', parts: ['materials', 'weather', 'pending'] });
+  assert.match(full.html, /วัสดุเข้าหน่วยงาน/); assert.match(full.html, /สภาพอากาศ/); assert.match(full.html, /เรื่องที่รอพิจารณา/);
+});

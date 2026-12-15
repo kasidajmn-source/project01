@@ -37,6 +37,7 @@ function draw(view, r, atok) {
   const pending = r.status === 'pending';
   const rows = [
     ['ชื่อ', r.name], ['อีเมล (ยืนยันแล้ว)', r.email], ['ตำแหน่งที่ขอ', r.roleLabel],
+    r.current && ['บทบาทปัจจุบันในโครงการ', `${r.current} (ขอเปลี่ยน)`],
     r.projectName && ['โครงการ', `${r.projectCode ? `${r.projectCode} ` : ''}${r.projectName}`],
     r.scope && ['ขอบเขตงาน', r.scope],
     r.org && ['หน่วยงาน/บริษัท', r.org], r.phone && ['โทรศัพท์', r.phone], r.note && ['หมายเหตุ', r.note],
@@ -76,8 +77,8 @@ export function accessQueueHTML(list, done = []) {
   return `<div class="acc-queue" id="acc-queue">
     ${list.length ? `<ul class="acc-list">${list.map((x) => `<li data-acc="${esc(x.id)}">
       <div class="acc-who"><b>${esc(x.name || x.email)}</b> <small class="muted">${esc(x.email)}</small><br>
-        <span class="tag">${esc(x.roleLabel)}</span>${x.projectName ? ` <span class="muted small">${esc(x.projectName)}</span>` : ''}${x.scope ? ` <span class="muted small">· ขอบเขต: ${esc(x.scope)}</span>` : ''}${x.org ? ` <span class="muted small">· ${esc(x.org)}</span>` : ''}${x.phone ? ` <span class="muted small">· ${esc(x.phone)}</span>` : ''}
-        ${x.note ? `<div class="small muted">${esc(x.note)}</div>` : ''}<small class="muted">${esc(fmt.dateTime(x.createdAt))}</small></div>
+        ${x.current ? `<span class="tag tag-muted">${esc(x.current)}</span> → ` : ''}<span class="tag">${esc(x.roleLabel)}</span>${x.projectName ? ` <span class="muted small">${esc(x.projectName)}</span>` : ''}${x.scope ? ` <span class="muted small">· ขอบเขต: ${esc(x.scope)}</span>` : ''}${x.org ? ` <span class="muted small">· ${esc(x.org)}</span>` : ''}${x.phone ? ` <span class="muted small">· ${esc(x.phone)}</span>` : ''}
+        ${x.note ? `<div class="acc-note small"><b>หมายเหตุจากผู้ขอ:</b> ${esc(x.note)}</div>` : ''}<small class="muted">${esc(fmt.dateTime(x.createdAt))}</small></div>
       <div class="acc-btns"><button class="btn btn-sm btn-primary" data-adec="approve">${icon('check')}อนุมัติ</button><button class="btn btn-sm btn-ghost" data-adec="reject">${icon('x')}ไม่อนุมัติ</button></div>
     </li>`).join('')}</ul>` : '<p class="muted small">ไม่มีคำขอที่รออนุมัติ</p>'}
     ${done.length ? `<details class="acc-done"><summary>พิจารณาแล้วล่าสุด (${done.length})</summary><ul>${done.map((x) => `<li>${esc(x.name || x.email)} · ${esc(x.roleLabel)} — <b>${esc(R.ACCESS_STATUS[x.status] || x.status)}</b> ${esc(fmt.date(String(x.decidedAt || '').slice(0, 10)))}${x.reason ? ` <small class="muted">${esc(x.reason)}</small>` : ''}</li>`).join('')}</ul></details>` : ''}

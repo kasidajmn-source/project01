@@ -7,7 +7,7 @@
 //  - Google  : เซิร์ฟเวอร์ตรวจสิทธิ์ ส่งอีเมล และกรองให้เห็นเฉพาะโครงการที่มีสิทธิ์
 //  - SharePoint / โหมดทดลอง : ตรวจสิทธิ์และสร้างอีเมลที่หน้าเว็บ (สิทธิ์จริงของไฟล์คุมด้วยสิทธิ์ของไซต์)
 import { DEFAULT_SETTINGS, SUB_FILE_CATEGORY } from './defaults.js';
-import { analyze, sortUpdates, progressAt } from './calc.js';
+import { analyze, sortUpdates, progressAt, weeklyCurve } from './calc.js';
 import { uid } from './ui.js';
 import { conf, saveConf, readJSON, writeJSON } from './config.js';
 import { gasBackend } from './backends/gas.js';
@@ -469,8 +469,13 @@ export const store = {
       if (!this.settings.spMail) return { sent: 0, skipped: true };
       let sent = 0;
       const errors = [];
-      for (const m of list) {
-        try { await this.backend.sendMail(m); sent += m.to.length; } catch (e) { errors.push(e.message); }
+      for (const m0 of list) {
+        try {
+          // 1.0.25 รูป S-Curve และรูปถ่ายแนบแบบ inline
+          let m = m0;
+          if (m0.inline?.length) { const r = await this._inlineResolve(m0); const { inline, ...rest } = m0; m = { ...rest, html: r.html, images: r.images }; }
+          await this.backend.sendMail(m); sent += m.to.length;
+        } catch (e) { errors.push(e.message); }
       }
       if (errors.length) {
         const e = new Error(`บันทึกแล้ว แต่ส่งอีเมลแจ้งเตือนไม่สำเร็จ: ${errors[0]}`);
@@ -481,8 +486,13 @@ export const store = {
     }
     // โหมดทดลอง: เก็บไว้ในกล่องจดหมายจำลอง
     const me = this.me;
-    for (const m of list) this.outbox.unshift({ id: uid('M'), at: nowIso(), from: me.email, fromName: me.name, ...m });
-    this.outbox = this.outbox.slice(0, 200);
+    for (const m0 of list) {
+      let m = m0;
+      if (m0.inline?.length) { const r = await this._inlineResolve(m0, { budget: 1.2 * 1048576 }).catch(() => null); const { inline, ...rest } = m0; m = { ...rest, html: r ? R.inlineToSrc(r.html, r.map) : m0.html, images: r ? r.images.length : 0 }; }
+      this.outbox.unshift({ id: uid('M'), at: nowIso(), from: me.email, fromName: me.name, ...m });
+    }
+    // 1.0.25 เก็บรูปไว้เฉพาะอีเมลล่าสุด 5 ฉบับ (กันพื้นที่เก็บข้อมูลของเบราว์เซอร์เต็ม)
+    this.outbox = this.outbox.slice(0, 200).map((x, i) => (i >= 5 && /src="data:image/.test(x.html || '') ? { ...x, html: x.html.replace(/<img[^>]+src="data:image[^"]*"[^>]*>/g, '<span style="color:#737D90">[รูปภาพ]</span>') } : x));
     writeJSON(K_MAIL, this.outbox);
     return { sent: list.reduce((n, m) => n + m.to.length, 0), simulated: true };
   },
@@ -1017,6 +1027,19 @@ export const store = {
     return (this.data.access || []).filter((x) => x.status !== 'pending' && (scope === 'admin' ? x.by === 'admin' : !scope || x.projectId === scope))
       .sort((a, b) => String(b.decidedAt || '').localeCompare(String(a.decidedAt || ''))).slice(0, 10);
   },
+  /** 1.0.26 ขอสิทธิ์/เปลี่ยนบทบาท (ผู้ใช้ที่เข้าสู่ระบบแล้ว · Google) */
+  async requestRole(req) {
+    if (this.mode !== 'gas') throw new Error('ใช้ได้เมื่อเชื่อมต่อระบบหลังบ้าน Google');
+    const r = await this.backend.requestRole(req);
+    if (r?.request) this.data.access = [r.request, ...(this.data.access || []).filter((x) => x.id !== r.request.id)];
+    return r;
+  },
+  async cancelAccess(id) {
+    const r = await this.backend.cancelAccess(id);
+    const i = (this.data.access || []).findIndex((x) => x.id === id);
+    if (i >= 0) this.data.access[i] = r; else this.data.access = [r, ...(this.data.access || [])];
+    return r;
+  },
   async decideAccess(id, decision, reason = '') {
     if (this.mode !== 'gas') throw new Error('การลงทะเบียนขอสิทธิ์ใช้ได้กับระบบบน Google Drive');
     this._assertNewServer('1.0.15', 'การอนุมัติคำขอสิทธิ์');
@@ -1406,10 +1429,17 @@ export const store = {
       saved = R.cleanDaily({ ...input, id, files: fileIds }, p, me, nowIso(), fresh);
       if (this.direct) await this.backend.saveDaily(saved, { isNew: !old });
       if (notify && kind === '') {
-        const to = R.reportRecipients(p, 'daily', true).filter((e) => e !== R.norm(me.email));
+        const to = R.reportRecipients(p, 'daily', true, this.settings).filter((e) => e !== R.norm(me.email));
         if (to.length) {
-          const m = R.dailyReportEmail({ p, daily: saved, subs: this.subsOf(p.id), reqs: this.reqsOf(p.id), settings: this.settings, today: saved.date, nowIso: nowIso(), appUrl: this.appUrl() });
-          detachMail(saved, await this._mail([{ to, kind: 'report', event: 'report-daily', ...m }]).catch((e) => ({ error: e.message })));
+          const rule = R.mailRules(this.settings).daily;
+          const prog = this._progressMap([p], saved.date, R.addDaysIso(saved.date, -1))[p.id];
+          // 1.0.26 รูปของวันนั้นตามจำนวนที่ตั้ง (ไฟล์เพิ่งอัปโหลดอยู่ใน this.data.files แล้ว)
+          const ph = rule.parts.includes('photos') && rule.photos > 0 ? R.weeklyPhotos([saved], [], this.data.files.filter((f) => f.projectId === p.id), saved.date, saved.date, rule.photos) : { list: [], more: 0 };
+          const photos = ph.list.map((x, i) => ({ cid: `ph${i + 1}`, date: x.date, caption: x.caption, src: x.src, file: { id: x.f.id, driveId: x.f.driveId || '', spDrive: x.f.spDrive || '', mime: x.f.mime, localBlob: !!x.f.localBlob } }));
+          const m = R.dailyReportEmail({ p, daily: saved, subs: this.subsOf(p.id), reqs: this.reqsOf(p.id), settings: this.settings, today: saved.date, nowIso: nowIso(), appUrl: this.appUrl(), progress: prog, photos, photoMore: ph.more, parts: rule.parts });
+          const msg = { to, kind: 'report', event: 'report-daily', ...m };
+          if (photos.length) msg.inline = photos.map((x) => ({ cid: x.cid, file: x.file }));
+          detachMail(saved, await this._mail([msg]).catch((e) => ({ error: e.message })));
         }
       }
     }
@@ -1520,9 +1550,20 @@ export const store = {
     const of = (t) => this.data[t].filter((x) => !x.projectId ? !projectId : ids.has(x.projectId));
     const c = { projects, subs: of('subs'), reqs: of('reqs'), settings: this.settings, nowIso: nowIso(), today, appUrl: this.appUrl() };
     if (kind === 'reminders') { c.meetings = of('meetings'); return R.reminderPlan(c); }
-    if (kind === 'daily') { c.daily = of('daily'); return R.dailyPlan(c); }
+    if (kind === 'daily') {
+      c.daily = of('daily');
+      // 1.0.26 ผลงานเทียบแผน ณ วันนี้ (เทียบเมื่อวาน) และรูปถ่ายของวันนี้
+      const dp = R.mailRules(this.settings).daily.parts;
+      if (dp.includes('progress')) c.progress = this._progressMap(projects, today, R.addDaysIso(today, -1));
+      if (dp.includes('photos')) c.files = of('files');
+      return R.dailyPlan(c);
+    }
     if (kind === 'weekly') {
       Object.assign(c, { daily: of('daily'), updates: of('updates'), meetings: of('meetings'), progress: this._progressMap(projects, today, R.addDaysIso(today, -7)) });
+      // 1.0.25 S-Curve ณ วันที่ส่ง + รูปถ่ายของสัปดาห์
+      c.curves = {};
+      for (const p of projects) { try { c.curves[p.id] = weeklyCurve(p, this.boqOf(p.id), this.updatesOf(p.id), today, this.attendanceOf(p.id)); } catch { c.curves[p.id] = null; } }
+      c.files = of('files');
       return R.weeklyPlan(c);
     }
     c.month = /^\d{4}-\d{2}$/.test(month) ? month : R.prevMonth(today);
@@ -1541,12 +1582,46 @@ export const store = {
     if (kind === 'monthly') return !!(me.isAdmin || me.isExec || (p && R.isOwner(p, me)));
     return !!p && (this.can(p, 'recordProgress') || R.isOwner(p, me) || me.isAdmin);
   },
-  /** ดูตัวอย่างอีเมล: [{ to, subject, html, event }] */
+  /** ดูตัวอย่างอีเมล: [{ to, subject, html, event }] — 1.0.25 รูป S-Curve/รูปถ่ายแสดงในตัวอย่างด้วย */
   async reportPreview(kind, opts = {}) {
     if (!this.canSendReport(kind, opts.projectId)) throw permError('คุณไม่มีสิทธิ์ดูหรือส่งรายงานนี้');
     this._assertNew('', 'อีเมลรายงาน');
-    if (this.serverRules) return (await this.backend.report(kind, { ...opts, send: false })).msgs || [];
-    return this.reportPlan(kind, opts);
+    const msgs = this.serverRules ? (await this.backend.report(kind, { ...opts, send: false })).msgs || [] : this.reportPlan(kind, opts);
+    const out = [];
+    for (const m of msgs) {
+      if (!m.inline?.length) { out.push(m); continue; }
+      const r = await this._inlineResolve(m, { preview: true });
+      const { inline, ...rest } = m;
+      out.push({ ...rest, html: R.inlineToSrc(r.html, r.map), images: r.images.length });
+    }
+    return out;
+  },
+  /** 1.0.25 รูปในอีเมล (m.inline) → { html (รูปที่ไม่ได้ถูกแทนด้วยข้อความ), images:[{ cid, mime, base64, name }], map:{ cid: dataUrl } }
+   *  preview = รูปเล็กสำหรับดูตัวอย่าง · ส่งจริงจำกัดขนาดรวม ~2.4 MB (Microsoft Graph รับคำสั่งส่งอีเมลได้ไม่เกิน 4 MB) */
+  async _inlineResolve(m, { preview = false, budget = 2.4 * 1048576 } = {}) {
+    let html = m.html;
+    const images = [], map = {};
+    let total = 0;
+    for (const it of m.inline || []) {
+      let url = '';
+      try {
+        if (it.chart) url = (await import('./mailchart.js')).curvePng(it.chart, { scale: preview ? 1.5 : 2 });
+        else if (it.file) {
+          const rec = this.data.files.find((f) => f.id === it.file.id) || it.file;
+          url = await this.photoSrc(rec, { max: preview ? 480 : 1000, thumb: preview });
+        }
+      } catch { url = ''; }
+      const mt = /^data:(image\/[\w.+-]+);base64,(.*)$/.exec(url || '');
+      const bytes = mt ? Math.floor(mt[2].length * 0.75) : 0;
+      if (!mt || (!preview && total + bytes > budget)) {
+        html = R.dropInline(html, it.cid, it.chart ? '(สร้างภาพ S-Curve ไม่ได้ — ดูตารางด้านล่าง)' : '(เปิดรูปนี้ไม่ได้ — ดูในระบบ)');
+        continue;
+      }
+      total += bytes;
+      map[it.cid] = url;
+      images.push({ cid: it.cid, mime: mt[1], base64: mt[2], name: it.chart ? 's-curve.png' : `${it.cid}.${/png/.test(mt[1]) ? 'png' : 'jpg'}` });
+    }
+    return { html, images, map };
   },
   /** ส่งรายงานทันที — คืน { sent, failed, skipped } */
   async sendReport(kind, opts = {}) {

@@ -7,7 +7,7 @@
  */
 'use strict';
 // SW BEGIN
-const VERSION = '1.0.24';
+const VERSION = '1.0.26';
 const FILES = [
   'assets/brand/brand.json',
   'assets/css/styles.css',
@@ -23,6 +23,7 @@ const FILES = [
   'assets/js/backends/ms-auth.js',
   'assets/js/backends/onedrive.js',
   'assets/js/backends/sharepoint.js',
+  'assets/js/boq-parse.js',
   'assets/js/brand.js',
   'assets/js/calc.js',
   'assets/js/charts.js',
@@ -36,10 +37,13 @@ const FILES = [
   'assets/js/guide.js',
   'assets/js/kcalc.js',
   'assets/js/lessons.js',
+  'assets/js/mailchart.js',
   'assets/js/mascot.js',
   'assets/js/motion.js',
   'assets/js/net.js',
   'assets/js/outbox.js',
+  'assets/js/pdf-import.js',
+  'assets/js/pdf-table.js',
   'assets/js/pdf.js',
   'assets/js/rules.js',
   'assets/js/sign.js',
@@ -58,6 +62,7 @@ const FILES = [
   'assets/js/views/library.js',
   'assets/js/views/login.js',
   'assets/js/views/meetings.js',
+  'assets/js/views/myaccess.js',
   'assets/js/views/present.js',
   'assets/js/views/project-form.js',
   'assets/js/views/project.js',

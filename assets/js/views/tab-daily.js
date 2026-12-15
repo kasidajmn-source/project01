@@ -125,7 +125,7 @@ function renderList(el, ctx, kind) {
     <div class="tb-actions">
       ${canSend ? menu({ label: 'ส่งอีเมล', icon: 'mail', items: [
         { icon: 'calendar', label: 'รายงานประจำวัน (วันนี้)', attrs: 'data-mail="daily"' },
-        { icon: 'list', label: 'รายงานประจำสัปดาห์', sub: 'ถึงคณะกรรมการตรวจรับ เจ้าของ และผู้ควบคุมงาน', attrs: 'data-mail="weekly"' },
+        { icon: 'list', label: 'รายงานประจำสัปดาห์', sub: 'S-Curve · แผนเทียบผลงาน · ปัญหาอุปสรรค · รูปถ่าย — ถึงคณะกรรมการตรวจรับ เจ้าของ และผู้ควบคุมงาน', attrs: 'data-mail="weekly"' },
       ] }) : ''}
       ${kind === 'contractor' ? `<button class="btn" data-blank>${icon('print')}แบบฟอร์มเปล่า PT-F07</button>` : ''}
       ${canW && !outdated ? `<a class="btn btn-primary" id="dy-today" href="${base}/${t}${todayRec ? '' : '/edit'}">${icon(todayRec ? 'eye' : 'plus')}${todayRec ? `${K.short}วันนี้` : `บันทึก${K.short}วันนี้`}</a>` : ''}
@@ -479,7 +479,7 @@ function renderEditor(el, ctx, date, existing, kind, prefill = null) {
   const d = src || { weather: {}, manpower: [], equipment: [], stoppage: {}, request: [], workHours: last?.workHours || '08:00–17:00' };
   d.weather = d.weather || {}; d.manpower = d.manpower || []; d.equipment = d.equipment || []; d.stoppage = d.stoppage || {};
   const W = Object.entries(R.WEATHER);
-  const notifyTo = kind === '' ? R.reportRecipients(p, 'daily', true).filter((e) => e !== R.norm(store.me.email)) : [];
+  const notifyTo = kind === '' ? R.reportRecipients(p, 'daily', true, store.settings).filter((e) => e !== R.norm(store.me.email)) : [];
   const voc = learned(p.id);
   const sug = (k) => suggestions(p.id, k, voc);
   const boq = store.boqOf(p.id);

@@ -463,3 +463,38 @@ export function portfolio(rows) {
     done: count('done'),
   };
 }
+
+/** 1.0.25 S-Curve และตารางแผนงานเทียบผลงาน ณ วันที่ (อีเมลรายงานประจำสัปดาห์ — ใช้ทั้งหน้าเว็บและ Code.gs)
+ *  ค่าเป็นร้อยละ (ทศนิยม 2 ตำแหน่ง) · grid = จุดของกราฟ (≤ 62 จุด รวมวันที่รายงาน) · months = สะสม ณ สิ้นเดือน · groups = หมวดงาน ณ วันที่ */
+export function weeklyCurve(p, items = [], updates = [], today = todayISO(), att) {
+  if (!p || !p.startDate || !p.endDate || diffDays(p.startDate, p.endDate) <= 0) return null;
+  const pct = (v) => Math.round((+v || 0) * 10000) / 100;
+  let end = p.endDate;
+  if (planModeOf(p, items) === 'boq') for (const it of items) if (hasPlan(it)) { const e = dayToIso(p, Math.max(num(it.pe), num(it.ps))); if (e > end) end = e; }
+  const last = today > end ? today : end;
+  const ups = sortUpdates(updates).filter((u) => u.date && u.date <= today);
+  const span = Math.max(1, diffDays(p.startDate, last));
+  const n = Math.min(60, span);
+  const ds = new Set();
+  for (let i = 0; i <= n; i++) ds.add(addDays(p.startDate, Math.round((span * i) / n)));
+  if (today >= p.startDate && today <= last) ds.add(today);
+  const planOf = (d) => pct(planAt(p, d > end ? end : d, items));
+  const actOf = (d) => pct(progressAt(p, items, ups, d, att));
+  const grid = [...ds].sort().map((date) => ({ date, plan: planOf(date), actual: date <= today ? actOf(date) : null }));
+  const months = [];
+  let y = +p.startDate.slice(0, 4), m = +p.startDate.slice(5, 7);
+  for (let k = 0; k < 240; k++) {
+    const ym = `${y}-${String(m).padStart(2, '0')}`;
+    if (ym > last.slice(0, 7)) break;
+    const me = toISO(new Date(y, m, 0));
+    const now = today.slice(0, 7) === ym && today >= p.startDate;
+    const e = now && today < me ? today : me > last ? last : me; // เดือนปัจจุบัน = ณ วันที่รายงาน
+    const started = `${ym}-01` <= today && today >= p.startDate;
+    months.push({ ym, end: e, plan: planOf(e), actual: started ? actOf(e < today ? e : today) : null, now });
+    if (++m > 12) { m = 1; y++; }
+  }
+  const gs = groupBreakdown(p, items, cumulative(ups), today, att);
+  const tw = gs.reduce((s, g) => s + (g.amount || 0), 0);
+  const groups = gs.map((g) => ({ name: g.name, w: tw > 0 ? pct(g.amount / tw) : 0, plan: g.planPct == null ? null : pct(g.planPct), actual: pct(g.pct || 0) }));
+  return { date: today, start: p.startDate, end: p.endDate, plan: today >= p.startDate ? planOf(today) : 0, actual: actOf(today), scheduled: hasSchedule(items), grid, months, groups };
+}

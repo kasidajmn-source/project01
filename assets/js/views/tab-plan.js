@@ -6,7 +6,7 @@ import {
 import { esc, fmt, icon, emptyState, toast, confirmBox, setBusy, guard } from '../ui.js';
 import { annexMonths, annexCols, cellFill, planVsActual, pvaTable, openForm } from '../forms.js';
 
-const st = { pid: null, editing: false, draft: [], per: 0, pvaPer: 0 };
+const st = { pid: null, editing: false, draft: [], per: 0, pvaPer: 0, pvaLevel: 'group' };
 window.addEventListener('pt:discard', () => { st.editing = false; st.draft = []; st.off?.(); });
 
 export function renderPlan(el, ctx) {
@@ -111,6 +111,13 @@ function renderGantt(el, ctx) {
 
   el.querySelector('[data-act="pva-per"]')?.addEventListener('change', (e) => { st.pvaPer = +e.target.value; renderGantt(el, ctx); });
   el.querySelector('[data-act="pva-weekly"]')?.addEventListener('click', () => openForm('weekly', { p, today: todayISO() }));
+  el.querySelector('[data-act="pva-level"]')?.addEventListener('change', (e) => { st.pvaLevel = e.target.value === 'item' ? 'item' : 'group'; renderGantt(el, ctx); });
+  el.querySelector('[data-act="pva-print"]')?.addEventListener('click', () => openForm('pva', { p, today: todayISO(), date: pvaDate(), per: st.pvaPer || 0, level: st.pvaLevel }));
+  // 1.0.26 เปิดจากลิงก์ในอีเมล (…/boq/plan?pva=วันที่) → เลื่อนมาที่ตารางและเน้นปุ่มพิมพ์
+  if (/[?&]pva=/.test(location.hash)) {
+    const box = el.querySelector('#pva');
+    if (box) { box.scrollIntoView({ block: 'start' }); box.classList.add('is-focus'); box.querySelector('[data-act="pva-print"]')?.focus(); }
+  }
   el.querySelector('[data-act="edit"]')?.addEventListener('click', () => startEdit(el, ctx));
   el.querySelector('[data-act="edit2"]')?.addEventListener('click', () => startEdit(el, ctx));
   el.querySelector('[data-act="use"]')?.addEventListener('click', async (e) => {
@@ -122,17 +129,26 @@ function renderGantt(el, ctx) {
 }
 
 // ---------- 1.0.24 ตารางแผนงานเทียบผลงาน (รูปแบบ F-04-03-07) ----------
+/** วันที่จากลิงก์ในอีเมล (…?pva=YYYY-MM-DD) — ไม่ใช่อนาคต · ไม่มี = วันนี้ */
+function pvaDate() {
+  const m = /[?&]pva=(\d{4}-\d{2}-\d{2})/.exec(location.hash);
+  const t = todayISO();
+  return m && m[1] <= t ? m[1] : t;
+}
 function pvaPanel(p) {
-  const x = planVsActual(p, { per: st.pvaPer || 0 });
+  const asOf = pvaDate();
+  const x = planVsActual(p, { per: st.pvaPer || 0, level: st.pvaLevel, today: asOf });
   if (!x || !x.rows.length) return '';
   const opts = [[0, 'อัตโนมัติ'], [1, 'เดือนละ 1 ช่อง'], [2, 'ครึ่งเดือน'], [4, 'รายสัปดาห์'], [7, 'สัปดาห์จริง']];
   return `<section class="panel pva-panel" id="pva">
     <header class="panel-head"><h2>${icon('table')}ตารางแผนงานเทียบผลงาน</h2>
-      <span class="pva-sum">ณ วันนี้ แผน <b class="num">${x.plan.toLocaleString('th-TH', { maximumFractionDigits: 2 })}%</b> · จริง <b class="num ${x.actual < x.plan - 0.05 ? 'is-bad' : 'is-ok'}">${x.actual.toLocaleString('th-TH', { maximumFractionDigits: 2 })}%</b></span></header>
+      <span class="pva-sum">${asOf === todayISO() ? 'ณ วันนี้' : `ณ ${esc(fmt.date(asOf))}`} แผน <b class="num">${x.plan.toLocaleString('th-TH', { maximumFractionDigits: 2 })}%</b> · จริง <b class="num ${x.actual < x.plan - 0.05 ? 'is-bad' : 'is-ok'}">${x.actual.toLocaleString('th-TH', { maximumFractionDigits: 2 })}%</b></span></header>
     <div class="pva-tools">
+      <label class="field field-inline"><span>แสดง</span><select data-act="pva-level"><option value="group"${st.pvaLevel !== 'item' ? ' selected' : ''}>ตามหมวดงาน</option><option value="item"${st.pvaLevel === 'item' ? ' selected' : ''}>ตามรายการ BOQ</option></select></label>
       <label class="field field-inline"><span>ช่องย่อย</span><select data-act="pva-per">${opts.map(([v, l]) => `<option value="${v}"${+(st.pvaPer || 0) === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
       <span class="pva-lg"><i class="lg-pb"></i>ช่วงเวลาตามแผน</span><span class="pva-lg"><i class="lg-ab"></i>ผลงานที่ทำได้</span><span class="pva-lg"><i class="lg-now"></i>ช่วงของวันนี้</span>
-      <button type="button" class="btn btn-sm" data-act="pva-weekly">${icon('print')}พิมพ์ในรายงานประจำสัปดาห์ (PT-F03)</button>
+      <span class="pva-btns"><button type="button" class="btn btn-sm btn-primary" data-act="pva-print" title="แบบ PT-F09 แนวนอน ตาราง + S-Curve ไม่มีช่องลงนาม">${icon('print')}พิมพ์ / บันทึก PDF</button>
+      <button type="button" class="btn btn-sm" data-act="pva-weekly">${icon('list')}ในรายงานประจำสัปดาห์ (PT-F03)</button></span>
     </div>
     <p class="hint">${x.scheduled ? 'แผนคิดจากตารางแผนงาน (วันเริ่ม–วันเสร็จของแต่ละรายการ ถ่วงตามมูลค่า) — ตรงกับเส้นแผนใน S-Curve ของโครงการ' : 'ยังไม่ได้กำหนดตารางแผนงาน — เส้นแผนเป็น S-Curve มาตรฐาน กด "กำหนดแผนงาน" ด้านบนเพื่อให้เทียบตามแผนจริง'} · ผลงานจริงจากบันทึกความคืบหน้าและรายงานประจำวัน · ตารางนี้อยู่ในรายงานประจำสัปดาห์ด้วย</p>
     <div class="table-wrap pva-scroll">${pvaTable(x, { vertAt: 24 })}</div>

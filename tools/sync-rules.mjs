@@ -33,7 +33,7 @@ function section(gs, tag, content, check) {
 /** 1.0.23 รายการไฟล์ของแอปที่ service worker เก็บไว้ใช้ตอนออฟไลน์ (sw.js) + เลขเวอร์ชัน */
 function swBlock() {
   const walk = (d) => readdirSync(join(root, d), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(`${d}/${e.name}`) : [`${d}/${e.name}`]));
-  const files = ['index.html', 'manifest.webmanifest', ...walk('assets').filter((f) => /\.(js|css|svg|webp|png|json)$/.test(f))].sort((a, b) => a.localeCompare(b));
+  const files = ['index.html', 'manifest.webmanifest', ...walk('assets').filter((f) => /\.(js|css|svg|webp|png|json)$/.test(f) && !f.startsWith('assets/vendor/'))].sort((a, b) => a.localeCompare(b));
   const ver = /APP_VERSION\s*=\s*'([\d.]+)'/.exec(readFileSync(join(root, 'assets/js/defaults.js'), 'utf8'))[1];
   return `const VERSION = '${ver}';\nconst FILES = [\n${files.map((f) => `  '${f}',`).join('\n')}\n];`;
 }
