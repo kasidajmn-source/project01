@@ -7,8 +7,11 @@ import { exportWorkbook } from '../excel.js';
 import { startPresentation } from './present.js';
 import { PROJECT_STATUS } from '../defaults.js';
 import { openReportDialog } from './reports.js';
+import { faceHTML, fillFaces, fillPhotos, openTeamEditor } from './team.js';
 
-const st = { type: '', scope: 'current' };
+const R = globalThis.PTRules;
+
+const st = { type: '', scope: 'current', photos: 3 };
 
 export function filteredRows() {
   return store.rows()
@@ -56,6 +59,7 @@ export function renderSummary(el) {
       <option value="done" ${st.scope === 'done' ? 'selected' : ''}>เฉพาะแล้วเสร็จ</option>
     </select>
     <select data-f="type" aria-label="ประเภท"><option value="">ทุกประเภท</option>${types.map((t) => `<option ${st.type === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
+    <label class="field field-inline"><span>รูปต่อโครงการ</span><select data-f="photos" aria-label="จำนวนรูปต่อโครงการ">${[0, 1, 2, 3].map((n) => `<option value="${n}" ${st.photos === n ? 'selected' : ''}>${n ? `${n} รูป` : 'ไม่แสดงรูป'}</option>`).join('')}</select></label>
     <span class="muted">${rows.length} โครงการ</span>
   </div>
 
@@ -93,6 +97,8 @@ export function renderSummary(el) {
         </a>`).join('')}</div>
     </section>
 
+    ${teamSection(rows)}
+
     <section class="panel panel-flush">
       <header class="panel-head pad-x"><h2>รายละเอียดโครงการ</h2></header>
       <div class="table-wrap">
@@ -127,11 +133,18 @@ export function renderSummary(el) {
     </section>
   </article>`;
 
-  el.querySelectorAll('[data-f]').forEach((s) => s.addEventListener('change', () => { st[s.dataset.f] = s.value; renderSummary(el); }));
+  el.querySelectorAll('[data-f]').forEach((s) => s.addEventListener('change', () => { st[s.dataset.f] = s.dataset.f === 'photos' ? +s.value : s.value; renderSummary(el); }));
+  // 1.0.27 ทีมงาน (รูปผู้ควบคุมงาน/ผู้ช่วยงาน) และรูปความคืบหน้า
+  const ts = el.querySelector('#sum-team');
+  if (ts) { fillFaces(ts); fillPhotos(ts); }
+  el.querySelectorAll('[data-helper]').forEach((b) => b.addEventListener('click', () => {
+    const p = store.project(b.dataset.helper);
+    if (p) openTeamEditor(p, { focus: b.dataset.mode === 'add' ? 'helper' : '', onDone: () => renderSummary(el) });
+  }));
   el.querySelector('[data-act="print"]').addEventListener('click', () => window.print());
   el.querySelector('[data-act="present"]').addEventListener('click', () => {
     if (!rows.length) { toast('ไม่มีโครงการตามตัวกรองนี้', 'bad'); return; }
-    startPresentation(rows, pf);
+    startPresentation(rows, pf, { photos: st.photos });
   });
   el.querySelector('[data-act="xlsx"]').addEventListener('click', () => exportSummary(rows, pf));
   el.querySelector('[data-act="monthly"]')?.addEventListener('click', () => openReportDialog('monthly', {}));
@@ -172,4 +185,32 @@ async function exportSummary(rows, pf) {
 function pendCell(x) {
   if (!x || (!x.pending && !x.overdueReqs)) return '<span class="muted">–</span>';
   return `${x.pending ? `<b class="num">${x.pending}</b> เรื่อง` : ''}${x.late ? ` <span class="age age-late">แดง ${x.late}</span>` : ''}${x.warn ? ` <span class="age age-warn">เหลือง ${x.warn}</span>` : ''}${x.overdueReqs ? `<small class="is-bad">เอกสารเลยกำหนด ${x.overdueReqs}</small>` : ''}`;
+}
+
+/** 1.0.27 ทีมงานและภาพความคืบหน้ารายโครงการ — ผู้ควบคุมงาน (รูปหน้า) ผู้ช่วยงานจากแผนก (มาช่วยทำอะไร) และรูปความคืบหน้าล่าสุด 1–3 รูป */
+function teamSection(rows) {
+  if (store.legacy || !rows.length) return '';
+  const card = ({ p, a }) => {
+    const team = R.teamOf(p).filter((x) => x.show);
+    const sups = team.filter((x) => x.role === 'supervisor' || (x.role === 'owner' && x.acts === 'supervisor'));
+    const helpers = team.filter((x) => x.role === 'helper');
+    const photos = store.progressPhotos(p.id, st.photos);
+    const rights = store.teamRights(p.id);
+    const canHelp = (rights.full || rights.helpers) && !(store.mode === 'gas' && store.serverOutdated('1.0.27'));
+    const person = (x, note) => `<li>${faceHTML(x, 44)}<span><b>${esc(x.name)}</b>${x.title ? `<small>${esc(x.title)}</small>` : ''}${note && x.note ? `<small class="st-note">${esc(x.note)}</small>` : ''}</span></li>`;
+    return `<article class="st-card">
+      <header><a class="link" href="#/p/${encodeURIComponent(p.id)}"><b>${esc(p.name)}</b></a><small>${esc([p.code, p.contractor].filter(Boolean).join(' · '))}</small>
+        <span class="st-pct">${chip(a.status)}<b class="num">${fmt.pct(a.actual)}</b><small>แผน ${fmt.pct(a.plan)}</small></span></header>
+      <div class="st-people">
+        <div><h4>ผู้ควบคุมงาน</h4>${sups.length ? `<ul class="st-faces">${sups.map((x) => person(x)).join('')}</ul>` : `<p class="muted small">${esc(p.manager || 'ยังไม่ได้กำหนด')}</p>`}</div>
+        ${helpers.length || canHelp ? `<div><h4>ผู้ช่วยงาน</h4>${helpers.length ? `<ul class="st-faces">${helpers.map((x) => person(x, true)).join('')}</ul>` : '<p class="muted small">—</p>'}</div>` : ''}
+      </div>
+      ${photos.length ? `<div class="st-photos st-n${photos.length}">${photos.map((f) => `<figure><img alt="${esc(f.note || f.name || 'รูปความคืบหน้า')}" data-photo="${esc(f.id)}"><figcaption>${esc(fmt.date(String(f.uploadedAt || '').slice(0, 10)))}</figcaption></figure>`).join('')}</div>` : ''}
+      ${canHelp ? `<div class="st-acts no-print"><button type="button" class="btn btn-sm" data-helper="${esc(p.id)}" data-mode="add">${icon('plus')}เพิ่มผู้ช่วยงาน</button><button type="button" class="btn btn-sm btn-ghost" data-helper="${esc(p.id)}">${icon('edit')}ทีมงาน/รูป</button></div>` : ''}
+    </article>`;
+  };
+  return `<section class="panel" id="sum-team">
+    <header class="panel-head"><h2>ผู้รับผิดชอบและภาพความคืบหน้า</h2><span class="muted small no-print">ผู้ควบคุมงาน ผู้ช่วยงานจากแผนก และรูปล่าสุด — แสดงในโหมดนำเสนอด้วย</span></header>
+    <div class="st-grid">${rows.map(card).join('')}</div>
+  </section>`;
 }

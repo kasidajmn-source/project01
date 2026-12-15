@@ -2,6 +2,7 @@
 // หมวดเอกสาร, เกณฑ์สถานะ, สำรองข้อมูล
 import { store, conf, saveConf, testConnection, backendFor } from '../store.js';
 import { openReportDialog, REPORT_KINDS, lastSentText, mailBlocker } from './reports.js';
+import { mailCardsHTML, readMailCards, bindMailCards, checkMailCards, openProjectMail } from './mailcards.js';
 import { msAuth, redirectUri } from '../backends/ms-auth.js';
 import { spScopes, SP_LISTS } from '../backends/sharepoint.js';
 import { odScopes } from '../backends/onedrive.js';
@@ -11,6 +12,7 @@ import { APP_VERSION } from '../defaults.js';
 import { openLogin } from './login.js';
 import { accessQueueHTML, bindAccessQueue } from './access.js';
 import { myRolesBlock, bindMyRoles } from './myaccess.js';
+import { FRAME_SANDBOX, emailDoc } from '../printhtml.js';
 import { applyMotion } from '../motion.js';
 import { mascot, mascotOn, setMascotOn, mascotName, hasCustomPack } from '../mascot.js';
 import { guideHidden, setGuideHidden, resetGuide } from '../guide.js';
@@ -889,47 +891,17 @@ function jobsSection(me, S) {
     : store.mode === 'local'
       ? `<p class="notice">${icon('mail')}<span>โหมดทดลอง: เมื่อถึงเวลา หน้าหลักจะแสดงปุ่มให้ส่ง และอีเมลจะเก็บใน "กล่องอีเมลจำลอง"</span></p>`
       : `<p class="notice ${block ? 'notice-warn' : ''}">${icon(block ? 'alert' : 'mail')}<span>${block ? esc(block) : `Microsoft 365 ไม่มีเซิร์ฟเวอร์ของระบบที่ส่งอีเมลเองตามเวลา — เมื่อถึงเวลา หน้าหลักของผู้ดูแลระบบจะแสดงปุ่ม "ส่ง" (ส่งจากบัญชีของผู้ดูแล) หรือเปิด "ส่งอัตโนมัติเมื่อผู้ดูแลระบบเปิดแอป" ด้านล่าง`}</span></p>`;
-  // 1.0.26 ตั้งค่าแยกรายชนิด: ส่งหรือไม่ · วันไหน · กี่โมง · ถึงใคร · เนื้อหา
+  // 1.0.26 ตั้งค่าแยกรายชนิด · 1.0.27 ตั้งค่าแยกรายโครงการ + ส่งทดสอบถึงตัวเอง
   const r = R.mailRules(S);
-  const DAY_ORDER = [1, 2, 3, 4, 5, 6, 0];
-  const SHORT = ['อา', 'จ', 'อ', 'พ', 'พฤ', 'ศ', 'ส'];
-  const days = (k, sel) => `<div class="mj-days" role="group" aria-label="วันที่ส่ง">${DAY_ORDER.map((d) => `<label class="mj-chip" title="${esc(R.WEEKDAYS[d])}"><input type="checkbox" data-mj-day="${k}" value="${d}" ${sel.includes(d) ? 'checked' : ''}><span>${SHORT[d]}</span></label>`).join('')}
-    ${k !== 'weekly' ? `<span class="mj-presets"><button type="button" class="link-btn" data-mj-preset="${k}" data-v="0,1,2,3,4,5,6">ทุกวัน</button><button type="button" class="link-btn" data-mj-preset="${k}" data-v="1,2,3,4,5">จ–ศ</button><button type="button" class="link-btn" data-mj-preset="${k}" data-v="1,2,3,4,5,6">จ–ส</button></span>` : ''}</div>`;
-  const hourSel = (k, v) => `<select data-mj-hour="${k}" aria-label="เวลาส่ง">${hours(v)}</select>`;
-  const toChips = (k, sel) => `<div class="mj-to" role="group" aria-label="ผู้รับ">${R.MAIL_TO_KINDS[k].map((t) => `<label class="mj-chip mj-chip-w"><input type="checkbox" data-mj-to="${k}" value="${t}" ${sel.includes(t) ? 'checked' : ''}><span>${esc(R.MAIL_TO[t].label)}${t === 'owner' && k === 'monthly' ? ' (เฉพาะโครงการของตน)' : ''}</span></label>`).join('')}</div>`;
-  const extra = (k, v) => `<label class="field mj-extra"><span>อีเมลเพิ่มเติม <small class="muted">คั่นด้วยจุลภาค (สูงสุด 30)</small></span><input data-mj-extra="${k}" value="${esc(v.join(', '))}" placeholder="chief@egat.co.th"></label>`;
-  const photoSel = (k, v, max = 6) => `<label class="field field-inline"><span>รูปถ่าย</span><select data-mj-photos="${k}">${Array.from({ length: max + 1 }, (_, n) => `<option value="${n}" ${n === v ? 'selected' : ''}>${n ? `${n} รูป` : 'ไม่แนบรูป'}</option>`).join('')}</select></label>`;
-  const card = (k, x, body, who) => `<article class="mj-card${x.on ? '' : ' is-off'}" data-mj="${k}">
-    <header class="mj-head"><label class="check mj-on"><input type="checkbox" data-job-on="${k}" ${x.on ? 'checked' : ''}><b>${esc(REPORT_KINDS[k].label)}</b></label>
-      <span class="mj-when" data-mj-sum="${k}">${esc(R.scheduleText(x, k))}</span>
-      <span class="small muted nowrap">${esc(lastSentText(k))}</span>
-      <button type="button" class="link-btn" data-job-preview="${k}">${icon('eye')}ดูตัวอย่าง/ส่ง</button></header>
-    <div class="mj-body">${body}${who ? `<p class="hint mj-who">${who}</p>` : ''}</div></article>`;
-  const cards = [
-    card('reminders', r.reminders, `<div class="mj-row"><span class="mj-k">วันที่ส่ง</span>${days('reminders', r.reminders.days)}</div><div class="mj-row"><span class="mj-k">เวลา</span>${hourSel('reminders', r.reminders.hour)}</div>`,
-      'ผู้รับตามเรื่อง: ผู้พิจารณาที่มีเรื่องค้างถึงรอบ (เหลือง/แดง/เกินกำหนด) · ผู้รับจ้าง: เอกสารใกล้/เลยกำหนดส่ง และเรื่องที่ถูกตีกลับ 7/14 วัน · ผู้เข้าประชุมวันพรุ่งนี้ · ผู้รับผิดชอบงานจากการประชุมที่เลยกำหนด'),
-    card('daily', r.daily, `<div class="mj-row"><span class="mj-k">วันที่ส่ง</span>${days('daily', r.daily.days)}</div><div class="mj-row"><span class="mj-k">เวลา</span>${hourSel('daily', r.daily.hour)}</div>
-      <div class="mj-row"><span class="mj-k">ส่งถึง</span>${toChips('daily', r.daily.to)}</div>
-      <div class="mj-row"><span class="mj-k">เนื้อหา</span><div class="mj-to">${Object.keys(R.DAILY_PARTS).map((t) => `<label class="mj-chip mj-chip-w"><input type="checkbox" data-mj-part="daily" value="${t}" ${r.daily.parts.includes(t) ? 'checked' : ''}><span>${esc(R.DAILY_PARTS[t])}</span></label>`).join('')}</div></div>
-      <div class="mj-row"><span class="mj-k"></span><div class="mj-inline">${photoSel('daily', r.daily.photos)}<label class="check"><input type="checkbox" data-mj-missing="daily" ${r.daily.missing ? 'checked' : ''}><span>ถ้ายังไม่บันทึกรายงาน เตือนผู้ควบคุมงานและเจ้าของโครงการแทน (เว้นวันอาทิตย์)</span></label></div></div>
-      ${extra('daily', r.daily.extra)}`, 'ค่าเริ่มต้นแบบกระชับ: การดำเนินงาน เวลาเข้า–ออกงาน ผลงานเทียบแผน รูป 3 รูป และปัญหาเมื่อมี · ไม่ส่งถึงผู้บันทึกและผู้รับจ้าง'),
-    card('weekly', r.weekly, `<div class="mj-row"><span class="mj-k">วันที่ส่ง</span>${days('weekly', r.weekly.days)}</div><div class="mj-row"><span class="mj-k">เวลา</span>${hourSel('weekly', r.weekly.hour)}</div>
-      <div class="mj-row"><span class="mj-k">ส่งถึง</span>${toChips('weekly', r.weekly.to)}</div>
-      <div class="mj-row"><span class="mj-k">เนื้อหา</span><span class="small">S-Curve ณ วันที่ส่ง · แผนงานเทียบผลงาน · ปัญหาและอุปสรรค · ลิงก์ตารางแผนงานเทียบผลงาน (PDF)</span></div>
-      <div class="mj-row"><span class="mj-k"></span>${photoSel('weekly', r.weekly.photos)}</div>
-      ${extra('weekly', r.weekly.extra)}`, 'คณะกรรมการตรวจรับพัสดุควรได้รับทุกสัปดาห์ตามระเบียบฯ ข้อ 178 · ไม่ส่งถึงผู้รับจ้าง'),
-    card('monthly', r.monthly, `<div class="mj-row"><span class="mj-k">วันที่ส่ง</span><div class="mj-inline"><select data-mj-dom="monthly" aria-label="วันที่ของเดือน">${Array.from({ length: 28 }, (_, i) => `<option value="${i + 1}" ${i + 1 === r.monthly.dom ? 'selected' : ''}>วันที่ ${i + 1}</option>`).join('')}</select><span class="small muted">ของทุกเดือน (สรุปเดือนก่อน)</span></div></div>
-      <div class="mj-row"><span class="mj-k">เวลา</span>${hourSel('monthly', r.monthly.hour)}</div>
-      <div class="mj-row"><span class="mj-k">ส่งถึง</span>${toChips('monthly', r.monthly.to)}</div>
-      ${extra('monthly', r.monthly.extra)}`, 'ผู้ดูแลระบบ/ผู้บริหาร/คนในแผนก/อีเมลเพิ่มเติม ได้สรุปทุกโครงการ · เจ้าของโครงการได้เฉพาะโครงการของตน'),
-  ];
   return `<section class="panel" id="s-jobs">
     <header class="panel-head"><h2>${icon('mail')}อีเมลอัตโนมัติ — ส่งอะไร ถึงใคร วันไหน กี่โมง</h2><span class="muted">เวลาประเทศไทย</span></header>
     ${status}
-    <div class="mj-list">${cards.join('')}</div>
+    <p class="mj-scope-h"><b>ค่าเริ่มต้นของทุกโครงการ</b> <span class="muted small">— โครงการที่ตั้งค่าเองด้านล่างใช้ค่าของโครงการแทน (รายงานประจำวัน/สัปดาห์)</span></p>
+    ${mailCardsHTML(r)}
     ${store.direct ? `<label class="check check-block"><input type="checkbox" id="jb-auto" ${S.clientAutoSend ? 'checked' : ''}><span>ส่งอัตโนมัติเมื่อผู้ดูแลระบบเปิดแอปหลังถึงเวลา<small>ส่งจากบัญชีของผู้ดูแลคนแรกที่เปิดแอป ถ้าวันนั้นไม่มีผู้ดูแลเปิดแอป อีเมลรอบนั้นจะไม่ถูกส่ง</small></span></label>` : ''}
     <p class="hint">${icon('shield')}ทุกคนปรับการรับอีเมลของตนเองได้โดยให้เจ้าของโครงการเปลี่ยน "การรับอีเมล" ในแท็บสมาชิกและสิทธิ์ (ทุกเรื่อง / ผลการพิจารณา / เฉพาะเรื่องของตน / ไม่รับ)</p>
     <div class="save-row"><button type="button" class="btn btn-primary" data-act="save-jobs">${icon('check')}บันทึกการตั้งเวลา</button></div>
+    ${projectMailBlock(S)}
     ${backupBlock(jobs)}
   </section>`;
 }
@@ -961,13 +933,27 @@ function backupBlock(jobs) {
   </div>`;
 }
 
+/** 1.0.27 ตั้งค่าอีเมลแยกรายโครงการ (รายงานประจำวัน/สัปดาห์) — ตารางโครงการที่ใช้ค่าเริ่มต้น/กำหนดเอง */
+function projectMailBlock(S) {
+  if (store.mode === 'gas' && store.serverOutdated('1.0.27')) return `<div class="mj-proj"><h3>${icon('folder')}ตั้งค่าแยกรายโครงการ</h3><p class="notice notice-warn">${icon('alert')}<span>ใช้ได้หลังอัปเดต Code.gs เป็น 1.0.27</span></p></div>`;
+  const list = store.visibleProjects().filter((p) => !['done', 'cancelled'].includes(p.status));
+  if (!list.length) return '';
+  const g = R.mailRules(S);
+  const sum = (p, k) => {
+    const x = R.mailRules(S, p)[k];
+    const t = x.on ? R.scheduleText(x, k) : 'ไม่ส่ง';
+    return R.isCustomMail(p, k) ? `<b>${esc(t)}</b><small class="muted"> · ${x.to.length + x.extra.length} กลุ่ม/อีเมล</small>` : `<span class="muted">ค่าเริ่มต้น (${esc(g[k].on ? R.scheduleText(g[k], k) : 'ไม่ส่ง')})</span>`;
+  };
+  return `<div class="mj-proj" id="mj-proj"><h3>${icon('folder')}ตั้งค่าแยกรายโครงการ <small class="muted">${list.length} โครงการ</small></h3>
+    <p class="muted small">แต่ละโครงการเลือกได้ว่าจะส่งรายงานประจำวัน/ประจำสัปดาห์ วันไหน กี่โมง ถึงใคร — ไม่ได้ตั้งไว้ = ใช้ค่าเริ่มต้นด้านบน · เจ้าของโครงการตั้งเองได้ที่ ตั้งค่าโครงการ</p>
+    <div class="table-wrap"><table class="mj-ptable"><thead><tr><th>โครงการ</th><th>รายงานประจำวัน</th><th>รายงานประจำสัปดาห์</th><th></th></tr></thead>
+    <tbody>${list.map((p) => `<tr><td><b>${esc(p.code ? `${p.code} ` : '')}</b>${esc(p.name)}</td><td>${sum(p, 'daily')}</td><td>${sum(p, 'weekly')}</td>
+      <td class="r"><button type="button" class="btn btn-sm" data-mj-proj="${esc(p.id)}">${icon('edit')}ตั้งค่า</button></td></tr>`).join('')}</tbody></table></div></div>`;
+}
+
 function bindJobs(el) {
   const sec = el.querySelector('#s-jobs');
   if (!sec) return;
-  sec.querySelectorAll('[data-job-preview]').forEach((b) => b.addEventListener('click', () => {
-    const k = b.dataset.jobPreview;
-    openReportDialog(k, k === 'monthly' ? {} : { date: store.thaiNow().date });
-  }));
   sec.querySelector('[data-act="jobs-install"]')?.addEventListener('click', async (e) => {
     const btn = e.currentTarget;
     setBusy(btn, true, 'กำลังติดตั้ง…');
@@ -986,56 +972,14 @@ function bindJobs(el) {
       renderSettings(el);
     } catch (ex) { toast(`สำรองข้อมูลไม่สำเร็จ: ${ex.message}`, 'bad', 8000); setBusy(btn, false); }
   });
-  // 1.0.26 อ่านค่าจากการ์ดแต่ละชนิด
-  const readRules = () => {
-    const out = {};
-    for (const k of R.MAIL_KINDS) {
-      const c = sec.querySelector(`[data-mj="${k}"]`);
-      if (!c) continue;
-      const x = { on: c.querySelector(`[data-job-on="${k}"]`).checked, hour: +(c.querySelector(`[data-mj-hour="${k}"]`)?.value ?? 8) };
-      if (k === 'monthly') x.dom = +c.querySelector('[data-mj-dom="monthly"]').value;
-      else x.days = [...c.querySelectorAll(`[data-mj-day="${k}"]:checked`)].map((i) => +i.value);
-      if (k !== 'reminders') {
-        x.to = [...c.querySelectorAll(`[data-mj-to="${k}"]:checked`)].map((i) => i.value);
-        x.extra = R.parseList(c.querySelector(`[data-mj-extra="${k}"]`)?.value || '');
-      }
-      if (k === 'daily') { x.parts = [...c.querySelectorAll('[data-mj-part="daily"]:checked')].map((i) => i.value); x.missing = c.querySelector('[data-mj-missing="daily"]').checked; }
-      if (k === 'daily' || k === 'weekly') x.photos = +c.querySelector(`[data-mj-photos="${k}"]`).value;
-      out[k] = x;
-    }
-    return out;
-  };
-  const refresh = () => {
-    let rules;
-    try { rules = R.mailRules({ mailRules: readRules() }); } catch { return; }
-    for (const k of R.MAIL_KINDS) {
-      const c = sec.querySelector(`[data-mj="${k}"]`);
-      if (!c) continue;
-      c.classList.toggle('is-off', !rules[k].on);
-      const sum = c.querySelector(`[data-mj-sum="${k}"]`);
-      if (sum) sum.textContent = rules[k].on ? R.scheduleText(rules[k], k) : 'ปิดอยู่';
-    }
-  };
-  sec.querySelectorAll('[data-mj-preset]').forEach((b) => b.addEventListener('click', () => {
-    const want = b.dataset.v.split(',');
-    sec.querySelectorAll(`[data-mj-day="${b.dataset.mjPreset}"]`).forEach((i) => { i.checked = want.includes(i.value); });
-    refresh();
-  }));
-  sec.querySelector('.mj-list')?.addEventListener('change', refresh);
-  sec.querySelector('[data-act="save-jobs"]').addEventListener('click', async (e) => {
-    const btn = e.currentTarget;
-    const raw = readRules();
-    for (const k of ['daily', 'weekly', 'monthly']) {
-      const bad = (raw[k]?.extra || []).find((x) => !R.validEmail(x));
-      if (bad) { toast(`"${bad}" ไม่ใช่อีเมลที่ถูกต้อง`, 'bad'); sec.querySelector(`[data-mj-extra="${k}"]`)?.focus(); return; }
-    }
-    const off = ['reminders', 'daily', 'weekly'].find((k) => raw[k]?.on && !raw[k].days.length);
-    if (off) { toast(`เลือกวันที่ส่ง${REPORT_KINDS[off].label}อย่างน้อย 1 วัน หรือปิดอีเมลนั้น`, 'bad'); return; }
-    const noTo = ['daily', 'weekly', 'monthly'].find((k) => raw[k]?.on && !raw[k].to.length && !raw[k].extra.length);
-    if (noTo && !(await confirmBox({ title: 'ยังไม่ได้เลือกผู้รับ', message: `${REPORT_KINDS[noTo].label}ยังไม่มีผู้รับ (จะมีเฉพาะผู้ที่ตั้งรับอีเมล "ทุกเรื่อง" เอง) — บันทึกต่อ?`, ok: 'บันทึก' }))) return;
-    if (raw.weekly?.on && !raw.weekly.to.includes('committee') && !(await confirmBox({ title: 'ไม่ส่งรายงานประจำสัปดาห์ถึงคณะกรรมการ', message: 'ระเบียบฯ ข้อ 178 ให้ผู้ควบคุมงานรายงานคณะกรรมการตรวจรับพัสดุทุกสัปดาห์ — ยืนยันไม่ส่งถึงคณะกรรมการ?', ok: 'ยืนยัน', danger: true }))) return;
+  sec.querySelectorAll('[data-mj-proj]').forEach((b) => b.addEventListener('click', () => openProjectMail(b.dataset.mjProj, () => renderSettings(el))));
+  const cardsRoot = sec.querySelector('.mj-list').parentElement;
+  let start = JSON.stringify(readMailCards(cardsRoot));
+  const save = async (btn) => {
+    const raw = readMailCards(cardsRoot);
+    if (!(await checkMailCards(cardsRoot, raw))) return false;
     const rules = R.mailRules({ mailRules: raw });
-    setBusy(btn, true, 'กำลังบันทึก…');
+    if (btn) setBusy(btn, true, 'กำลังบันทึก…');
     try {
       await store.saveSettings({
         mailRules: JSON.stringify(rules),
@@ -1046,10 +990,13 @@ function bindJobs(el) {
         ...(sec.querySelector('#jb-auto') ? { clientAutoSend: sec.querySelector('#jb-auto').checked } : {}),
       });
       if (store.serverRules) await store.refresh();
+      start = JSON.stringify(readMailCards(cardsRoot));
       toast('บันทึกการตั้งค่าอีเมลอัตโนมัติแล้ว');
-    } catch (ex) { toast(ex.message, 'bad', 6000); }
-    setBusy(btn, false);
-  });
+      return true;
+    } catch (ex) { toast(ex.message, 'bad', 6000); return false; } finally { if (btn) setBusy(btn, false); }
+  };
+  bindMailCards(cardsRoot, { kinds: R.MAIL_KINDS, isDirty: () => JSON.stringify(readMailCards(cardsRoot)) !== start, save: () => save(null) });
+  sec.querySelector('[data-act="save-jobs"]').addEventListener('click', (e) => save(e.currentTarget));
 }
 
 // =============================================================
@@ -1120,9 +1067,9 @@ function bindOutbox(el) {
       title: m.subject,
       size: 'lg',
       body: `<dl class="mail-head"><div><dt>จาก</dt><dd>${esc(m.fromName || '')} &lt;${esc(m.from || '')}&gt;</dd></div><div><dt>ถึง</dt><dd>${esc(m.to.join(', '))}</dd></div><div><dt>เวลา</dt><dd>${esc(R.thaiDateTime(m.at))}</dd></div></dl>
-        <iframe class="mail-frame" sandbox title="เนื้อหาอีเมล"></iframe>`,
+        <iframe class="mail-frame" sandbox="${FRAME_SANDBOX}" title="เนื้อหาอีเมล"></iframe>`,
     });
-    md.el.querySelector('iframe').srcdoc = m.html;
+    md.el.querySelector('iframe').srcdoc = emailDoc(m.html, m.subject);
   }));
   el.querySelector('[data-act="clear-outbox"]')?.addEventListener('click', () => { store.clearOutbox(); renderSettings(el); });
 }

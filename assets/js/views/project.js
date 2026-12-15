@@ -13,6 +13,7 @@ import { renderDocs } from './tab-docs.js';
 import { renderMembers } from './tab-members.js';
 import { renderProjectSettings } from './tab-settings.js';
 import { renderK } from './tab-k.js';
+import { renderWeekly } from './weekly.js';
 
 const R = globalThis.PTRules;
 
@@ -31,6 +32,7 @@ const TABS = [
 const RENDER = {
   overview: renderOverview, boq: renderBoq, updates: renderUpdates, daily: renderDaily, subs: renderSubs,
   docs: renderDocs, members: renderMembers, settings: renderProjectSettings, chat: renderProjectChat, k: renderK,
+  weekly: renderWeekly, // 1.0.27 รายงานประจำสัปดาห์ฉบับพิมพ์ (ไม่มีแท็บ — เปิดจากแท็บรายงานประจำวัน/ลิงก์ในอีเมล)
 };
 
 export function renderProject(el, id, tab = 'overview', sub = '') {
@@ -50,13 +52,13 @@ export function renderProject(el, id, tab = 'overview', sub = '') {
     && (k !== 'daily' || (!store.legacy && store.canSeeDaily(p)))
     // 1.0.18 ค่า K: เฉพาะเจ้าของโครงการ ผู้ควบคุมงาน และคณะกรรมการตรวจรับ
     && (k !== 'k' || store.canK(p)));
-  if (!tabs.some((t) => t[0] === tab)) tab = 'overview';
+  if (!tabs.some((t) => t[0] === tab) && !(tab === 'weekly' && !store.legacy)) tab = 'overview';
   const a = store.analysis(p.id);
   const ps = store.pendingSummary(p.id);
   const counts = {
     boq: store.boqOf(p.id).length,
     updates: store.updatesOf(p.id).length,
-    docs: store.filesOf(p.id).length,
+    docs: store.docsOf(p.id).length,
     subs: ps.pending,
     members: store.mode === 'gas' && store.accessQueue(p.id).length ? '!' : R.members(p).length,
     chat: store.unreadOf(`project:${p.id}`) + (R.canReadChannel('internal', p, store.me) ? store.unreadOf(`internal:${p.id}`) : 0),
@@ -110,7 +112,7 @@ export function renderProject(el, id, tab = 'overview', sub = '') {
     </div>
   </header>
   <nav class="tabs" role="tablist">
-    ${tabs.map(([k, label, ic]) => `<a role="tab" href="#/p/${pid}/${k}" class="${tab === k ? 'is-on' : ''}" aria-selected="${tab === k}">${icon(ic)}<span>${label}</span>${counts[k] ? `<em class="${tone[k] || ''}">${counts[k]}</em>` : ''}</a>`).join('')}
+    ${tabs.map(([k, label, ic]) => `<a role="tab" href="#/p/${pid}/${k}" class="${tab === k || (tab === 'weekly' && k === 'daily') ? 'is-on' : ''}" aria-selected="${tab === k}">${icon(ic)}<span>${label}</span>${counts[k] ? `<em class="${tone[k] || ''}">${counts[k]}</em>` : ''}</a>`).join('')}
   </nav>
   <div id="tab" class="tab-body"></div>`;
 

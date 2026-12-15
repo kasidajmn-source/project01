@@ -128,6 +128,7 @@ function renderList(el, ctx, kind) {
         { icon: 'list', label: 'รายงานประจำสัปดาห์', sub: 'S-Curve · แผนเทียบผลงาน · ปัญหาอุปสรรค · รูปถ่าย — ถึงคณะกรรมการตรวจรับ เจ้าของ และผู้ควบคุมงาน', attrs: 'data-mail="weekly"' },
       ] }) : ''}
       ${kind === 'contractor' ? `<button class="btn" data-blank>${icon('print')}แบบฟอร์มเปล่า PT-F07</button>` : ''}
+      ${kind === '' && store.canSeeWeekly(p.id) ? `<a class="btn" href="#/p/${encodeURIComponent(p.id)}/weekly/${t}" title="ดูทั้งฉบับแล้วพิมพ์/บันทึก PDF">${icon('print')}รายงานประจำสัปดาห์ (PDF)</a>` : ''}
       ${canW && !outdated ? `<a class="btn btn-primary" id="dy-today" href="${base}/${t}${todayRec ? '' : '/edit'}">${icon(todayRec ? 'eye' : 'plus')}${todayRec ? `${K.short}วันนี้` : `บันทึก${K.short}วันนี้`}</a>` : ''}
     </div>
   </div>

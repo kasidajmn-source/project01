@@ -2,6 +2,7 @@
 // Google: เซิร์ฟเวอร์ส่งอัตโนมัติตามเวลา (ปุ่มนี้ใช้ส่งซ้ำ/ส่งเพิ่ม) · SharePoint/OneDrive: ส่งจากบัญชีผู้ใช้ · โหมดทดลอง: เก็บในกล่องอีเมลจำลอง
 import { store } from '../store.js';
 import { esc, icon, openModal, toast, setBusy } from '../ui.js';
+import { FRAME_SANDBOX, emailDoc, printHtml } from '../printhtml.js';
 
 const R = globalThis.PTRules;
 export const REPORT_KINDS = {
@@ -32,7 +33,7 @@ export async function openReportDialog(kind, opts = {}) {
     title: `${k.label}${opts.projectId ? ` — ${store.project(opts.projectId)?.code || store.project(opts.projectId)?.name || ''}` : ' — ทุกโครงการ'}`,
     size: 'xl',
     body: `<div class="rp" id="rp"><p class="muted"><span class="spin"></span> กำลังสร้างตัวอย่างอีเมล…</p></div>`,
-    footer: `<span class="rp-note muted small" id="rp-note"></span><button class="btn" data-close>ปิด</button><button class="btn btn-primary" data-send disabled>${icon('send')}ส่งตอนนี้</button>`,
+    footer: `<span class="rp-note muted small" id="rp-note"></span><button class="btn" data-close>ปิด</button><button class="btn" data-print disabled>${icon('print')}พิมพ์ / PDF</button><button class="btn btn-primary" data-send disabled>${icon('send')}ส่งตอนนี้</button>`,
   });
   const box = m.el.querySelector('#rp');
   const send = m.el.querySelector('[data-send]');
@@ -50,13 +51,19 @@ export async function openReportDialog(kind, opts = {}) {
   const people = msgs.reduce((n, x) => n + x.to.length, 0);
   box.innerHTML = `<div class="rp-grid">
     <ul class="rp-list">${msgs.map((x, i) => `<li><button data-i="${i}" class="${i ? '' : 'is-on'}"><b>${esc(x.subject)}</b><small>ถึง ${esc(names(x).slice(0, 4).join(', '))}${x.to.length > 4 ? ` และอีก ${x.to.length - 4} คน` : ''}</small></button></li>`).join('')}</ul>
-    <iframe class="rp-frame" title="ตัวอย่างอีเมล" sandbox=""></iframe>
+    <iframe class="rp-frame" title="ตัวอย่างอีเมล" sandbox="${FRAME_SANDBOX}"></iframe>
   </div>`;
   const frame = box.querySelector('iframe');
+  let cur = 0;
   const show = (i) => {
-    frame.srcdoc = `<!DOCTYPE html><html><head><meta charset="utf-8"><style>body{margin:16px;background:#fff}</style></head><body>${msgs[i].html}</body></html>`;
+    cur = i;
+    // 1.0.27 ลิงก์ในอีเมลเปิดแท็บใหม่ (เดิมเปิดในกรอบที่ปิดสคริปต์ จึงขึ้น "ต้องเปิด JavaScript")
+    frame.srcdoc = emailDoc(msgs[i].html, msgs[i].subject);
     box.querySelectorAll('[data-i]').forEach((b) => b.classList.toggle('is-on', +b.dataset.i === i));
   };
+  const pr = m.el.querySelector('[data-print]');
+  pr.disabled = false;
+  pr.addEventListener('click', () => printHtml(msgs[cur].html, msgs[cur].subject));
   box.querySelectorAll('[data-i]').forEach((b) => b.addEventListener('click', () => show(+b.dataset.i)));
   show(0);
   const note = m.el.querySelector('#rp-note');

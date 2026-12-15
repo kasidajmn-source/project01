@@ -496,5 +496,22 @@ export function weeklyCurve(p, items = [], updates = [], today = todayISO(), att
   const gs = groupBreakdown(p, items, cumulative(ups), today, att);
   const tw = gs.reduce((s, g) => s + (g.amount || 0), 0);
   const groups = gs.map((g) => ({ name: g.name, w: tw > 0 ? pct(g.amount / tw) : 0, plan: g.planPct == null ? null : pct(g.planPct), actual: pct(g.pct || 0) }));
-  return { date: today, start: p.startDate, end: p.endDate, plan: today >= p.startDate ? planOf(today) : 0, actual: actOf(today), scheduled: hasSchedule(items), grid, months, groups };
+  // 1.0.27 ตารางแผนงานเทียบผลงานแบบแถบ (เหมือน PT-F09) สำหรับอีเมล: สัดส่วนของแต่ละเดือนที่แถบแผน/ผลงานครอบคลุม
+  const mStart = (ym) => `${ym}-01`, mEnd = (ym) => toISO(new Date(+ym.slice(0, 4), +ym.slice(5, 7), 0));
+  const cover = (a, b, ym) => {
+    if (!a || !b || b < a) return 0;
+    const s = mStart(ym) > a ? mStart(ym) : a, e = mEnd(ym) < b ? mEnd(ym) : b;
+    return e < s ? 0 : Math.round(((diffDays(s, e) + 1) / (diffDays(mStart(ym), mEnd(ym)) + 1)) * 100) / 100;
+  };
+  const gantt = {
+    cols: months.map((m) => ({ ym: m.ym, now: m.now })),
+    rows: gs.filter((g) => g.amount > 0 || g.ps).slice(0, 20).map((g) => {
+      const a = g.ps ? dayToIso(p, g.ps) : '', b = g.pe ? dayToIso(p, g.pe) : '';
+      let ae = '';
+      if (a && b && g.pct > 0) ae = addDays(a, Math.max(0, Math.round((diffDays(a, b) + 1) * Math.min(1, g.pct)) - 1));
+      return { name: g.name, w: tw > 0 ? pct(g.amount / tw) : 0, plan: g.planPct == null ? null : pct(g.planPct), actual: pct(g.pct || 0),
+        pf: months.map((m) => cover(a, b, m.ym)), af: months.map((m) => cover(a, ae, m.ym)) };
+    }),
+  };
+  return { date: today, start: p.startDate, end: p.endDate, plan: today >= p.startDate ? planOf(today) : 0, actual: actOf(today), scheduled: hasSchedule(items), grid, months, groups, gantt };
 }

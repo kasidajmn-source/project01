@@ -1,0 +1,378 @@
+// 1.0.27 หาตารางจากเส้นกรอบในภาพของหน้า PDF (ทั้ง PDF ที่มีข้อความ ไฟล์ที่ตัวอักษรเป็นเส้นวาด และไฟล์สแกน)
+// ฟังก์ชันล้วน ไม่แตะ DOM — ภาพ = ค่าความสว่าง 0–255 (Uint8Array ขนาด W×H) ใช้ได้ทั้งในเบราว์เซอร์และ Node
+// แนวคิด: เส้นแนวนอนยาวเกือบเต็มตาราง = ขอบแถว · เส้นแนวตั้งที่ลากเต็มความสูงของหลายแถว = ขอบคอลัมน์
+// แล้ววางคำ (จาก pdf.js หรือ OCR) ลงช่องตามตำแหน่ง — แยกคอลัมน์ได้แม่นกว่าการเดาจากช่องว่างระหว่างคำมาก
+import { normThai, fixNumber, joinWords } from './pdf-table.js';
+
+const DARK = 200; // ต่ำกว่านี้ = จุดมืด (เส้นตารางสีเทาอ่อนก็นับ)
+
+/** RGBA → ค่าความสว่าง */
+export function toGray(rgba, W, H) {
+  const g = new Uint8Array(W * H);
+  for (let i = 0, p = 0; i < g.length; i++, p += 4) g[i] = (rgba[p] * 77 + rgba[p + 1] * 150 + rgba[p + 2] * 29) >> 8;
+  return g;
+}
+/** ค่าความสว่าง → RGBA (ใส่ใน ImageData/ส่งให้ OCR) */
+export function toRgba(g, out) {
+  const o = out || new Uint8ClampedArray(g.length * 4);
+  for (let i = 0, p = 0; i < g.length; i++, p += 4) { o[p] = o[p + 1] = o[p + 2] = g[i]; o[p + 3] = 255; }
+  return o;
+}
+
+/** มุมเอียงของหน้าสแกน (องศา) — หามุมที่ทำให้จุดมืดเรียงเป็นแถวชัดที่สุด (เส้นตารางและบรรทัดข้อความ) */
+export function skewAngle(g, W, H) {
+  const s = Math.max(2, Math.round(Math.max(W, H) / 1200));
+  const xs = [], ys = [];
+  for (let y = 0; y < H; y += s) for (let x = 0; x < W; x += s) if (g[y * W + x] < 140) { xs.push(x); ys.push(y); }
+  if (xs.length < 200) return 0;
+  const step = Math.max(1, Math.floor(xs.length / 60000));
+  const score = (deg) => {
+    const t = Math.tan((deg * Math.PI) / 180);
+    const bins = new Map();
+    for (let i = 0; i < xs.length; i += step) { const k = Math.round((ys[i] - xs[i] * t) / s); bins.set(k, (bins.get(k) || 0) + 1); }
+    let v = 0;
+    for (const c of bins.values()) v += c * c;
+    return v;
+  };
+  let best = 0, bestV = score(0);
+  for (let d = -3; d <= 3.0001; d += 0.1) { const v = score(d); if (v > bestV) { bestV = v; best = d; } }
+  for (let d = best - 0.1; d <= best + 0.1001; d += 0.02) { const v = score(d); if (v > bestV) { bestV = v; best = d; } }
+  return Math.abs(best) < 0.05 ? 0 : Math.round(best * 100) / 100;
+}
+/** หมุนภาพรอบจุดกึ่งกลาง (แก้ความเอียง) — ขอบที่ว่างเป็นสีขาว */
+export function rotateGray(g, W, H, deg) {
+  if (!deg) return g;
+  const a = (deg * Math.PI) / 180, c = Math.cos(a), s = Math.sin(a);
+  const cx = W / 2, cy = H / 2;
+  const o = new Uint8Array(W * H).fill(255);
+  for (let y = 0; y < H; y++) {
+    const dy = y - cy;
+    let xs = cx - cx * c - dy * s, ys = cy - cx * s + dy * c;
+    for (let x = 0; x < W; x++, xs += c, ys += s) {
+      // ประมาณค่าแบบ bilinear — ตัวอักษรเล็กและจุดทศนิยมไม่แตกเป็นขั้นบันได
+      const xi = Math.floor(xs), yi = Math.floor(ys);
+      if (xi < 0 || yi < 0 || xi >= W - 1 || yi >= H - 1) continue;
+      const fx = xs - xi, fy = ys - yi, i = yi * W + xi;
+      o[y * W + x] = (g[i] * (1 - fx) + g[i + 1] * fx) * (1 - fy) + (g[i + W] * (1 - fx) + g[i + W + 1] * fx) * fy;
+    }
+  }
+  return o;
+}
+
+/** ช่วงจุดมืดต่อเนื่องในแนวนอน (ยอมให้ขาดได้เล็กน้อย) ที่ยาวอย่างน้อย min */
+function hRuns(g, W, H, min, gap, y0 = 0, y1 = H) {
+  const out = [];
+  for (let y = y0; y < y1; y++) {
+    const row = y * W;
+    let s = -1, last = -1;
+    for (let x = 0; x <= W; x++) {
+      if (x < W && g[row + x] < DARK) { if (s < 0) s = x; last = x; continue; }
+      if (s >= 0 && (x - last > gap || x === W)) { if (last - s + 1 >= min) out.push({ y, x0: s, x1: last }); s = -1; }
+    }
+  }
+  return out;
+}
+/** รวมช่วงในแถวที่ติดกันเป็นเส้น { y0, y1, x0, x1 } */
+function groupH(runs) {
+  const lines = [];
+  let active = [];
+  for (const r of runs) {
+    active = active.filter((l) => l.y1 >= r.y - 2);
+    const l = active.find((k) => Math.min(k.x1, r.x1) - Math.max(k.x0, r.x0) > 0.5 * Math.min(k.x1 - k.x0, r.x1 - r.x0));
+    if (l) { l.y1 = r.y; l.x0 = Math.min(l.x0, r.x0); l.x1 = Math.max(l.x1, r.x1); }
+    else { const n = { y0: r.y, y1: r.y, x0: r.x0, x1: r.x1 }; lines.push(n); active.push(n); }
+  }
+  // เส้นเดียวกันที่ขาดเป็นท่อน (สแกนจาง) → ต่อกัน
+  lines.sort((a, b) => (a.y0 + a.y1) - (b.y0 + b.y1) || a.x0 - b.x0);
+  const out = [];
+  for (const l of lines) {
+    const p = out.find((k) => Math.abs((k.y0 + k.y1) - (l.y0 + l.y1)) <= 6 && l.x0 - k.x1 <= 24 && k.x0 - l.x1 <= 24);
+    if (p) { p.x0 = Math.min(p.x0, l.x0); p.x1 = Math.max(p.x1, l.x1); p.y0 = Math.min(p.y0, l.y0); p.y1 = Math.max(p.y1, l.y1); } else out.push({ ...l });
+  }
+  return out;
+}
+
+/**
+ * หาตารางในหน้า → null (ไม่มีเส้นตาราง) หรือ
+ * { x0, x1, y0, y1, bands: [{ y0, y1, shaded }], cols: [{ x0, x1 }], lines: { h: [...], v: [...] } }
+ */
+export function findGrid(g, W, H) {
+  const gap = Math.max(2, Math.round(W / 1500));
+  const hl = groupH(hRuns(g, W, H, Math.max(30, Math.round(W * 0.02)), gap));
+  const long = hl.filter((l) => l.x1 - l.x0 >= W * 0.3);
+  if (long.length < 2) return null;
+  const L = long.reduce((a, b) => (b.x1 - b.x0 > a.x1 - a.x0 ? b : a));
+  const tol = W * 0.025;
+  const full = long.filter((l) => l.x0 >= L.x0 - tol && l.x1 <= L.x1 + tol && (l.x1 - l.x0) >= (L.x1 - L.x0) * 0.6);
+  if (full.length < 2) return null;
+  const x0 = Math.min(...full.map((l) => l.x0)), x1 = Math.max(...full.map((l) => l.x1));
+  const thick = Math.max(10, Math.round(H * 0.005));
+  // ขอบแถว: เส้นบาง = กึ่งกลางเส้น · แถบสีเทา (เส้น "หนา") = ขอบบนและขอบล่าง
+  let ys = [];
+  const shadedAt = [];
+  for (const l of full) {
+    if (l.y1 - l.y0 + 1 > thick) { ys.push(l.y0, l.y1 + 1); shadedAt.push([l.y0, l.y1 + 1]); } else ys.push((l.y0 + l.y1 + 1) / 2);
+  }
+  ys.sort((a, b) => a - b);
+  ys = ys.filter((y, i) => !i || y - ys[i - 1] > 6);
+  const bands = [];
+  for (let i = 0; i < ys.length - 1; i++) {
+    const a = ys[i], b = ys[i + 1];
+    if (b - a < 12) continue;
+    bands.push({ y0: a, y1: b, shaded: shadedAt.some(([s, e]) => s <= a + 3 && e >= b - 3) });
+  }
+  if (!bands.length) return null;
+  const y0 = bands[0].y0, y1 = bands[bands.length - 1].y1;
+  // เส้นแนวตั้ง: ช่วงจุดมืดในแนวตั้งภายในตาราง จัดกลุ่มตามตำแหน่ง x
+  const hs = bands.map((b) => b.y1 - b.y0).sort((a, b) => a - b);
+  const minV = Math.max(10, Math.round(hs[Math.floor(hs.length / 2)] * 0.6));
+  const acc = new Float64Array(W);
+  // แถบสีเทา (แถวรวม) มืดทั้งแถบ — ไม่นับเป็นเส้นแนวตั้ง
+  const shadeY = new Uint8Array(H);
+  for (const b of bands) if (b.shaded) for (let y = Math.max(0, Math.floor(b.y0)); y < Math.min(H, Math.ceil(b.y1)); y++) shadeY[y] = 1;
+  for (let x = Math.max(0, Math.floor(x0) - 3); x <= Math.min(W - 1, Math.ceil(x1) + 3); x++) {
+    let s = -1, last = -1;
+    const ya = Math.max(0, Math.floor(y0)), yb = Math.min(H - 1, Math.ceil(y1));
+    for (let y = ya; y <= yb + gap + 1; y++) {
+      if (y <= yb && !shadeY[y] && g[y * W + x] < DARK) { if (s < 0) s = y; last = y; continue; }
+      if (s >= 0 && (y - last > gap || y > yb)) { if (last - s + 1 >= minV) acc[x] += last - s + 1; s = -1; }
+    }
+  }
+  const cand = [];
+  for (let x = 0; x < W; x++) {
+    if (acc[x] < (y1 - y0) * 0.15) continue;
+    const c = cand[cand.length - 1];
+    if (c && x - c.x1 <= 2) { c.x1 = x; c.w += acc[x]; c.sx += x * acc[x]; } else cand.push({ x0: x, x1: x, w: acc[x], sx: x * acc[x] });
+  }
+  // ตรวจทีละแถบว่ามีเส้นจริง (ลากเกือบเต็มความสูงของแถบ) — ขีดของตัวอักษรที่บังเอิญตรงกันจะไม่ผ่าน
+  const present = (cx, b) => {
+    const a = Math.ceil(b.y0) + 3, e = Math.floor(b.y1) - 3;
+    if (e <= a) return false;
+    let on = 0;
+    for (let y = a; y <= e; y++) {
+      const row = y * W;
+      for (let x = Math.max(0, cx - 2); x <= Math.min(W - 1, cx + 2); x++) if (g[row + x] < DARK) { on++; break; }
+    }
+    return on >= (e - a + 1) * 0.8;
+  };
+  const vx = [];
+  for (const c of cand) {
+    const cx = Math.round(c.sx / c.w);
+    const plain = bands.filter((b) => !b.shaded);
+    const n = plain.filter((b) => present(cx, b)).length;
+    if (n >= Math.max(2, plain.length * 0.25)) vx.push(cx);
+  }
+  // ขอบซ้าย/ขวาของตาราง: ใช้ตำแหน่งเส้นแนวตั้งจริงที่อยู่ใกล้ที่สุด (หน้าสแกนอาจไม่ตรงกับปลายเส้นแนวนอน)
+  const snap = (x) => {
+    let bx = Math.round(x), bv = -1;
+    for (let k = Math.max(0, Math.round(x) - 10); k <= Math.min(W - 1, Math.round(x) + 10); k++) if (acc[k] > bv) { bv = acc[k]; bx = k; }
+    return bv > (y1 - y0) * 0.3 ? bx : Math.round(x);
+  };
+  let xs = [snap(x0), ...vx.filter((x) => x > x0 + 8 && x < x1 - 8), snap(x1)].sort((a, b) => a - b);
+  xs = xs.filter((x, i) => !i || x - xs[i - 1] > 8);
+  const cols = [];
+  for (let i = 0; i < xs.length - 1; i++) cols.push({ x0: xs[i], x1: xs[i + 1] });
+  if (cols.length < 2) return null;
+  return { x0, x1, y0, y1, bands, cols, lines: { h: hl.filter((l) => l.x1 - l.x0 >= W * 0.02), v: xs } };
+}
+
+/** ค่าแบ่งขาว/ดำอัตโนมัติ (Otsu) จากฮิสโทแกรม — จำกัดช่วงไว้กันหน้าที่แทบไม่มีตัวอักษร */
+export function otsu(g) {
+  const hist = new Float64Array(256);
+  for (let i = 0; i < g.length; i++) hist[g[i]]++;
+  let sum = 0;
+  for (let t = 0; t < 256; t++) sum += t * hist[t];
+  let wB = 0, sB = 0, best = 0, th = 160;
+  for (let t = 0; t < 256; t++) {
+    wB += hist[t]; if (!wB) continue;
+    const wF = g.length - wB; if (!wF) break;
+    sB += t * hist[t];
+    const mB = sB / wB, mF = (sum - sB) / wF;
+    const v = wB * wF * (mB - mF) * (mB - mF);
+    if (v > best) { best = v; th = t; }
+  }
+  return Math.max(110, Math.min(200, th));
+}
+
+/**
+ * เตรียมภาพสำหรับ OCR (ยังเป็นภาพสีเทา — ให้ OCR แบ่งขาวดำเอง ซึ่งดีกว่ากับหน้าสแกน)
+ * ลบเส้นตาราง = ช่วงจุดมืดที่ยาวต่อเนื่องกว่าขีดของตัวอักษร (ตัวอักษรที่ชิดเส้นจึงยังอยู่) · พื้นแถบสีเทาเป็นสีขาว · ลบจุดรบกวนเล็ก ๆ
+ */
+/** หน้าสแกน/ภาพถ่าย: มีจุดสีเทาอ่อน (เนื้อกระดาษ ฝุ่น) มาก — หน้าที่วาดจากไฟล์มีเฉพาะขอบตัวอักษร (< 1%) */
+export function isScanLike(g) {
+  let light = 0, white = 0;
+  for (let i = 0; i < g.length; i += 3) { const v = g[i]; if (v > 245) white++; else if (v > 200) light++; }
+  return light / Math.max(1, light + white) > 0.03;
+}
+
+/**
+ * หน้าสแกน: ลบเส้นยาวทั้งแนวนอน/แนวตั้ง (ยอมให้เส้นขาดได้ 3 จุด) ขยายบริเวณที่ลบ 2 จุด แล้วลบฝุ่น (กรอบ 7×7 มีจุดมืด ≤ 6)
+ * วิธีนี้ทดสอบแล้วอ่านตัวเลขในหน้าสแกนได้ดีที่สุด (ภาพยังเป็นสีเทา ให้ OCR แบ่งขาวดำเอง)
+ */
+function cleanScan(g, W, H) {
+  const o = new Uint8Array(g);
+  const dark = new Uint8Array(W * H);
+  for (let i = 0; i < dark.length; i++) dark[i] = g[i] < 175 ? 1 : 0;
+  const mask = new Uint8Array(W * H);
+  const minH = Math.max(40, Math.floor(W / 50)), minV = Math.max(40, Math.floor(H / 50)), GAP = 3;
+  const scan = (len, n, at, min) => {
+    for (let a = 0; a < n; a++) {
+      let s = -1, last = -1;
+      for (let b = 0; b <= len; b++) {
+        const on = b < len && dark[at(a, b)];
+        if (on) { if (s < 0) s = b; last = b; continue; }
+        if (s >= 0 && (b - last > GAP || b === len)) { if (last - s + 1 >= min) for (let k = s; k <= last; k++) mask[at(a, k)] = 1; s = -1; }
+      }
+    }
+  };
+  scan(W, H, (y, x) => y * W + x, minH);
+  scan(H, W, (x, y) => y * W + x, minV);
+  // ขยายบริเวณเส้น 2 จุด (ตารางผลรวมสะสมของ mask) แล้วทำเป็นสีขาว
+  const M = new Uint32Array((W + 1) * (H + 1));
+  for (let y = 0; y < H; y++) { let row = 0; for (let x = 0; x < W; x++) { row += mask[y * W + x]; M[(y + 1) * (W + 1) + x + 1] = M[y * (W + 1) + x + 1] + row; } }
+  const sum = (T, xa, ya, xb, yb) => T[yb * (W + 1) + xb] - T[ya * (W + 1) + xb] - T[yb * (W + 1) + xa] + T[ya * (W + 1) + xa];
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    if (sum(M, Math.max(0, x - 2), Math.max(0, y - 2), Math.min(W, x + 3), Math.min(H, y + 3))) { o[y * W + x] = 255; dark[y * W + x] = 0; }
+  }
+  const S = new Uint32Array((W + 1) * (H + 1));
+  for (let y = 0; y < H; y++) { let row = 0; for (let x = 0; x < W; x++) { row += dark[y * W + x]; S[(y + 1) * (W + 1) + x + 1] = S[y * (W + 1) + x + 1] + row; } }
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    if (dark[y * W + x] && sum(S, Math.max(0, x - 3), Math.max(0, y - 3), Math.min(W, x + 4), Math.min(H, y + 4)) <= 6) o[y * W + x] = 255;
+  }
+  return o;
+}
+
+export function cleanForOcr(g, W, H, grid, { scan = isScanLike(g) } = {}) {
+  if (scan) return cleanScan(g, W, H);
+  // หน้าที่วาดจากไฟล์ (ตัวอักษรเป็นเส้นวาด): ลบเฉพาะเส้นตาราง ไม่ลบจุดเล็ก ๆ (จุดทศนิยมของตัวอักษรขนาดเล็กจางมาก)
+  const o = new Uint8Array(g);
+  const th = otsu(g);
+  if (grid) {
+    const hs = grid.bands.map((b) => b.y1 - b.y0).sort((a, b) => a - b);
+    const bandH = hs[Math.floor(hs.length / 2)] || 40;
+    const minH = Math.max(40, Math.round(W * 0.02)), minV = Math.max(28, Math.round(bandH * 0.75)), GAP = 3;
+    const ya = Math.max(0, Math.floor(grid.y0) - 8), yb = Math.min(H - 1, Math.ceil(grid.y1) + 8);
+    const xa = Math.max(0, Math.floor(grid.x0) - 8), xb = Math.min(W - 1, Math.ceil(grid.x1) + 8);
+    const LINE = 215;
+    const kill = new Uint8Array(W * H);
+    // แนวนอน
+    for (let y = ya; y <= yb; y++) {
+      let s = -1, last = -1;
+      for (let x = xa; x <= xb + GAP + 1; x++) {
+        if (x <= xb && g[y * W + x] < LINE) { if (s < 0) s = x; last = x; continue; }
+        if (s >= 0 && (x - last > GAP || x > xb)) { if (last - s + 1 >= minH) for (let k = s; k <= last; k++) kill[y * W + k] = 1; s = -1; }
+      }
+    }
+    // แนวตั้ง
+    for (let x = xa; x <= xb; x++) {
+      let s = -1, last = -1;
+      for (let y = ya; y <= yb + GAP + 1; y++) {
+        if (y <= yb && g[y * W + x] < LINE) { if (s < 0) s = y; last = y; continue; }
+        if (s >= 0 && (y - last > GAP || y > yb)) { if (last - s + 1 >= minV) for (let k = s; k <= last; k++) kill[k * W + x] = 1; s = -1; }
+      }
+    }
+    for (let y = ya; y <= yb; y++) for (let x = xa; x <= xb; x++) {
+      const i = y * W + x;
+      if (kill[i]) { o[i] = 255; continue; }
+      // ขอบเส้นที่จางกว่า (ติดกับเส้นที่ลบ)
+      if (g[i] > th - 20 && ((x > 0 && kill[i - 1]) || (x < W - 1 && kill[i + 1]) || (y > 0 && kill[i - W]) || (y < H - 1 && kill[i + W]))) o[i] = 255;
+    }
+    // แถบสีเทา: เก็บเฉพาะตัวอักษรสีเข้ม
+    for (const b of grid.bands) if (b.shaded) {
+      for (let y = Math.max(0, Math.floor(b.y0)); y < Math.min(H, Math.ceil(b.y1)); y++) for (let x = xa; x <= xb; x++) if (o[y * W + x] > 120) o[y * W + x] = 255;
+    }
+  }
+  return o;
+}
+
+/**
+ * แยกคอลัมน์ออกจากกันด้วยช่องว่างสีขาว (ภาพใหม่) ก่อน OCR — ข้อความคนละช่องที่ชิดกันจะไม่ถูกอ่านรวมเป็นคำเดียว
+ * คืน { img, W, H, back(words) } — back() แปลงตำแหน่งคำกลับเป็นพิกัดของภาพเดิม
+ */
+export function explodeColumns(c, W, H, grid, gap = 48) {
+  const y0 = Math.max(0, Math.floor(grid.y0) - 4), y1 = Math.min(H, Math.ceil(grid.y1) + 4);
+  const parts = [];
+  let dx = gap;
+  for (const col of grid.cols) {
+    const sx0 = Math.max(0, Math.floor(col.x0) + 2), sx1 = Math.min(W, Math.ceil(col.x1) - 1);
+    if (sx1 - sx0 < 4) continue;
+    parts.push({ sx0, sx1, dx, col });
+    dx += sx1 - sx0 + gap;
+  }
+  const W2 = dx, H2 = y1 - y0;
+  const img = new Uint8Array(W2 * H2).fill(255);
+  for (const p of parts) for (let y = 0; y < H2; y++) img.set(c.subarray((y + y0) * W + p.sx0, (y + y0) * W + p.sx1), y * W2 + p.dx);
+  const back = (words) => words.map((w) => {
+    const p = parts.find((k) => w.x + w.w / 2 >= k.dx - gap / 2 && w.x + w.w / 2 < k.dx + (k.sx1 - k.sx0) + gap / 2) || parts[0];
+    const x = Math.max(p.sx0, Math.min(p.sx1 - 1, w.x - p.dx + p.sx0));
+    const x1 = Math.max(x + 1, Math.min(p.sx1, w.x + w.w - p.dx + p.sx0));
+    return { ...w, x, w: x1 - x, y: w.y + y0, col: grid.cols.indexOf(p.col) };
+  });
+  return { img, W: W2, H: H2, back };
+}
+
+/** หน่วยที่ OCR/PDF อ่านมาแบบมีช่องว่าง/จุดเกิน ("ตร ม . ." "ลบม" "กก") → รูปแบบมาตรฐาน */
+const UNITS = { 'ตรม': 'ตร.ม.', 'ลบม': 'ลบ.ม.', 'ตรว': 'ตร.ว.', 'ตรซม': 'ตร.ซม.', 'กก': 'กก.', 'ม': 'ม.', 'มม': 'มม.', 'ซม': 'ซม.', 'กม': 'กม.', 'ลบซม': 'ลบ.ซม.',
+  'nn': 'กก.', 'AA': 'กก.', 'an': 'กก.', 'fin': 'กก.' }; // OCR อ่าน "กก." เป็นอักษรอังกฤษ
+const WORD_UNITS = /^(ชุด|ต้น|จุด|แผ่น|ท่อน|เส้น|ตัว|บาน|ชิ้น|อัน|งาน|เหมา|เหมารวม|ลิตร|ตัน|ถุง|ก้อน|คู่|หลุม|ป้าย|ม้วน|วง|โคม|เครื่อง|ระบบ|แห่ง|หลัง|ลูก|กล่อง|ถัง|LS|L\.S\.|lot|set|ea|pcs)$/i;
+export function normUnit(v) {
+  const t = String(v ?? '').replace(/[|“”"'`~_©]/g, '').trim();
+  if (!t) return '';
+  const k = t.replace(/[\s.:;,\-]/g, '');
+  if (UNITS[k]) return UNITS[k];
+  if (WORD_UNITS.test(k)) return k;
+  return t.replace(/\s*\.\s*/g, '.').replace(/[\s:;,\-]+$/, '').replace(/\s+/g, ' ').trim();
+}
+/** เศษจาก OCR ในช่อง: เส้นแนวตั้ง "|" เครื่องหมายลอย ๆ ที่ต้น/ท้ายข้อความ */
+export function cleanCell(v) {
+  let t = String(v ?? '').replace(/[|¦]/g, ' ').replace(/\s+/g, ' ').trim();
+  t = t.replace(/^[\s\u0E31\u0E34-\u0E3A\u0E47-\u0E4E“”"'`~_:;,.]+(?=\S)/, '');
+  t = t.replace(/(\s+[.\-–:;,'"“”`~_©®°]+)+$/, '').replace(/^[.\-–:;,'"“”`~_©®°\s]+$/, '');
+  return t.trim();
+}
+
+/**
+ * คำ (พิกัดภาพเดียวกับตาราง) → แถวของข้อความทีละช่อง · คำนอกตารางไม่ใช้ (หัวกระดาษ ตัวหนังสือแนวตั้งที่ขอบ)
+ * คำที่รู้คอลัมน์แล้ว (w.col จาก OCR ทีละคอลัมน์) ลงคอลัมน์นั้น · คำจาก PDF ข้อความ (w.start) ลงคอลัมน์ที่จุดเริ่มคำอยู่
+ * (ข้อความยาวที่ล้นไปช่องว่างข้าง ๆ แบบ Excel จึงไม่ปนกับช่องจำนวน) · อื่น ๆ ลงคอลัมน์ที่คำทับ ≥ 30%
+ */
+export function gridRows(grid, words) {
+  const { bands, cols } = grid;
+  const cells = bands.map(() => cols.map(() => []));
+  for (const w of words || []) {
+    const s = String(w.s || '').trim();
+    if (!s || !(w.h > 0)) continue;
+    const cx = w.x + w.w / 2, cy = w.y + w.h / 2;
+    if ((w.start ? w.x + 1 : cx) < grid.x0 || cx > grid.x1 + (w.start ? 1e9 : 0) || cy < grid.y0 || cy > grid.y1) continue;
+    const b = bands.findIndex((k) => cy >= k.y0 && cy < k.y1);
+    if (b < 0) continue;
+    let hit;
+    if (w.col != null && w.col >= 0) hit = [w.col];
+    else if (w.start) { const i = cols.findIndex((c) => w.x + 1 >= c.x0 && w.x + 1 < c.x1); hit = [i >= 0 ? i : 0]; }
+    else {
+      const ov = cols.map((c) => Math.min(c.x1, w.x + w.w) - Math.max(c.x0, w.x));
+      hit = ov.map((v, i) => (v >= Math.max(1, w.w) * 0.3 ? i : -1)).filter((i) => i >= 0);
+      if (!hit.length) { let bi = 0; ov.forEach((v, i) => { if (v > ov[bi]) bi = i; }); hit = [bi]; }
+    }
+    for (const i of hit) cells[b][i].push({ ...w, s, cy });
+  }
+  return bands.map((band, bi) => {
+    const row = cells[bi].map((ws) => {
+      if (!ws.length) return '';
+      // บรรทัดในช่อง: บรรทัดเดียวกันตาม OCR (ln) หรือช่วงความสูงที่ทับกัน ≥ 40% — สระบน/วรรณยุกต์ทำให้กึ่งกลางคำไม่เท่ากัน
+      const lines = [];
+      for (const w of ws.sort((a, b) => a.y - b.y)) {
+        const l = lines.find((k) => (w.ln != null && k.ln === w.ln)
+          || (w.ln == null && Math.min(k.y1, w.y + w.h) - Math.max(k.y0, w.y) >= Math.min(k.y1 - k.y0, w.h) * 0.4));
+        if (l) { l.ws.push(w); l.y0 = Math.min(l.y0, w.y); l.y1 = Math.max(l.y1, w.y + w.h); }
+        else lines.push({ ln: w.ln, y0: w.y, y1: w.y + w.h, ws: [w] });
+      }
+      return lines.sort((a, b) => (a.y0 + a.y1) - (b.y0 + b.y1)).map((l) => {
+        const hs = l.ws.map((w) => w.h).sort((a, b) => a - b);
+        return joinWords(l.ws.sort((a, b) => a.x - b.x), hs[Math.floor(hs.length / 2)]);
+      }).join(' ');
+    }).map((t) => fixNumber(cleanCell(normThai(t))));
+    row.shaded = band.shaded;
+    return row;
+  });
+}

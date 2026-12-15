@@ -7,7 +7,7 @@
  */
 'use strict';
 // SW BEGIN
-const VERSION = '1.0.26';
+const VERSION = '1.0.27';
 const FILES = [
   'assets/brand/brand.json',
   'assets/css/styles.css',
@@ -42,9 +42,11 @@ const FILES = [
   'assets/js/motion.js',
   'assets/js/net.js',
   'assets/js/outbox.js',
+  'assets/js/pdf-grid.js',
   'assets/js/pdf-import.js',
   'assets/js/pdf-table.js',
   'assets/js/pdf.js',
+  'assets/js/printhtml.js',
   'assets/js/rules.js',
   'assets/js/sign.js',
   'assets/js/store.js',
@@ -61,6 +63,7 @@ const FILES = [
   'assets/js/views/intro.js',
   'assets/js/views/library.js',
   'assets/js/views/login.js',
+  'assets/js/views/mailcards.js',
   'assets/js/views/meetings.js',
   'assets/js/views/myaccess.js',
   'assets/js/views/present.js',
@@ -81,7 +84,9 @@ const FILES = [
   'assets/js/views/tab-settings.js',
   'assets/js/views/tab-subs.js',
   'assets/js/views/tab-updates.js',
+  'assets/js/views/team.js',
   'assets/js/views/vote.js',
+  'assets/js/views/weekly.js',
   'assets/js/vocab.js',
   'assets/mascot/custom/engy-busy.webp',
   'assets/mascot/custom/engy-cheer.webp',

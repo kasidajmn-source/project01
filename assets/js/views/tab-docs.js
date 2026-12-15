@@ -12,7 +12,7 @@ export function renderDocs(el, ctx, sub) {
   if (st.pid !== p.id) { st.pid = p.id; st.q = ''; }
   const pid = encodeURIComponent(p.id);
   const cat = sub ? decodeURIComponent(sub) : '';
-  const files = store.filesOf(p.id);
+  const files = store.docsOf(p.id);
   const cats = [...new Set([...(p.docCategories || []), ...files.map((f) => f.category || 'อื่นๆ')])];
   const count = (c) => files.filter((f) => (f.category || 'อื่นๆ') === c).length;
   const maxMB = Math.round(store.maxUploadBytes() / 1048576);
@@ -176,7 +176,7 @@ function catOptions(cats, sel) {
 
 function uploadDialog(ctx, files, defaultCat) {
   const { p } = ctx;
-  const cats = [...new Set([...(p.docCategories || []), ...store.filesOf(p.id).map((f) => f.category)].filter(Boolean))];
+  const cats = [...new Set([...(p.docCategories || []), ...store.docsOf(p.id).map((f) => f.category)].filter(Boolean))];
   const max = store.maxUploadBytes();
   const m = openModal({
     title: `อัปโหลด ${files.length} ไฟล์`,

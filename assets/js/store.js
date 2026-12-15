@@ -334,6 +334,8 @@ export const store = {
     return this.data.files.filter((f) => f.projectId === pid)
       .sort((a, b) => String(b.uploadedAt || '').localeCompare(String(a.uploadedAt || '')));
   },
+  /** 1.0.27 ไฟล์ในคลังเอกสาร (ไม่รวมรูปทีมงาน — แสดงในแผงทีมงาน) */
+  docsOf(pid) { return this.filesOf(pid).filter((f) => f.category !== R.TEAM_FILE_CATEGORY); },
   subsOf(pid) {
     return this.data.subs.filter((s) => s.projectId === pid)
       .sort((a, b) => (+b.no || 0) - (+a.no || 0));
@@ -554,6 +556,67 @@ export const store = {
       }
     }
     return saved;
+  },
+
+  // ---------- 1.0.27 ทีมงานโครงการ ----------
+  teamOf(pid) { const p = this.project(pid); return p ? R.teamOf(p) : []; },
+  teamRights(pid) { const p = this.project(pid); return p && !this.legacy ? R.teamRights(p, this.me) : {}; },
+  teamFile(id) { return id ? this.data.files.find((f) => f.id === id && f.category === R.TEAM_FILE_CATEGORY) || null : null; },
+  /** รูปทีมงาน: ย่อเหลือไม่เกิน 480 จุด (JPEG) ก่อนอัปโหลด */
+  async uploadTeamPhoto(pid, file) {
+    if (!/^image\//.test(file?.type || '')) throw new Error('เลือกไฟล์รูปภาพ (JPG/PNG)');
+    if (this.mode === 'gas' && this.serverOutdated('1.0.27')) throw new Error('เพิ่มรูปทีมงานได้หลังอัปเดต Code.gs เป็น 1.0.27');
+    const url = await shrinkImage(file, 480);
+    // data URL → ไฟล์ (ไม่ใช้ fetch — CSP ของแอปไม่อนุญาต data:)
+    const mt = /^data:(image\/[\w.+-]+);base64,(.*)$/.exec(url || '');
+    if (!mt) throw new Error('เปิดรูปนี้ไม่ได้ — ลองไฟล์ JPG/PNG อื่น');
+    const bin = atob(mt[2]);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const type = /png/.test(mt[1]) ? 'image/png' : 'image/jpeg';
+    const f = new File([bytes], `team-${Date.now()}.${type === 'image/png' ? 'png' : 'jpg'}`, { type });
+    return this.uploadFile(pid, R.TEAM_FILE_CATEGORY, f, { team: true, note: 'รูปทีมงานโครงการ' });
+  },
+  /** บันทึกทีมงาน — สิทธิ์ตาม R.teamRights (เซิร์ฟเวอร์ตรวจซ้ำ) */
+  async saveTeam(pid, team) {
+    const p = this.project(pid);
+    const rights = this.teamRights(pid);
+    if (!rights.full && !rights.helpers && !rights.self) throw permError('คุณไม่มีสิทธิ์แก้ไขทีมงานของโครงการนี้');
+    if (this.mode === 'gas') {
+      if (this.serverOutdated('1.0.27')) throw new Error('แก้ทีมงานได้หลังอัปเดต Code.gs เป็น 1.0.27');
+      const r = await this.backend.saveTeam(pid, team);
+      this._upsert('projects', { ...p, team: r.team, updatedAt: r.updatedAt });
+      this._commit();
+      return r.team;
+    }
+    const photos = Object.fromEntries(this.data.files.filter((f) => f.projectId === pid && f.category === R.TEAM_FILE_CATEGORY).map((f) => [f.id, true]));
+    const next = R.cleanTeam(team, photos, () => uid('T'));
+    const err = R.teamDiffAllowed(R.teamRaw(p), next, rights, this.me);
+    if (err) throw permError(err);
+    let rec = { ...p, team: next, updatedAt: nowIso() };
+    if (this.cloud) rec = { ...rec, ...(await this.backend.saveProject(rec, { invite: false, by: this.me.name })), team: next };
+    this._upsert('projects', rec);
+    this._commit();
+    return next;
+  },
+  /** รูปความคืบหน้าล่าสุดของโครงการ (สำหรับรายงานผู้บริหาร) — รูปจากรายงานประจำวัน/บันทึกความคืบหน้าก่อน ไม่รวมรูปทีมงาน/ห้องสนทนา */
+  progressPhotos(pid, n = 3) {
+    const imgs = this.filesOf(pid).filter((f) => (/^image\//.test(f.mime || '') || /\.(jpe?g|png|webp|gif|heic)$/i.test(f.name || '')) && f.category !== R.TEAM_FILE_CATEGORY && f.category !== CHAT_FILE_CATEGORY && !f.subId);
+    const prog = imgs.filter((f) => f.category === DAILY_FILE_CATEGORY || f.updateId);
+    return [...prog, ...imgs.filter((f) => !prog.includes(f))].slice(0, Math.max(0, n));
+  },
+
+  /** 1.0.27 ตั้งค่าอีเมลรายงานประจำวัน/สัปดาห์ของโครงการ (ว่าง = ใช้ค่าเริ่มต้นของระบบ) — เจ้าของโครงการหรือผู้ดูแลระบบ */
+  canEditProjectMail(pid) {
+    const p = this.project(pid);
+    return !!p && !this.legacy && (R.isOwner(p, this.me) || !!this.me.isAdmin);
+  },
+  async saveProjectMail(pid, rules) {
+    const p = this.project(pid);
+    if (!this.canEditProjectMail(pid)) throw permError('เฉพาะเจ้าของโครงการหรือผู้ดูแลระบบเท่านั้นที่ตั้งค่าอีเมลของโครงการได้');
+    if (this.serverRules && this.serverOutdated('1.0.27')) throw new Error('ตั้งค่าอีเมลแยกรายโครงการได้หลังอัปเดต Code.gs เป็น 1.0.27');
+    const mailRules = R.cleanProjectMailRules(rules);
+    return this.saveProject({ ...p, mailRules }, { invite: false });
   },
 
   /** บันทึกสมาชิก สิทธิ์ และขั้นตอนพิจารณา (เฉพาะเจ้าของโครงการ) */
@@ -908,10 +971,15 @@ export const store = {
     return this.can(p, 'uploadDocs');
   },
 
-  async uploadFile(pid, category, file, { note = '', updateId = '', subId = '', onProgress, chat = '', refId = '', dailyId = '' } = {}) {
+  async uploadFile(pid, category, file, { note = '', updateId = '', subId = '', onProgress, chat = '', refId = '', dailyId = '', team = false } = {}) {
     if (dailyId) { updateId = dailyId; subId = ''; chat = ''; }
+    if (team) { updateId = ''; subId = ''; chat = ''; dailyId = ''; category = R.TEAM_FILE_CATEGORY; }
     // ไฟล์แนบของเรื่องขออนุมัติ รูปของบันทึกความคืบหน้า และไฟล์ในห้องสนทนา ใช้สิทธิ์ของงานนั้นแทนสิทธิ์คลังเอกสาร
-    if (chat) {
+    if (team) {
+      // 1.0.27 รูปทีมงาน: ผู้ที่แก้ทีมงานได้ · รูปภาพเท่านั้น
+      if (!R.canEditTeam(this.project(pid), this.me)) throw permError('คุณไม่มีสิทธิ์เพิ่มรูปทีมงานของโครงการนี้');
+      if (!/^image\/(jpeg|png|webp)$/.test(file.type || '')) throw new Error('รูปทีมงานต้องเป็นไฟล์ภาพ JPG/PNG/WebP');
+    } else if (chat) {
       if (!R.canPostChannel(chat, this.project(pid), this.me, chat === 'meeting' ? this.meeting(refId) : null)) throw permError('คุณไม่มีสิทธิ์แนบไฟล์ในห้องนี้');
       category = CHAT_FILE_CATEGORY;
     } else if (dailyId) {
@@ -929,7 +997,7 @@ export const store = {
     let rec;
     if (this.cloud) {
       rec = await this.backend.uploadFile({
-        project: this.project(pid), projectId: pid, category, file, note, updateId, subId, by: me.name, byEmail: me.email, chat, refId, dailyId,
+        project: this.project(pid), projectId: pid, category, file, note, updateId, subId, by: me.name, byEmail: me.email, chat, refId, dailyId, team,
       }, onProgress);
     } else {
       rec = {
@@ -1543,17 +1611,21 @@ export const store = {
     return out;
   },
   /** สร้างอีเมลรายงานในหน้าเว็บ (SharePoint / OneDrive / โหมดทดลอง) */
-  reportPlan(kind, { projectId = '', date = '', month = '' } = {}) {
+  reportPlan(kind, { projectId = '', date = '', month = '', ids: only = null, testTo = '', force = false } = {}) {
     const today = date || thaiNow().date;
     const projects = projectId ? [this.project(projectId)].filter(Boolean) : this.visibleProjects();
     const ids = new Set(projects.map((p) => p.id));
     const of = (t) => this.data[t].filter((x) => !x.projectId ? !projectId : ids.has(x.projectId));
     const c = { projects, subs: of('subs'), reqs: of('reqs'), settings: this.settings, nowIso: nowIso(), today, appUrl: this.appUrl() };
+    // 1.0.27 เฉพาะโครงการที่ถึงเวลา · ส่งทดสอบถึงคนเดียว · ฉบับพิมพ์ (ไม่ตรวจผู้รับ)
+    if (only) c.ids = only;
+    if (testTo) c.testTo = testTo;
+    if (force) c.force = true;
     if (kind === 'reminders') { c.meetings = of('meetings'); return R.reminderPlan(c); }
     if (kind === 'daily') {
       c.daily = of('daily');
       // 1.0.26 ผลงานเทียบแผน ณ วันนี้ (เทียบเมื่อวาน) และรูปถ่ายของวันนี้
-      const dp = R.mailRules(this.settings).daily.parts;
+      const dp = [R.mailRules(this.settings).daily.parts, ...projects.map((p) => R.mailRules(this.settings, p).daily.parts)].flat();
       if (dp.includes('progress')) c.progress = this._progressMap(projects, today, R.addDaysIso(today, -1));
       if (dp.includes('photos')) c.files = of('files');
       return R.dailyPlan(c);
@@ -1623,6 +1695,41 @@ export const store = {
     }
     return { html, images, map };
   },
+  /** 1.0.27 ส่งทดสอบรูปแบบอีเมลถึงอีเมลของตัวเองเท่านั้น (ผู้ดูแลระบบ · เจ้าของโครงการสำหรับรายงานของโครงการตน) */
+  canTestReport(kind, projectId = '') {
+    const p = projectId ? this.project(projectId) : null;
+    return !!this.me.isAdmin || (!!p && (kind === 'daily' || kind === 'weekly') && R.isOwner(p, this.me));
+  },
+  async testReport(kind, opts = {}) {
+    if (!this.canTestReport(kind, opts.projectId)) throw permError('เฉพาะผู้ดูแลระบบ (หรือเจ้าของโครงการสำหรับรายงานของโครงการตน) เท่านั้นที่ส่งทดสอบได้');
+    const me = R.norm(this.me.email);
+    if (!R.validEmail(me)) throw new Error('ยังไม่ได้ระบุอีเมลของคุณ — ตั้งได้ที่หน้า ตั้งค่า');
+    if (this.serverRules) {
+      if (this.serverOutdated('1.0.27')) throw new Error('ส่งทดสอบได้หลังอัปเดต Code.gs เป็น 1.0.27');
+      return this.backend.testReport(kind, opts);
+    }
+    let msgs = this.reportPlan(kind, { ...opts, testTo: me });
+    if (kind === 'reminders' || kind === 'monthly') {
+      msgs = msgs.slice(0, 2).map((m) => ({ ...m, to: [me], subject: `[ทดสอบ] ${m.subject}`, test: true,
+        html: `<p style="margin:0 0 10px;padding:8px 12px;background:#FFF6D6;border:1px solid #F0D58C;border-radius:6px;font-size:13px;color:#7A5A00">อีเมลทดสอบรูปแบบ — ฉบับจริงส่งถึง ${m.to.length} คน</p>${m.html}` }));
+    }
+    msgs = msgs.filter((m) => m.to.length === 1 && m.to[0] === me).slice(0, kind === 'reminders' || kind === 'monthly' ? 2 : 1);
+    if (!msgs.length) return { sent: 0, none: true };
+    const r = await this._mail(msgs);
+    return { sent: r.sent || 0, simulated: this.mode === 'local', subjects: msgs.map((m) => m.subject), to: me, skipped: !!r.skipped };
+  },
+  /** 1.0.27 รายงานประจำสัปดาห์ฉบับพิมพ์ (ทั้งฉบับ รวม S-Curve ตาราง และรูป) — ผู้ที่ดูโครงการได้และไม่ใช่ผู้รับจ้าง */
+  canSeeWeekly(pid) {
+    const p = this.project(pid);
+    return !!p && this.canView(p) && (this.me.isAdmin || this.me.isExec || this.me.isDept || R.roleOf(p, this.me.email) !== 'contractor');
+  },
+  async weeklyPrint(pid, date) {
+    if (!this.canSeeWeekly(pid)) throw permError('คุณไม่มีสิทธิ์ดูรายงานประจำสัปดาห์ของโครงการนี้');
+    const m = this.reportPlan('weekly', { projectId: pid, date, force: true })[0];
+    if (!m) return null;
+    const r = m.inline?.length ? await this._inlineResolve(m, { budget: 8 * 1048576 }) : { html: m.html, map: {} };
+    return { subject: m.subject, html: R.inlineToSrc(r.html, r.map) };
+  },
   /** ส่งรายงานทันที — คืน { sent, failed, skipped } */
   async sendReport(kind, opts = {}) {
     if (!this.canSendReport(kind, opts.projectId)) throw permError('คุณไม่มีสิทธิ์ส่งรายงานนี้');
@@ -1642,6 +1749,11 @@ export const store = {
       log[kind] = kind === 'monthly' ? month : today;
       log[`${kind}At`] = nowIso();
       log[`${kind}Res`] = { sent: res.sent, failed: 0, skipped: res.skipped, by: this.me.email };
+      if (kind === 'daily' || kind === 'weekly') {
+        log.P = { ...(log.P || {}) };
+        log.P[kind] = { ...(log.P[kind] || {}) };
+        for (const m of msgs) if (m.projectId) log.P[kind][m.projectId] = log[kind];
+      }
       await this.saveSettings({ jobLog: log }).catch(() => {});
     }
     return res;
@@ -1649,13 +1761,24 @@ export const store = {
   /** อีเมลอัตโนมัติที่ถึงเวลาแต่ยังไม่ได้ส่ง (SharePoint / OneDrive / โหมดทดลอง — Google ส่งเองที่เซิร์ฟเวอร์) */
   pendingJobs() {
     if (this.serverRules || this.legacy || !this.me.isAdmin) return [];
-    return R.dueJobs(this.settings, thaiNow(), this.settings.jobLog || {});
+    return R.dueJobs(this.settings, thaiNow(), this.settings.jobLog || {}, this.visibleProjects());
   },
   async runPendingJobs(onProgress) {
     const out = {};
+    const now = thaiNow();
     for (const kind of this.pendingJobs()) {
       onProgress?.(kind);
-      out[kind] = await this.sendReport(kind, { date: thaiNow().date });
+      // 1.0.27 รายงานประจำวัน/สัปดาห์: เฉพาะโครงการที่ถึงเวลาตามค่าตั้งของโครงการ
+      const ids = kind === 'daily' || kind === 'weekly' ? R.dueProjects(kind, this.settings, this.visibleProjects(), now, this.settings.jobLog || {}) : null;
+      out[kind] = await this.sendReport(kind, { date: now.date, ...(ids ? { ids } : {}) });
+      if (ids && ids.length) {
+        const log = { ...(this.settings.jobLog || {}) };
+        log.P = { ...(log.P || {}) };
+        log.P[kind] = { ...(log.P[kind] || {}) };
+        for (const id of ids) log.P[kind][id] = now.date;
+        log[kind] = now.date;
+        await this.saveSettings({ jobLog: log }).catch(() => {});
+      }
     }
     return out;
   },

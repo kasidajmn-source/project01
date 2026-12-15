@@ -75,6 +75,9 @@ export const gasBackend = {
   accessOptions: () => api('accessOptions'),
   requestRole: (request) => api('requestRole', { request }),
   cancelAccess: (id) => api('cancelAccess', { id }),
+  // 1.0.27 ส่งทดสอบรูปแบบอีเมลถึงตัวเอง · ทีมงานโครงการ
+  testReport: (kind, { projectId = '', date = '' } = {}) => api('testReport', { kind, projectId, date }, { timeout: 300000 }),
+  saveTeam: (projectId, team) => api('saveTeam', { projectId, team }),
   async logout() {
     try { if (conf.token) await api('logout', {}, { timeout: 15000 }); } catch { /* ignore */ }
     conf.token = '';
@@ -105,10 +108,10 @@ export const gasBackend = {
   saveUpdate: (u, opts = {}) => api('saveUpdate', { update: u, ...opts }),
   deleteUpdate: (id) => api('deleteUpdate', { id }),
 
-  async uploadFile({ projectId, category, file, note = '', updateId = '', subId = '', id = '', chat = '', refId = '', dailyId = '' }) {
+  async uploadFile({ projectId, category, file, note = '', updateId = '', subId = '', id = '', chat = '', refId = '', dailyId = '', team = false }) {
     const base64 = await readAsBase64(file);
     return api('uploadFile', {
-      projectId, category, note, updateId, subId, fileId: id, chat, refId, dailyId,
+      projectId, category, note, updateId, subId, fileId: id, chat, refId, dailyId, ...(team ? { team: true } : {}),
       name: file.name, mime: file.type || 'application/octet-stream', base64,
     }, { timeout: 300000 });
   },

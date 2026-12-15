@@ -5,6 +5,7 @@ import { esc, icon, toast, confirmBox, setBusy, guard, emptyState, safeUrl, fmt 
 import { projectFieldsHTML, bindDateSync, readProjectFields, validateProject, rememberType } from './project-form.js';
 import { mountSCurve } from '../charts.js';
 import { openSignMaker } from '../sign.js';
+import { projectMailCards, bindProjectMail } from './mailcards.js';
 
 const R = globalThis.PTRules;
 
@@ -23,6 +24,8 @@ export function renderProjectSettings(el, ctx) {
   }
   const d = { ...p, planPoints: [...(p.planPoints || [])], docCategories: [...(p.docCategories || [])], installments: (p.installments || []).map((x) => ({ ...x })) };
   const instOld = store.mode === 'gas' && store.serverOutdated('1.0.17');
+  // 1.0.27 ตั้งค่าอีเมลของโครงการ (เจ้าของโครงการ/ผู้ดูแลระบบ)
+  const mailOk = store.canEditProjectMail(p.id) && !(store.mode === 'gas' && store.serverOutdated('1.0.27'));
 
   el.innerHTML = `
   <form class="settings" id="ps" novalidate>
@@ -98,7 +101,16 @@ export function renderProjectSettings(el, ctx) {
     </section>` : ''}
 
     <div class="save-bar"><span class="muted" id="dirty-note"></span><button class="btn btn-primary" type="submit" data-act="save">${icon('check')}บันทึกการตั้งค่า</button></div>
-  </form>`;
+  </form>
+  ${mailOk ? `<section class="panel" id="ps-mail">
+    <header class="panel-head"><h2>${icon('mail')}อีเมลอัตโนมัติของโครงการนี้</h2><span class="muted small">รายงานประจำวัน/สัปดาห์ — ส่งวันไหน กี่โมง ถึงใคร</span></header>
+    <div id="ps-mail-cards">${projectMailCards(p)}</div>
+    <div class="save-row"><button type="button" class="btn btn-primary" data-act="mail-save">${icon('check')}บันทึกการตั้งค่าอีเมล</button></div>
+  </section>` : ''}`;
+  if (mailOk) {
+    const ctl = bindProjectMail(el.querySelector('#ps-mail-cards'), p, () => ctx.rerender());
+    el.querySelector('[data-act="mail-save"]').addEventListener('click', (e) => ctl.save(e.currentTarget));
+  }
 
   const form = el.querySelector('#ps');
   bindDateSync(form);

@@ -65,6 +65,7 @@ async function run(label, viewport) {
     `${P}/overview`, `${P}/boq`, `${P}/boq/plan`, `${P}/updates`, `${P}/updates/new`,
     `${P}/daily`, `${P}/daily/new`, `${P}/daily/c`, info.daily && `${P}/daily/${info.daily}`,
     `${P}/subs`, `${P}/docs`, `${P}/chat`, `${P}/chat/internal`, `${P}/chat/meetings`, `${P}/k`, `${P}/members`, `${P}/settings`,
+    `${P}/weekly`, // 1.0.27 รายงานประจำสัปดาห์ฉบับพิมพ์
     info.meeting && `#/meetings/${info.meeting}`,
     '#/ไม่มีหน้านี้',
   ].filter(Boolean);

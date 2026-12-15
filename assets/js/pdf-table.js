@@ -17,8 +17,9 @@ export function normThai(s) {
     .replace(/\u0E31\s+(?=[\u0E01-\u0E2E])/g, '\u0E31') // ไม้หันอากาศต้องมีตัวสะกดตามเสมอ
     .replace(/([\u0E40-\u0E44])\s+(?=[\u0E01-\u0E2E])/g, '$1') // สระหน้า (เ แ โ ใ ไ) ติดกับพยัญชนะถัดไป
     .replace(/\u0E4D([\u0E48-\u0E4B])\u0E32/g, '$1\u0E33')
+    .replace(/([\u0E48-\u0E4B])[\u0E48-\u0E4B]\u0E32/g, '$1\u0E33') // OCR อ่านนิคหิตของสระอำเป็นวรรณยุกต์ซ้ำ ("น้้า" → "น้ำ")
     .replace(/[\u200B\u00AD]/g, '')
-    .replace(/([\u0E01-\u0E2E])\s+\.(?=\s*[\u0E01-\u0E2E]|\s*$)/g, '$1.').replace(/\.\s+(?=[\u0E01-\u0E2E]\.?(\s|$))/g, '.') // อักษรย่อ "ตร .ม ." → "ตร.ม."
+    .replace(/([\u0E01-\u0E2E\u0E31-\u0E3A\u0E47-\u0E4E])\s+\.(?=\s|$|[\u0E01-\u0E4E(])/g, '$1.').replace(/\.\s+(?=[\u0E01-\u0E2E]\.?(\s|$))/g, '.') // อักษรย่อ "ตร .ม ." → "ตร.ม."
     .replace(/[ \t\u00A0]+/g, ' ')
     .trim();
   return t;
@@ -28,7 +29,7 @@ const NUMERIC = /^[-–(]?\s*\d[\d,]*(\.\d+)?\s*\)?$/;
 const THAI = /[\u0E01-\u0E5B]/;
 const PUNCT = /^[.,:;'"`~_\-–—|/\\]+$/;
 /** ต่อคำ: อักษรไทยกับอักษรไทย (OCR แยกเป็นพยางค์) เว้นวรรคเมื่อห่างเกินครึ่งความสูงตัวอักษร · อื่น ๆ เกิน ~1/5 */
-function joinWords(ws, hh) {
+export function joinWords(ws, hh) {
   let out = '', prev = null;
   for (const w of ws) {
     if (prev) {
@@ -171,7 +172,9 @@ export function linesToRows(lines) {
 export function fixNumber(v) {
   const t = String(v || '').trim();
   if (!/^[\d\s,.:;']+$/.test(t) || !/\d/.test(t)) return v;
-  let x = t.replace(/[.,:;']+$/, '').replace(/(\d)\s+(?=\d{3}\b)/g, '$1').replace(/:/g, '.');
+  let x = t.replace(/[.,:;']+$/, '').replace(/(\d)([,.])\s+(?=\d)/g, '$1$2').replace(/(\d)\s+(?=\d{3}\b)/g, '$1').replace(/:/g, '.');
+  // "1.091.61" (จุลภาคอ่านเป็นจุด) → "1,091.61"
+  if (/^\d{1,3}(\.\d{3})+\.\d{2}$/.test(x)) x = x.replace(/\.(?=\d{3}[.])/g, ',');
   x = x.replace(/,(\d{2})$/, '.$1'); // ทศนิยมที่อ่านเป็นจุลภาค
   if (!/^\d{1,3}(,\d{3})*(\.\d+)?$|^\d+(\.\d+)?$/.test(x)) return v;
   return x;
@@ -237,4 +240,56 @@ export function cellValue(s) {
   if (!/^[-–(]?\d[\d,]*(\.\d+)?\)?$/.test(t)) return s;
   const n = parseFloat(t.replace(/[(),–-]/g, '').replace(/,/g, ''));
   return isFinite(n) ? (/^[-–(]/.test(t) ? -n : n) : s;
+}
+
+// ---------- 1.0.27 รวมหลายหน้า: เลือกเฉพาะหน้าที่เป็นตารางรายการ (ไฟล์ราคากลางมักมี ปร.6 ปร.5 และหน้าสรุปของ ปร.4 ปนอยู่) ----------
+const POS = (c) => { const v = cellValue(c); return typeof v === 'number' && v > 0; };
+const LETTER = /[A-Za-zก-ฮ]/;
+/** แถวรวม: แถบสีเทา หรือขึ้นต้นด้วย "รวม/ยอดรวม/total" */
+export function isTotalRow(r) {
+  return !!r.shaded || r.some((c) => /^\s*(รวม|ยอดรวม|ยอดยก|ยกมา|ยกไป|total|sum\b)/i.test(String(c ?? '')));
+}
+/** แถวรายการ: มีตัวเลขมากกว่าศูนย์อย่างน้อย 2 ช่อง (ไม่นับช่องแรก = ลำดับ) และมีข้อความ */
+export function isDataRow(r) {
+  return r.slice(1).filter(POS).length >= 2 && r.some((c) => LETTER.test(String(c ?? '')));
+}
+/**
+ * pages = [{ no, rows }] (rows ของแต่ละหน้าแยกกัน) →
+ * { rows (หัวตาราง + รายการของหน้าที่ใช้), used: [เลขหน้า], skipped: [{ page, why }], totals: [{ page, value }] }
+ * ใช้หน้าที่มีแถวรายการ และจำนวนคอลัมน์ตรงกับหน้าส่วนใหญ่ · แถวรวมของแต่ละหน้าเก็บไว้ตรวจยอด (ไม่นำเข้าเป็นรายการ)
+ */
+export function combinePages(pages) {
+  const info = pages.map((p) => {
+    const rows = (p.rows || []).filter((r) => r.some((c) => String(c ?? '').trim()));
+    const data = rows.filter((r) => !isTotalRow(r) && isDataRow(r)).length;
+    return { ...p, rows, data, width: Math.max(0, ...rows.map((r) => r.length)) };
+  });
+  const cands = info.filter((p) => p.data > 0);
+  if (!cands.length) return { rows: info.flatMap((p) => p.rows), used: info.map((p) => p.no), skipped: [], totals: [] };
+  const weight = new Map();
+  for (const p of cands) weight.set(p.width, (weight.get(p.width) || 0) + p.data);
+  const width = [...weight.entries()].sort((a, b) => b[1] - a[1])[0][0];
+  const used = cands.filter((p) => p.width === width);
+  const pad = (r) => { const o = [...r]; while (o.length < width) o.push(''); o.shaded = r.shaded; return o; };
+  const out = [], totals = [];
+  used.forEach((p, k) => {
+    // หัวตาราง: แถวแรก ๆ ที่มีคำหัวตาราง ≥ 2 คำและไม่มีตัวเลข (+ แถวหัวตารางย่อยถัดไป)
+    let hs = -1;
+    for (let i = 0; i < Math.min(10, p.rows.length); i++) if (!p.rows[i].some(POS) && p.rows[i].filter((c) => HEAD.test(c)).length >= 2) { hs = i; break; }
+    let he = hs;
+    while (hs >= 0 && he + 1 < p.rows.length && he - hs < 2 && !p.rows[he + 1].some(POS) && p.rows[he + 1].some((c) => HEAD.test(c)) && !isDataRow(p.rows[he + 1])) he++;
+    if (k === 0 && hs >= 0) out.push(...p.rows.slice(hs, he + 1).map(pad));
+    const body = p.rows.slice(he + 1);
+    let total = null;
+    body.forEach((r, i) => {
+      const nums = r.map(cellValue).filter((v) => typeof v === 'number' && v > 0);
+      // แถวรวมที่ไม่มีคำว่า "รวม" (ช่องข้อความว่าง มีแต่ยอดเงิน) ที่ท้ายหน้า
+      const bare = i === body.length - 1 && nums.length === 1 && !r.some((c) => LETTER.test(String(c ?? '')));
+      if (isTotalRow(r) || bare) { if (nums.length) total = Math.max(...nums); return; }
+      out.push(pad(r));
+    });
+    totals.push({ page: p.no, value: total });
+  });
+  const skipped = info.filter((p) => !used.includes(p)).map((p) => ({ page: p.no, why: p.data ? 'ตารางคนละรูปแบบ' : 'ไม่มีรายการที่มีจำนวนและราคา' }));
+  return { rows: out, used: used.map((p) => p.no), skipped, totals };
 }

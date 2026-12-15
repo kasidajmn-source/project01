@@ -2,14 +2,16 @@ import { store } from '../store.js';
 import { planSeries, actualSeries, groupBreakdown, PRICE_BASIS, timeFraction, todayISO, hasSchedule } from '../calc.js';
 import { esc, fmt, icon, moneyHTML } from '../ui.js';
 import { subRow } from './tab-subs.js';
+import { teamPanelHTML, bindTeamPanel } from './team.js';
 
 const R = globalThis.PTRules;
 import { mountSCurve } from '../charts.js';
 
-export function renderOverview(el, { p, a }) {
+export function renderOverview(el, ctx) {
+  const { p, a } = ctx;
   const items = store.boqOf(p.id);
   const ups = store.updatesOf(p.id);
-  const files = store.filesOf(p.id);
+  const files = store.docsOf(p.id);
   const att = store.attendanceOf(p.id);
   const groups = groupBreakdown(p, items, a.cum, undefined, att);
   const sched = hasSchedule(items);
@@ -73,6 +75,8 @@ export function renderOverview(el, { p, a }) {
       <ul class="issues">${issues.map((u) => `<li><span>${fmt.date(u.date)}</span>${esc(u.issues)}</li>`).join('')}</ul>
     </section>` : ''}
 
+    ${teamPanelHTML(p)}
+
     <section class="panel ov-docs">
       <header class="panel-head"><h2>เอกสารโครงการ</h2><a class="link" href="#/p/${pid}/docs">เปิดคลังเอกสาร</a></header>
       <ul class="catlist">${(p.docCategories || []).map((c) => `<li><a href="#/p/${pid}/docs/${encodeURIComponent(c)}">${icon('folder')}<span>${esc(c)}</span><em>${catCount[c] || 0}</em></a></li>`).join('')}</ul>
@@ -84,6 +88,7 @@ export function renderOverview(el, { p, a }) {
     actual: actualSeries(p, items, ups, undefined, att),
     start: p.startDate, end: p.endDate,
   });
+  bindTeamPanel(el, p, () => ctx.rerender?.());
 }
 
 /** เรื่องขออนุมัติที่รอพิจารณา และสถานะเอกสารที่ต้องส่ง */

@@ -1,11 +1,14 @@
 // โหมดนำเสนอเต็มจอ: สไลด์ภาพรวม + สไลด์ละโครงการ
 import { store } from '../store.js';
 import { planSeries, actualSeries, groupBreakdown, todayISO, METHODS } from '../calc.js';
-import { esc, fmt, icon, gauge, chip, moneyHTML, daysText, fileKind } from '../ui.js';
+import { esc, fmt, icon, gauge, chip, moneyHTML, daysText } from '../ui.js';
 import { deltaHTML } from './common.js';
 import { mountSCurve } from '../charts.js';
+import { faceHTML, fillFaces, fillPhotos } from './team.js';
 
-export function startPresentation(rows, pf) {
+const R = globalThis.PTRules;
+
+export function startPresentation(rows, pf, { photos: nPhotos = 3 } = {}) {
   const S = store.settings;
   const today = todayISO();
   const slides = [];
@@ -46,9 +49,14 @@ export function startPresentation(rows, pf) {
     const groups = groupBreakdown(p, items, a.cum, undefined, store.attendanceOf(p.id)).slice(0, 6);
     const last = ups[ups.length - 1];
     const issue = [...ups].reverse().find((u) => u.issues);
-    const photo = store.filesOf(p.id).find((f) => fileKind(f).kind === 'image');
+    // 1.0.27 รูปความคืบหน้าล่าสุด 1–3 รูป · ผู้ควบคุมงาน (รูปหน้า) · ผู้ช่วยงานจากแผนก (มาช่วยทำอะไร)
+    const photos = store.progressPhotos(p.id, nPhotos);
+    const team = store.legacy ? [] : R.teamOf(p).filter((x) => x.show);
+    const sups = team.filter((x) => x.role === 'supervisor' || (x.role === 'owner' && x.acts === 'supervisor'));
+    const helpers = team.filter((x) => x.role === 'helper');
+    const who = (x, note) => `<li>${faceHTML(x, 52)}<span><b>${esc(x.name)}</b>${x.title ? `<small>${esc(x.title)}</small>` : ''}${note && x.note ? `<small class="slp-note">${esc(x.note)}</small>` : ''}</span></li>`;
     slides.push({
-      p, a, items, ups, photo,
+      p, a, items, ups, photos: photos.length,
       html: `<div class="sl sl-proj">
         <header class="slp-head">
           <div><p class="sl-kicker">${esc([p.code, p.type].filter(Boolean).join(' / '))}</p><h2>${esc(p.name)}</h2>
@@ -56,13 +64,17 @@ export function startPresentation(rows, pf) {
           <div class="slp-fig">${chip(a.status)}<b class="num">${fmt.pctNum(a.actual)}<i>%</i></b><small>แผน ${fmt.pct(a.plan)} ${deltaHTML(a.diff)}</small><small>${esc(daysText(p, a))}</small></div>
         </header>
         <div class="slp-body">
-          <div class="slp-chart"><div class="chart-legend"><span><i class="lg-a"></i>ผลงานจริง</span><span><i class="lg-p"></i>แผนงาน</span></div><div class="slp-sc"></div></div>
+          <div class="slp-chart"><div class="chart-legend"><span><i class="lg-a"></i>ผลงานจริง</span><span><i class="lg-p"></i>แผนงาน</span></div><div class="slp-sc"></div>
+            ${photos.length ? `<div class="slp-photos slp-n${photos.length}">${photos.map((f) => `<figure><img alt="รูปถ่ายความคืบหน้า" data-photo="${esc(f.id)}"><figcaption>${esc(fmt.date(String(f.uploadedAt || '').slice(0, 10)))}</figcaption></figure>`).join('')}</div>` : ''}</div>
           <div class="slp-side">
             ${groups.length ? `<h3>ตามหมวดงาน</h3><ul class="slp-groups">${groups.map((g) => `<li><span>${esc(g.name)}</span><div class="mini"><span style="width:${Math.min(100, g.pct * 100).toFixed(1)}%"></span></div><b class="num">${fmt.pct(g.pct)}</b></li>`).join('')}</ul>`
               : `<p class="muted">${esc(METHODS[p.progressMethod || 'boq_value'].label)}</p>`}
             ${last ? `<h3>ผลการดำเนินงานล่าสุด <small>${fmt.date(last.date)}</small></h3><p>${esc(last.note || '–')}</p>` : ''}
             ${issue ? `<h3>ปัญหาและอุปสรรค</h3><p class="t-issue">${icon('alert')}${esc(issue.issues)}</p>` : ''}
-            ${photo ? '<div class="slp-photo"><img alt="รูปถ่ายความคืบหน้าล่าสุด"></div>' : ''}
+            ${sups.length || helpers.length ? `<div class="slp-team">
+              ${sups.length ? `<div><h3>ผู้ควบคุมงาน</h3><ul class="slp-faces">${sups.map((x) => who(x)).join('')}</ul></div>` : ''}
+              ${helpers.length ? `<div><h3>ผู้ช่วยงาน</h3><ul class="slp-faces">${helpers.map((x) => who(x, true)).join('')}</ul></div>` : ''}</div>` : ''}
+
           </div>
         </div>
       </div>`,
@@ -93,17 +105,10 @@ export function startPresentation(rows, pf) {
       const box = stage.querySelector('.slp-sc');
       mountSCurve(box, {
         plan: planSeries(s.p, 60, s.items), actual: actualSeries(s.p, s.items, s.ups, undefined, store.attendanceOf(s.p.id)),
-        start: s.p.startDate, end: s.p.endDate, height: Math.max(220, Math.min(420, window.innerHeight * 0.45)),
+        start: s.p.startDate, end: s.p.endDate, height: Math.max(200, Math.min(420, window.innerHeight * (s.photos ? 0.36 : 0.45))),
       });
-      if (s.photo) {
-        const url = await store.thumbUrl(s.photo);
-        const img = stage.querySelector('.slp-photo img');
-        if (img && url) {
-          // 1.0.21 รูปย่อของ Drive ไม่ขึ้น → ดึงรูปผ่านระบบแทน
-          img.onerror = async () => { img.onerror = () => img.parentElement?.remove(); const d = await store.photoSrc(s.photo, { max: 1600 }).catch(() => ''); if (d && d.startsWith('data:')) img.src = d; else img.parentElement?.remove(); };
-          img.src = url;
-        } else img?.parentElement.remove();
-      }
+      fillFaces(stage, 200);
+      fillPhotos(stage, 1000);
     }
   };
   const go = (d) => { idx = Math.max(0, Math.min(slides.length - 1, idx + d)); show(); };

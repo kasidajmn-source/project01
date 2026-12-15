@@ -2886,3 +2886,98 @@ option.is-fin { color: var(--ok); }
 .mj-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
 .mj-row select { width: auto; min-width: 120px; }
 .mj-inline .field-inline { margin: 0; }
+
+/* 1.0.27 นำเข้า BOQ: แถวที่แก้ตัวเลขอัตโนมัติ / ต้องตรวจ */
+.bi-prev tr.bi-fix td { background: var(--info-soft); }
+.bi-prev tr.bi-warn td { background: var(--warn-soft); }
+.bi-chk .check { margin-top: 6px; }
+
+/* 1.0.27 ตั้งค่าอีเมลรายโครงการ · ส่งทดสอบ */
+.mj-acts { display: inline-flex; gap: 12px; flex-wrap: wrap; margin-left: auto; }
+.mj-head .mj-acts .link-btn { margin-left: 0; }
+.mj-mode { width: auto; min-width: 0; font-size: 13px; padding: 4px 8px; }
+.mj-card.is-inherit .mj-body { opacity: .6; }
+.mj-card fieldset.mj-body { border: 0; margin: 0; padding: 0; min-width: 0; }
+.mj-scope-h { margin: 4px 0 8px; }
+.mj-proj { margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--line); }
+.mj-proj h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 4px; font-size: 15px; }
+.mj-ptable { width: 100%; border-collapse: collapse; font-size: 13px; }
+.mj-ptable th, .mj-ptable td { padding: 7px 8px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+.mj-ptable td.r { text-align: right; }
+
+/* 1.0.27 รายงานประจำสัปดาห์ในระบบ (ดูทั้งฉบับ/พิมพ์) */
+.wk-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
+.wk-tools .field-inline input { width: auto; }
+.wk-acts { display: inline-flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
+.wk-doc { margin-top: 12px; }
+.wk-frame { display: block; width: 100%; max-width: 760px; min-height: 600px; margin: 0 auto; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+
+/* 1.0.27 ทีมงานโครงการ: แผนผังบุคลากรพร้อมรูป */
+.ov-team { grid-column: 1 / -1; }
+.tm-face { --sz: 64px; position: relative; width: var(--sz); height: var(--sz); border-radius: 50%; overflow: hidden; flex: none; background: var(--primary); color: var(--primary-ink); display: grid; place-items: center; }
+.tm-face > b { font-size: calc(var(--sz) * .42); font-weight: 600; line-height: 1; }
+.tm-face > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; }
+.tm-face.has-img > img { opacity: 1; }
+.tm-face.has-img > b { visibility: hidden; }
+.tm-chart { display: grid; gap: 14px; }
+.tm-tier h3 { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: var(--ink-2); padding-left: 10px; border-left: 3px solid var(--primary); }
+.tm-row { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; }
+.tm-person { display: flex; gap: 12px; align-items: center; padding: 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); min-width: 0; }
+.tm-person.is-hidden { opacity: .55; }
+.tm-txt { display: grid; gap: 1px; min-width: 0; }
+.tm-txt b { font-size: 14.5px; overflow-wrap: anywhere; }
+.tm-txt small { color: var(--ink-2); font-size: 12.5px; overflow-wrap: anywhere; }
+.tm-txt .tm-role { color: var(--primary); font-weight: 600; }
+.tm-txt .tm-note { font-style: italic; }
+.tm-edit { display: grid; gap: 10px; margin-top: 8px; }
+.tm-erow { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 12px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; }
+.tm-erow.is-ro { background: var(--surface-2); }
+.tm-ephoto { display: grid; justify-items: center; gap: 4px; align-content: start; text-align: center; font-size: 12.5px; }
+.tm-ephoto label.is-busy { opacity: .5; pointer-events: none; }
+.tm-efields { display: grid; gap: 8px; min-width: 0; }
+.tm-egrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.tm-egrid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.tm-eopts { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; }
+.tm-del { margin-left: auto; color: var(--bad); }
+.tm-add { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+@media (max-width: 720px) { .tm-egrid, .tm-egrid2 { grid-template-columns: minmax(0, 1fr); } .tm-erow { grid-template-columns: minmax(0, 1fr); } }
+
+/* 1.0.27 สรุปผู้บริหาร: ผู้รับผิดชอบและภาพความคืบหน้า */
+.st-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 12px; }
+.st-card { border: 1px solid var(--line); border-radius: 12px; padding: 12px; display: grid; gap: 10px; align-content: start; break-inside: avoid; }
+.st-card > header { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; align-items: start; }
+.st-card > header small { grid-column: 1; color: var(--ink-2); font-size: 12.5px; }
+.st-pct { grid-column: 2; grid-row: 1 / span 2; display: grid; justify-items: end; gap: 2px; }
+.st-pct b { font-size: 20px; }
+.st-pct small { color: var(--ink-2); font-size: 12px; }
+.st-people { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; }
+.st-people h4 { margin: 0 0 6px; font-size: 12.5px; color: var(--ink-2); font-weight: 600; }
+.st-faces { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.st-faces li { display: flex; gap: 8px; align-items: center; min-width: 0; }
+.st-faces li > span { display: grid; min-width: 0; }
+.st-faces b { font-size: 13.5px; overflow-wrap: anywhere; }
+.st-faces small { font-size: 12px; color: var(--ink-2); overflow-wrap: anywhere; }
+.st-faces .st-note { font-style: italic; }
+.st-photos { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.st-photos.st-n1 { grid-template-columns: minmax(0, 1fr); }
+.st-photos.st-n2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.st-photos figure { margin: 0; position: relative; border-radius: 8px; overflow: hidden; background: var(--surface-2); aspect-ratio: 4 / 3; }
+.st-photos img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.st-photos figcaption { position: absolute; left: 0; right: 0; bottom: 0; padding: 2px 6px; font-size: 11px; color: #fff; background: linear-gradient(transparent, rgba(0, 0, 0, .55)); }
+.st-acts { display: flex; gap: 8px; flex-wrap: wrap; }
+@media print { .st-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* 1.0.27 สไลด์โครงการ: ผู้ควบคุมงาน ผู้ช่วยงาน และรูป 1–3 รูป */
+.slp-team { display: grid; grid-template-columns: repeat(auto-fit, minmax(14vw, 1fr)); gap: 1vh 1.5vw; margin-top: 1.5vh; }
+.slp-faces { list-style: none; margin: 0; padding: 0; display: grid; gap: .8vh; }
+.slp-faces li { display: flex; gap: .7vw; align-items: center; min-width: 0; }
+.slp-faces li > span { display: grid; min-width: 0; }
+.slp-faces b { font-size: clamp(13px, 1.25vw, 20px); }
+.slp-faces small { font-size: clamp(11px, .95vw, 15px); color: var(--ink-2); }
+.slp-faces .slp-note { font-style: italic; }
+.slp-photos { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .6vw; margin-top: 1.5vh; }
+.slp-photos.slp-n1 { grid-template-columns: minmax(0, 1fr); }
+.slp-photos.slp-n2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.slp-photos figure { margin: 0; border-radius: 6px; overflow: hidden; background: var(--surface-2); height: 20vh; position: relative; }
+.slp-photos img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.slp-photos figcaption { position: absolute; left: 0; right: 0; bottom: 0; padding: 2px 8px; font-size: clamp(11px, .9vw, 14px); color: #fff; background: linear-gradient(transparent, rgba(0, 0, 0, .55)); }

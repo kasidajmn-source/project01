@@ -33,7 +33,7 @@ export function openBoqImport({ mode = 'file', onDone }) {
           <input type="file" accept=".xlsx,.xls,.xlsm,.csv,.tsv,.txt,.pdf,application/pdf" hidden>
         </label>
         <div class="bi-prog" id="bi-prog" hidden><div class="bi-prog-bar"><i style="width:0%"></i></div><span class="bi-prog-t" role="status" aria-live="polite"></span><button type="button" class="btn btn-sm" data-act="cancel">ยกเลิก</button></div>
-        <p class="hint">${icon('help')}PDF: ไฟล์ที่บันทึกจาก Excel/Word อ่านได้แม่นยำ · ไฟล์สแกนใช้ OCR อ่านในเครื่องนี้ (หน้าละประมาณ 10–20 วินาที) ตัวเลขส่วนใหญ่ถูกต้องแต่คำไทยอาจผิดบ้าง — ตรวจในตัวอย่างและแก้ได้หลังนำเข้า</p>
+        <p class="hint">${icon('help')}PDF: ระบบหาตารางจากเส้นกรอบทีละหน้า ใช้เฉพาะหน้าที่เป็นตารางรายการ (ข้าม ปร.5/ปร.6/หน้าสรุป) · ไฟล์ที่ตัวอักษรเป็นภาพหรือสแกนใช้ OCR อ่านในเครื่องนี้ (หน้าละประมาณ 3–15 วินาที) แล้วตรวจตัวเลขกับช่องจำนวนเงินให้ — คำไทยอาจผิดบ้าง ตรวจในตัวอย่างและแก้ได้หลังนำเข้า</p>
         <p class="hint">ยังไม่มีไฟล์? ดาวน์โหลด <a class="link" href="templates/BOQ_template.csv" download>แม่แบบ BOQ (CSV)</a> ไปกรอกแล้วนำเข้า</p>`
       : `
         <label class="field"><span>คัดลอกตาราง BOQ จาก Excel (รวมแถวหัวตาราง) แล้ววางที่นี่</span>
@@ -56,7 +56,7 @@ export function openBoqImport({ mode = 'file', onDone }) {
             prog.querySelector('[data-act="cancel"]').onclick = () => abort?.abort();
             const res = await readPdfTable(file, { signal: abort.signal, onProgress: (t, f) => { prog.querySelector('.bi-prog-t').textContent = t; prog.querySelector('i').style.width = `${Math.round(f * 100)}%`; } });
             if (res.rows.length < 2) throw new Error('ไม่พบตารางในไฟล์ PDF นี้');
-            pdfInfo = { ...res, name: file.name, total: fileTotal(res.rows) };
+            pdfInfo = { ...res, name: file.name, cands: res.cands?.length ? res.cands : [fileTotal(res.rows)].filter(Boolean) };
             sheets = [{ name: `${file.name} (${res.pages} หน้า${res.ocrPages.length ? ` · OCR ${res.ocrPages.length} หน้า` : ''})`, rows: res.rows }];
             sheetIdx = 0;
           } else { sheets = (await readTableFile(file)).sheets; sheetIdx = bestSheet(sheets); }
@@ -82,7 +82,7 @@ export function openBoqImport({ mode = 'file', onDone }) {
   const prepare = () => {
     const rows = sheets[sheetIdx].rows;
     const { headerRow, twoRow } = detectHeader(rows);
-    cfg = { headerRow, twoRow, groupRows: true, skipTotals: true, how: 'replace', map: autoMap(rows, headerRow, twoRow) };
+    cfg = { headerRow, twoRow, groupRows: true, skipTotals: true, how: 'replace', map: autoMap(rows, headerRow, twoRow), pdf: !!pdfInfo };
   };
 
   const stepMap = () => {
@@ -90,6 +90,9 @@ export function openBoqImport({ mode = 'file', onDone }) {
     const labs = labels(rows, cfg.headerRow, cfg.twoRow);
     const items = convert(rows, cfg).map((x) => ({ id: uid('B'), ...x }));
     const total = items.reduce((s, i) => s + i.qty * (i.mat + i.labor), 0);
+    const nFix = items.filter((i) => i._fix).length, nWarn = items.filter((i) => i._warn).length, nLump = items.filter((i) => i._lump).length;
+    const limit = pdfInfo ? 300 : 14;
+    const shown = cfg.onlyWarn ? items.filter((i) => i._warn || i._fix || i._lump) : items;
     const opt = (f) => `<option value="-1">— ไม่ใช้ —</option>${labs.map((l, i) => `<option value="${i}" ${cfg.map[f] === i ? 'selected' : ''}>${colName(i)}${l ? `: ${esc(l.slice(0, 40))}` : ''}</option>`).join('')}`;
     root.innerHTML = `
       <div class="bi-cfg">
@@ -103,11 +106,16 @@ export function openBoqImport({ mode = 'file', onDone }) {
       <div class="bi-map">${FIELDS.map(([f, label]) => `<label class="field"><span>${label}</span><select data-map="${f}">${opt(f)}</select></label>`).join('')}</div>
       ${cfg.map.price != null && cfg.map.price !== -1 && (cfg.map.mat == null || cfg.map.mat === -1) ? '<p class="hint">ไม่มีคอลัมน์ค่าวัสดุ — ราคารวมต่อหน่วยจะถูกใส่ในช่องค่าวัสดุ และค่าแรงเป็น 0</p>' : ''}
       ${pdfInfo ? pdfNote(pdfInfo, total) : ''}
+      ${nFix || nWarn || nLump ? `<div class="notice ${nWarn ? 'notice-warn' : ''} bi-chk">${icon(nWarn ? 'alert' : 'check')}<div>
+        ${nLump ? `<span>รายการเหมารวม ${nLump} รายการ (สีฟ้า) — มีแต่ยอดเงิน นำเข้าเป็นปริมาณ 1 ราคาเท่ายอดเงิน</span><br>` : ''}
+        ${nFix ? `<b>แก้ตัวเลขให้อัตโนมัติ ${nFix} รายการ</b> (สีฟ้า — ชี้เมาส์ดูว่าแก้อะไร) จากความสัมพันธ์ จำนวน × ราคาต่อหน่วย = จำนวนเงิน${nWarn ? '<br>' : ''}` : ''}
+        ${nWarn ? `<b>ตัวเลขไม่สอดคล้องกัน ${nWarn} รายการ</b> (สีเหลือง) — ตรวจกับไฟล์ต้นฉบับ แก้ได้หลังนำเข้า` : ''}
+        <label class="check"><input type="checkbox" data-c="onlyWarn" ${cfg.onlyWarn ? 'checked' : ''}>แสดงเฉพาะรายการที่แก้/ต้องตรวจ</label></div></div>` : ''}
       <h3 class="sub-h">ตัวอย่างผลการนำเข้า <small>${items.length} รายการ <span class="sep"></span> ยอดรวม ${fmt.money(total)} บาท</small></h3>
       <div class="table-wrap bi-prev">
         <table class="boq"><thead><tr><th>หมวดงาน</th><th>ลำดับ</th><th>รายการ</th><th>หน่วย</th><th class="r">ปริมาณ</th><th class="r">ค่าวัสดุ</th><th class="r">ค่าแรง</th></tr></thead>
-        <tbody>${items.slice(0, pdfInfo ? 300 : 14).map((i) => `<tr><td>${esc(i.group)}</td><td>${esc(i.no)}</td><td class="c-desc">${esc(i.desc)}</td><td>${esc(i.unit)}</td><td class="r num">${fmt.num(i.qty)}</td><td class="r num">${fmt.money(i.mat)}</td><td class="r num">${fmt.money(i.labor)}</td></tr>`).join('')}
-        ${items.length > (pdfInfo ? 300 : 14) ? `<tr><td colspan="7" class="muted">… และอีก ${items.length - (pdfInfo ? 300 : 14)} รายการ</td></tr>` : ''}
+        <tbody>${shown.slice(0, limit).map((i) => `<tr class="${i._warn ? 'bi-warn' : i._fix || i._lump ? 'bi-fix' : ''}" ${i._fix ? `title="${esc(i._fix)}"` : i._lump ? 'title="รายการเหมารวม: ปริมาณ 1 ราคาเท่ายอดเงิน"' : i._warn ? 'title="จำนวน × ราคาต่อหน่วย ไม่ตรงกับจำนวนเงินในไฟล์"' : ''}><td>${esc(i.group)}</td><td>${esc(i.no)}</td><td class="c-desc">${esc(i.desc)}</td><td>${esc(i.unit)}</td><td class="r num">${fmt.num(i.qty)}</td><td class="r num">${fmt.money(i.mat)}</td><td class="r num">${fmt.money(i.labor)}</td></tr>`).join('')}
+        ${shown.length > limit ? `<tr><td colspan="7" class="muted">… และอีก ${shown.length - limit} รายการ</td></tr>` : ''}
         ${!items.length ? '<tr><td colspan="7" class="muted">ไม่พบรายการ — ตรวจสอบแถวหัวตารางและการจับคู่คอลัมน์ "รายการ" กับ "ปริมาณ"</td></tr>' : ''}</tbody></table>
       </div>
       <div class="bi-foot">
@@ -125,6 +133,7 @@ export function openBoqImport({ mode = 'file', onDone }) {
       cfg.map = autoMap(rows, cfg.headerRow, cfg.twoRow);
       stepMap();
     });
+    root.querySelector('[data-c="onlyWarn"]')?.addEventListener('change', (e) => { cfg.onlyWarn = e.target.checked; stepMap(); });
     for (const k of ['twoRow', 'groupRows', 'skipTotals']) {
       root.querySelector(`[data-c="${k}"]`).addEventListener('change', (e) => {
         cfg[k] = e.target.checked;
@@ -135,16 +144,28 @@ export function openBoqImport({ mode = 'file', onDone }) {
     root.querySelectorAll('[data-map]').forEach((s) => s.addEventListener('change', () => { cfg.map[s.dataset.map] = +s.value; stepMap(); }));
     root.querySelectorAll('[name="how"]').forEach((r) => r.addEventListener('change', () => { cfg.how = r.value; }));
     root.querySelector('[data-act="back"]').addEventListener('click', stepSource);
-    root.querySelector('[data-act="ok"]').addEventListener('click', () => { m.close(); onDone(items, cfg.how); });
+    root.querySelector('[data-act="ok"]').addEventListener('click', () => { m.close(); onDone(items.map(({ _fix, _warn, _lump, ...x }) => x), cfg.how); });
   };
 
   // ผลอ่าน PDF: บอกว่าใช้ OCR หน้าไหน · ตรวจยอดรวมกับยอดที่พิมพ์ในไฟล์ · เตือนให้ตรวจคำไทย
+  const pages = (list) => {
+    const out = [];
+    for (const n of [...list].sort((a, b) => a - b)) { const l = out[out.length - 1]; if (l && n === l[1] + 1) l[1] = n; else out.push([n, n]); }
+    return out.map(([a, b]) => (a === b ? `${a}` : `${a}–${b}`)).join(', ');
+  };
   const pdfNote = (x, total) => {
+    // ยอดในไฟล์ที่ใกล้กับยอดที่อ่านได้ที่สุด (รวมทุกแผ่น / ยอดท้ายตาราง)
+    const ref = (x.cands || []).reduce((b, v) => (b == null || Math.abs(v - total) < Math.abs(b - total) ? v : b), null);
+    x.total = ref || 0;
     const diff = x.total ? Math.abs(total - x.total) / x.total : null;
-    const ok = diff != null && diff < 0.005;
+    const ok = diff != null && diff < 0.0005;
+    const gap = x.total ? Math.abs(total - x.total) : 0;
+    const used = x.used || [];
+    const skipped = x.skipped || [];
     return `<div class="notice ${diff == null ? '' : ok ? 'notice-ok' : 'notice-warn'} bi-pdf">${icon(ok ? 'check' : 'alert')}<div>
-      <b>อ่านจาก PDF ${x.pages} หน้า</b>${x.ocrPages.length ? ` — ใช้ OCR ${x.ocrPages.length === x.pages ? 'ทุกหน้า' : `หน้า ${x.ocrPages.join(', ')}`}` : ' (อ่านข้อความในไฟล์)'}${x.truncated ? ` · ไฟล์มี ${x.truncated} หน้า อ่านเฉพาะ 30 หน้าแรก` : ''}
-      ${diff != null ? `<br>ยอดรวมที่อ่านได้ ${fmt.money(total)} บาท · ยอดรวมในไฟล์ ${fmt.money(x.total)} บาท — ${ok ? '<b>ตรงกัน</b>' : `<b>ต่างกัน ${fmt.money(Math.abs(total - x.total))} บาท</b> ตรวจตัวเลขในตารางด้านล่าง หรือแก้หลังนำเข้า`}` : ''}
+      <b>อ่านจาก PDF ${x.pages} หน้า</b>${x.ocrPages.length ? ` — ใช้ OCR ${x.ocrPages.length === x.pages ? 'ทุกหน้า' : `หน้า ${pages(x.ocrPages)}`}` : ' (อ่านข้อความในไฟล์)'}${x.truncated ? ` · ไฟล์มี ${x.truncated} หน้า อ่านเฉพาะ 30 หน้าแรก` : ''}
+      ${used.length && skipped.length ? `<br>ใช้ตารางรายการหน้า ${pages(used)} · ข้ามหน้า ${pages(skipped.map((k) => k.page))} (${esc([...new Set(skipped.map((k) => k.why))].join(' / '))})` : ''}
+      ${diff != null ? `<br>ยอดรวมที่อ่านได้ ${fmt.money(total)} บาท · ยอดรวมในไฟล์${x.sheets > 1 && Math.abs(x.total - (x.cands[0] || 0)) < 0.005 ? ` (รวม ${x.sheets} แผ่น)` : ''} ${fmt.money(x.total)} บาท — ${ok ? `<b>ตรงกัน</b>${gap >= 0.01 ? ` (ต่าง ${fmt.money(gap)} บาท จากการปัดเศษราคาต่อหน่วย)` : ''}` : `<b>ต่างกัน ${fmt.money(gap)} บาท</b> ตรวจตัวเลขในตารางด้านล่าง หรือแก้หลังนำเข้า`}` : ''}
       <br><small>${x.ocrPages.length ? 'OCR อ่านตัวเลขได้ดี แต่คำไทยอาจผิดหรือขาดวรรณยุกต์ ' : ''}${x.bad ? `มีอักขระที่ถอดไม่ได้ ${x.bad} จุด (มักเป็นวรรณยุกต์) ` : ''}— ตรวจทานรายการแล้วแก้ไขได้ที่ตาราง BOQ หลังนำเข้า</small></div></div>`;
   };
   stepSource();

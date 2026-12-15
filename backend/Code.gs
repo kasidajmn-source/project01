@@ -56,7 +56,7 @@ var CONFIG = {
   MAIL_RESERVE: 15,
 };
 
-var VERSION = '1.0.26';
+var VERSION = '1.0.27';
 var LIBRARY_FOLDER = 'คลังแบบฟอร์มและระเบียบ';
 var DAILY_FILE_CATEGORY = 'รูปถ่ายความคืบหน้า';
 var SUB_FILE_CATEGORY = 'เอกสารแนบเรื่องขออนุมัติ';
@@ -72,7 +72,9 @@ var SCHEMA = {
     // boqF / boqVat / vatRate: ราคาใน BOQ ยังไม่คูณ Factor F / ยังไม่รวม VAT / อัตรา VAT (%)
     'countStart', 'boqF', 'boqVat', 'vatRate',
     // 1.0.20 ถังขยะ: ลบแล้วผู้ใช้ไม่เห็น ผู้ดูแลระบบกู้คืนได้ภายใน 3 วัน (ลบถาวรอัตโนมัติ)
-    'deletedAt', 'deletedBy'],
+    'deletedAt', 'deletedBy',
+    // 1.0.27 mailRules = ตั้งค่าอีเมลรายงานประจำวัน/สัปดาห์ของโครงการ (ว่าง = ใช้ค่าเริ่มต้นของระบบ) · team = ทีมงานโครงการ (รูป ชื่อ ตำแหน่ง ผู้ช่วยงาน)
+    'mailRules', 'team'],
   BOQ: ['id', 'projectId', 'group', 'no', 'desc', 'unit', 'qty', 'mat', 'labor', 'weight', 'order', 'ps', 'pe', 'auto'],
   Updates: ['id', 'projectId', 'date', 'week', 'entries', 'manualPct', 'note', 'issues', 'createdBy', 'createdAt', 'updatedAt', 'createdByEmail'],
   Files: ['id', 'projectId', 'category', 'name', 'mime', 'size', 'driveId', 'url', 'note', 'updateId', 'uploadedBy', 'uploadedAt', 'subId', 'uploadedByEmail'],
@@ -98,7 +100,7 @@ var SCHEMA = {
   MailLog: ['at', 'to', 'subject', 'event', 'projectId', 'ok', 'error'],
 };
 var JSON_FIELDS = {
-  Projects: ['tags', 'planPoints', 'docCategories', 'members', 'rolePerms', 'workflow', 'installments', 'sign'],
+  Projects: ['tags', 'planPoints', 'docCategories', 'members', 'rolePerms', 'workflow', 'installments', 'sign', 'mailRules', 'team'],
   Updates: ['entries'], Settings: ['value'], Submissions: ['files', 'steps', 'history', 'vote', 'form'],
   Messages: ['files'], Meetings: ['attendees', 'actions'],
   Daily: ['weather', 'manpower', 'equipment', 'stoppage', 'files', 'captions', 'request', 'rows'], Library: ['uses', 'file'],
@@ -530,8 +532,13 @@ var ACTIONS = {
     projects.forEach(function (p) { ids[p.id] = true; byId[p.id] = p; });
     var pick = function (t) { return readTable_(t).filter(function (r) { return ids[r.projectId]; }); };
     var allDaily = pick('Daily');
+    // 1.0.27 ค่าตั้งอีเมลของโครงการ (อีเมลผู้รับภายใน) ไม่ส่งให้ผู้ที่เป็นผู้รับจ้างของโครงการนั้น
+    var shown = projects.map(function (p) {
+      if (!p.mailRules || me.isAdmin || me.isDept || me.isExec || R.roleOf(p, me.email) !== 'contractor') return p;
+      var c = Object.assign({}, p); delete c.mailRules; return c;
+    });
     return {
-      projects: projects,
+      projects: shown,
       boq: pick('BOQ'),
       updates: pick('Updates'),
       files: pick('Files'),
@@ -589,6 +596,10 @@ var ACTIONS = {
       p.slaWarnDays = p.slaWarnDays === '' || p.slaWarnDays == null ? '' : Math.max(1, num_(p.slaWarnDays));
       p.slaLateDays = p.slaLateDays === '' || p.slaLateDays == null ? '' : Math.max(1, num_(p.slaLateDays));
     }
+    // 1.0.27 อีเมลของโครงการ: เจ้าของโครงการหรือผู้ดูแลระบบเท่านั้น · ทีมงานแก้ทางคำสั่ง saveTeam เท่านั้น
+    if (owner || me.isAdmin) p.mailRules = R.cleanProjectMailRules(p.mailRules);
+    else p.mailRules = old ? (old.mailRules || '') : '';
+    p.team = old ? (old.team || []) : [];
     R.checkProject(p);
     var saved = saveProject_(p, me.name);
     var mail = null;
@@ -736,8 +747,14 @@ var ACTIONS = {
       var sref = findById_('Submissions', b.subId);
       if (sref && (sref.projectId !== p.id || !R.canView(p, me))) forbid_();
       if (!/^[\w-]{4,60}$/.test(String(b.subId))) fail_('รหัสเรื่องไม่ถูกต้อง');
+    } else if (b.team) {
+      // 1.0.27 รูปทีมงาน: ผู้ที่แก้ทีมงานได้ (เจ้าของโครงการ ผู้ดูแลระบบ คนในแผนก/ผู้บริหาร หรือสมาชิกอัปโหลดรูปตัวเอง) · รูปภาพเท่านั้น ≤ 2 MB
+      if (!R.canEditTeam(p, me)) forbid_('คุณไม่มีสิทธิ์เพิ่มรูปทีมงานของโครงการนี้');
+      if (!/^image\/(jpeg|png|webp)$/.test(String(b.mime || ''))) fail_('รูปทีมงานต้องเป็นไฟล์ภาพ JPG/PNG/WebP');
+      b.subId = ''; b.updateId = ''; b.category = R.TEAM_FILE_CATEGORY;
     } else if (!b.dailyId && !(b.updateId && R.can(p, me, 'recordProgress'))) need_(p, me, 'uploadDocs', 'คุณไม่มีสิทธิ์อัปโหลดเอกสารในคลังของโครงการนี้');
     if (!b.base64) fail_('ไม่มีข้อมูลไฟล์');
+    if (b.team && b.base64.length > 2.8 * 1048576) fail_('รูปใหญ่เกิน 2 MB');
     var bytes = Utilities.base64Decode(b.base64);
     if (bytes.length > CONFIG.MAX_UPLOAD_MB * 1048576) fail_('ไฟล์ใหญ่เกิน ' + CONFIG.MAX_UPLOAD_MB + ' MB');
     // ไฟล์แนบของเรื่องขออนุมัติเก็บในหมวดเฉพาะเสมอ
@@ -1177,8 +1194,67 @@ var ACTIONS = {
     var res = runMsgs_(msgs, false);
     // ส่งทุกโครงการด้วยมือ = ถือว่าส่งของวันนี้/เดือนนี้แล้ว (ตัวตั้งเวลาจะไม่ส่งซ้ำ)
     var month = /^\d{4}-\d{2}$/.test(String(b.month || '')) ? b.month : R.prevMonth(date);
-    if (!p && (kind === 'monthly' ? month === R.prevMonth(local.date) : date === local.date)) markJob_(kind, kind === 'monthly' ? month : date, res, me.email);
+    if (!p && (kind === 'monthly' ? month === R.prevMonth(local.date) : date === local.date)) {
+      markJob_(kind, kind === 'monthly' ? month : date, res, me.email);
+      // 1.0.27 ส่งด้วยมือทุกโครงการ = โครงการที่ได้รับแล้ววันนี้ไม่ต้องส่งซ้ำตามเวลาของโครงการ
+      if (kind === 'daily' || kind === 'weekly') markJobP_(kind, msgs.map(function (m) { return m.projectId; }).filter(Boolean), date);
+    }
     return res;
+  },
+  /**
+   * 1.0.27 ส่งทดสอบรูปแบบอีเมล ถึงอีเมลของผู้กดเท่านั้น (ไม่ส่งถึงผู้รับจริง)
+   * ผู้ดูแลระบบ: ทุกชนิด · เจ้าของโครงการ: รายงานประจำวัน/สัปดาห์ของโครงการตน · จำกัด 10 ครั้ง/ชั่วโมง
+   */
+  testReport: function (b, ctx) {
+    var R = R_();
+    var me = ctx.me;
+    var kind = String(b.kind || '');
+    if (['reminders', 'daily', 'weekly', 'monthly'].indexOf(kind) < 0) fail_('ไม่รู้จักรายงาน: ' + kind);
+    var p = b.projectId ? requireProject_(b.projectId) : null;
+    if (!me.isAdmin && !(p && (kind === 'daily' || kind === 'weekly') && R.isOwner(p, me))) forbid_('เฉพาะผู้ดูแลระบบ (หรือเจ้าของโครงการสำหรับรายงานของโครงการตน) เท่านั้นที่ส่งทดสอบได้');
+    if (!R.validEmail(R.norm(me.email))) fail_('บัญชีนี้ไม่มีอีเมลที่ถูกต้อง');
+    var cache = CacheService.getScriptCache();
+    var key = 'tst_' + Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, R.norm(me.email))).slice(0, 24);
+    var n = +(cache.get(key) || 0);
+    if (n >= 10) fail_('ส่งทดสอบได้ไม่เกิน 10 ครั้งต่อชั่วโมง — ลองใหม่ภายหลัง');
+    cache.put(key, String(n + 1), 3600);
+    var local = localNow_();
+    var date = /^\d{4}-\d{2}-\d{2}$/.test(String(b.date || '')) ? b.date : local.date;
+    var msgs = planFor_(kind, { date: date, projectId: p ? p.id : '', settings: ctx.settings, appUrl: appUrl_(b, ctx.settings), testTo: me.email });
+    // เตือนงานค้าง/รายงานประจำเดือนส่งถึงหลายคน → เอาไม่เกิน 2 ฉบับ แล้วเปลี่ยนผู้รับเป็นผู้กด
+    if (kind === 'reminders' || kind === 'monthly') {
+      msgs = msgs.slice(0, 2).map(function (m) {
+        return Object.assign({}, m, { to: [R.norm(me.email)], subject: '[ทดสอบ] ' + m.subject, test: true,
+          html: '<p style="margin:0 0 10px;padding:8px 12px;background:#FFF6D6;border:1px solid #F0D58C;border-radius:6px;font-size:13px;color:#7A5A00">อีเมลทดสอบรูปแบบ — ฉบับจริงส่งถึง ' + m.to.length + ' คน</p>' + m.html });
+      });
+    }
+    // รูปแบบเหมือนกันทุกโครงการ — ส่งฉบับเดียวพอ (เตือนงานค้าง/รายเดือน ไม่เกิน 2 ฉบับ)
+    msgs = msgs.filter(function (m) { return m.to.length === 1 && m.to[0] === R.norm(me.email); }).slice(0, kind === 'reminders' || kind === 'monthly' ? 2 : 1);
+    if (!msgs.length) return { sent: 0, none: true };
+    var res = runMsgs_(msgs, false);
+    res.subjects = msgs.map(function (m) { return m.subject; });
+    res.to = R.norm(me.email);
+    return res;
+  },
+  /**
+   * 1.0.27 ทีมงานโครงการ: เจ้าของโครงการ/ผู้ดูแลระบบแก้ได้ทั้งหมด · คนในแผนก/ผู้บริหารเพิ่ม/แก้ผู้ช่วยงาน · สมาชิกแก้ข้อมูลของตัวเอง
+   * รูปต้องเป็นไฟล์ในหมวดรูปทีมงานของโครงการนี้เท่านั้น
+   */
+  saveTeam: function (b, ctx) {
+    var R = R_();
+    var me = ctx.me;
+    var p = requireProject_(b.projectId);
+    var rights = R.teamRights(p, me);
+    if (!rights.full && !rights.helpers && !rights.self) forbid_('คุณไม่มีสิทธิ์แก้ไขทีมงานของโครงการนี้');
+    var photos = Object.create(null);
+    readTable_('Files').forEach(function (f) { if (f.projectId === p.id && f.category === R.TEAM_FILE_CATEGORY && /^image\//.test(String(f.mime || ''))) photos[f.id] = true; });
+    var next = R.cleanTeam(b.team, photos, function () { return newId_('T'); });
+    var err = R.teamDiffAllowed(R.teamRaw(p), next, rights, me);
+    if (err) forbid_(err);
+    p.team = next;
+    p.updatedAt = nowIso_();
+    upsert_('Projects', p);
+    return { team: next, updatedAt: p.updatedAt };
   },
   /** ตัวตั้งเวลา: op = status | install (ผู้ดูแลระบบ) */
   jobs: function (b, ctx) {
@@ -1632,6 +1708,19 @@ function markJob_(kind, stamp, res, by) {
   setProp_('JOB_LOG', JSON.stringify(log));
   return log;
 }
+/** 1.0.27 วันที่ส่งรายงานของแต่ละโครงการ (กันส่งซ้ำเมื่อแต่ละโครงการตั้งเวลาต่างกัน) */
+function markJobP_(kind, pids, date) {
+  if (!pids || !pids.length) return;
+  var log = jobLog_();
+  log.P = log.P && typeof log.P === 'object' ? log.P : {};
+  var m = log.P[kind] && typeof log.P[kind] === 'object' ? log.P[kind] : {};
+  pids.forEach(function (id) { m[id] = date; });
+  // เก็บเฉพาะโครงการที่ยังมีอยู่ (กันข้อมูลบวม)
+  var keep = {};
+  projects_().forEach(function (p) { if (m[p.id]) keep[p.id] = m[p.id]; });
+  log.P[kind] = keep;
+  setProp_('JOB_LOG', JSON.stringify(log));
+}
 function jobStatus_() {
   var handlers = [];
   try { handlers = ScriptApp.getProjectTriggers().map(function (t) { return t.getHandlerFunction(); }); } catch (e) { /* ไม่มีสิทธิ์อ่านตัวตั้งเวลา */ }
@@ -1841,6 +1930,8 @@ function planFor_(kind, o) {
   projects.forEach(function (p) { ids[p.id] = true; });
   var of = function (t) { return readTable_(t).filter(function (r) { return !r.projectId || ids[r.projectId]; }); };
   var c = { projects: projects, settings: settings, nowIso: nowIso_(), today: o.date, appUrl: o.appUrl || appUrl_(null, settings) };
+  if (o.ids) c.ids = o.ids; // 1.0.27 เฉพาะโครงการที่ถึงเวลาตามค่าตั้งของโครงการ
+  if (o.testTo) c.testTo = o.testTo; // 1.0.27 ส่งทดสอบถึงผู้ดูแลระบบคนเดียว
   c.subs = of('Submissions');
   c.reqs = of('Required');
   if (kind === 'reminders') {
@@ -1852,7 +1943,7 @@ function planFor_(kind, o) {
   if (kind === 'daily') {
     c.daily = of('Daily');
     // 1.0.26 ผลงานเทียบแผน ณ วันนี้ (เทียบเมื่อวาน) และรูปถ่ายของวันนี้
-    var dp = R.mailRules(settings).daily.parts;
+    var dp = [].concat.apply(R.mailRules(settings).daily.parts, projects.map(function (p) { return R.mailRules(settings, p).daily.parts; }));
     if (dp.indexOf('progress') >= 0) c.progress = progressMap_(projects, boq, ups, settings, o.date, R.addDaysIso(o.date, -1), c.daily);
     if (dp.indexOf('photos') >= 0) c.files = of('Files');
     return R.dailyPlan(c);
@@ -1904,12 +1995,19 @@ function hourlyJobs() {
   var local = localNow_();
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(30000)) return 'busy';
-  var due;
+  var due, ids;
   try {
     // จองงานก่อนส่ง (กันส่งซ้ำเมื่อมีตัวตั้งเวลาซ้อน) แล้วปล่อยล็อกให้ผู้ใช้บันทึกข้อมูลได้ระหว่างส่งอีเมล
     try { purgeTrash_(); } catch (e) { /* ลบถาวรรอบถัดไป */ } // 1.0.20 ถังขยะโครงการเกิน 3 วัน
-    due = R.dueJobs(settings, local, jobLog_());
-    due.forEach(function (kind) { markJob_(kind, kind === 'monthly' ? R.prevMonth(local.date) : local.date, null, 'auto'); });
+    var log = jobLog_();
+    var plist = projects_();
+    due = R.dueJobs(settings, local, log, plist);
+    // 1.0.27 รายงานประจำวัน/สัปดาห์: ส่งเฉพาะโครงการที่ถึงเวลาตามค่าตั้งของแต่ละโครงการ
+    ids = {};
+    due.forEach(function (kind) {
+      if (kind === 'daily' || kind === 'weekly') { ids[kind] = R.dueProjects(kind, settings, plist, local, log); markJobP_(kind, ids[kind], local.date); }
+      markJob_(kind, kind === 'monthly' ? R.prevMonth(local.date) : local.date, null, 'auto');
+    });
   } finally { lock.releaseLock(); }
   // 1.0.22 สำรองข้อมูลวันละครั้ง (ไม่ถือล็อก — ผู้ใช้บันทึกข้อมูลได้ระหว่างคัดลอก)
   if (local.hour >= BACKUP_HOUR && backupLog_().date !== local.date) {
@@ -1919,7 +2017,7 @@ function hourlyJobs() {
   due.forEach(function (kind) {
     var res;
     try {
-      res = runMsgs_(planFor_(kind, { date: local.date, settings: settings, appUrl: url }), true);
+      res = runMsgs_(planFor_(kind, { date: local.date, settings: settings, appUrl: url, ids: ids[kind] }), true);
     } catch (e) {
       res = { sent: 0, failed: 0, skipped: 0, error: String(e.message || e) };
     }
@@ -2954,7 +3052,24 @@ function weeklyCurve(p, items = [], updates = [], today = todayISO(), att) {
   const gs = groupBreakdown(p, items, cumulative(ups), today, att);
   const tw = gs.reduce((s, g) => s + (g.amount || 0), 0);
   const groups = gs.map((g) => ({ name: g.name, w: tw > 0 ? pct(g.amount / tw) : 0, plan: g.planPct == null ? null : pct(g.planPct), actual: pct(g.pct || 0) }));
-  return { date: today, start: p.startDate, end: p.endDate, plan: today >= p.startDate ? planOf(today) : 0, actual: actOf(today), scheduled: hasSchedule(items), grid, months, groups };
+  // 1.0.27 ตารางแผนงานเทียบผลงานแบบแถบ (เหมือน PT-F09) สำหรับอีเมล: สัดส่วนของแต่ละเดือนที่แถบแผน/ผลงานครอบคลุม
+  const mStart = (ym) => `${ym}-01`, mEnd = (ym) => toISO(new Date(+ym.slice(0, 4), +ym.slice(5, 7), 0));
+  const cover = (a, b, ym) => {
+    if (!a || !b || b < a) return 0;
+    const s = mStart(ym) > a ? mStart(ym) : a, e = mEnd(ym) < b ? mEnd(ym) : b;
+    return e < s ? 0 : Math.round(((diffDays(s, e) + 1) / (diffDays(mStart(ym), mEnd(ym)) + 1)) * 100) / 100;
+  };
+  const gantt = {
+    cols: months.map((m) => ({ ym: m.ym, now: m.now })),
+    rows: gs.filter((g) => g.amount > 0 || g.ps).slice(0, 20).map((g) => {
+      const a = g.ps ? dayToIso(p, g.ps) : '', b = g.pe ? dayToIso(p, g.pe) : '';
+      let ae = '';
+      if (a && b && g.pct > 0) ae = addDays(a, Math.max(0, Math.round((diffDays(a, b) + 1) * Math.min(1, g.pct)) - 1));
+      return { name: g.name, w: tw > 0 ? pct(g.amount / tw) : 0, plan: g.planPct == null ? null : pct(g.planPct), actual: pct(g.pct || 0),
+        pf: months.map((m) => cover(a, b, m.ym)), af: months.map((m) => cover(a, ae, m.ym)) };
+    }),
+  };
+  return { date: today, start: p.startDate, end: p.endDate, plan: today >= p.startDate ? planOf(today) : 0, actual: actOf(today), scheduled: hasSchedule(items), grid, months, groups, gantt };
 }
 
 return { METHODS: METHODS, PRICE_BASIS: PRICE_BASIS, PLAN_MODES: PLAN_MODES, STATUS: STATUS, STATUS_ORDER: STATUS_ORDER, parseISO: parseISO, toISO: toISO, todayISO: todayISO, addDays: addDays, diffDays: diffDays, num: num, timeFraction: timeFraction, weekNo: weekNo, unitPrice: unitPrice, amount: amount, boqTotal: boqTotal, EXTRA_GROUP: EXTRA_GROUP, VAT_DEFAULT: VAT_DEFAULT, boqMult: boqMult, itemMult: itemMult, contractAmount: contractAmount, boqContractTotal: boqContractTotal, sortUpdates: sortUpdates, cumulative: cumulative, ratio: ratio, OVERHEAD_RE: OVERHEAD_RE, isAutoItem: isAutoItem, attendDays: attendDays, attendFrac: attendFrac, itemRatioFn: itemRatioFn, progressFromCum: progressFromCum, progressAt: progressAt, dayOf: dayOf, dayToIso: dayToIso, contractDays: contractDays, hasPlan: hasPlan, hasSchedule: hasSchedule, itemPlanFrac: itemPlanFrac, weightFn: weightFn, schedulePlan: schedulePlan, planModeOf: planModeOf, planAt: planAt, planSeries: planSeries, actualSeries: actualSeries, groupBreakdown: groupBreakdown, analyze: analyze, portfolio: portfolio, weeklyCurve: weeklyCurve };
@@ -4723,6 +4838,43 @@ return { METHODS: METHODS, PRICE_BASIS: PRICE_BASIS, PLAN_MODES: PLAN_MODES, STA
       box('แผนงานเทียบผลงานจริง (ร้อยละสะสม)', '<table style="border-collapse:collapse;width:100%;font-size:13px"><tr><th style="border-bottom:2px solid #DADED7;padding:3px 6px;color:#46516A;text-align:left">เดือน</th><th ' + th + '>แผนงานสะสม</th><th ' + th + '>ผลงานสะสม</th><th ' + th + '>ผลต่าง</th></tr>' + mrows + '</table>') +
       (grows ? box('ผลงานตามหมวดงาน ณ วันที่รายงาน', '<table style="border-collapse:collapse;width:100%;font-size:13px"><tr><th style="border-bottom:2px solid #DADED7;padding:3px 6px;color:#46516A;text-align:left">หมวดงาน</th><th ' + th + '>สัดส่วน</th><th ' + th + '>แผน</th><th ' + th + '>ผลงาน</th><th ' + th + '>ผลต่าง</th></tr>' + grows + '</table>') : '');
   }
+  /** 1.0.27 ตารางแผนงานเทียบผลงานแบบแถบตามหมวดงาน (รูปแบบเดียวกับ PT-F09) — ใช้สีพื้นช่องตาราง แสดงได้ทุกโปรแกรมอีเมล */
+  function ganttHtml(g) {
+    if (!g || !g.cols || !g.cols.length || !g.rows || !g.rows.length) return '';
+    var cols = g.cols;
+    var rows = g.rows.map(function (r) { return { name: r.name, w: r.w, plan: r.plan, actual: r.actual, pf: r.pf.slice(), af: r.af.slice() }; });
+    // โครงการยาวเกิน 30 เดือน → รวมเป็นรายไตรมาส (ตารางไม่กว้างเกินหน้าอีเมล)
+    var step = cols.length > 30 ? 3 : 1;
+    if (step > 1) {
+      var nc = [];
+      for (var i = 0; i < cols.length; i += step) nc.push({ ym: cols[i].ym, now: cols.slice(i, i + step).some(function (c) { return c.now; }), n: Math.min(step, cols.length - i) });
+      rows.forEach(function (r) {
+        var avg = function (arr) { var o = []; for (var i = 0; i < arr.length; i += step) { var s = arr.slice(i, i + step); o.push(s.reduce(function (a, b) { return a + b; }, 0) / s.length); } return o; };
+        r.pf = avg(r.pf); r.af = avg(r.af);
+      });
+      cols = nc;
+    }
+    var years = [];
+    cols.forEach(function (c) { var y = +c.ym.slice(0, 4) + 543, l = years[years.length - 1]; if (l && l.y === y) l.n++; else years.push({ y: y, n: 1 }); });
+    var th = 'style="padding:2px 1px;font-weight:600;color:#46516A;border-bottom:1px solid #DADED7;font-size:10px;text-align:center"';
+    // ช่องเดือน: แถบแผน = ขอบบน (เทา) · แถบผลงาน = ขอบล่าง (น้ำเงิน) — แถวเดียวต่อหมวด สูงเท่ากันทุกโปรแกรมอีเมล
+    var col = function (f, on, soft) { return f >= 0.5 ? on : f > 0.1 ? soft : '#FFFFFF'; };
+    var cell = function (pf, af, now) { return '<td style="padding:0;height:14px;border-top:6px solid ' + col(pf, '#8E97AA', '#D3D8E2') + ';border-bottom:6px solid ' + col(af, '#1D4F91', '#9CB6DC') + (now ? ';background:#FFF6D6' : '') + '"></td>'; };
+    var nowCol = function (c) { return c.now ? ' style="padding:2px 1px;font-weight:700;color:#7A5A00;border-bottom:1px solid #DADED7;font-size:10px;text-align:center;background:#FFF6D6"' : ' ' + th; };
+    var head = '<tr><th rowspan="2" style="padding:2px 4px;text-align:left;color:#46516A;border-bottom:1px solid #DADED7;font-size:11px">หมวดงาน</th><th rowspan="2" ' + th + '>%งาน</th>' +
+      years.map(function (y) { return '<th colspan="' + y.n + '" ' + th + '>' + y.y + '</th>'; }).join('') + '<th rowspan="2" ' + th + '>แผน</th><th rowspan="2" ' + th + '>จริง</th></tr>' +
+      '<tr>' + cols.map(function (c) { var m = +c.ym.slice(5, 7); return '<th' + nowCol(c) + '>' + (step > 1 ? 'Q' + (Math.floor((m - 1) / 3) + 1) : THAI_MONTHS[m - 1].replace(/\./g, '')) + '</th>'; }).join('') + '</tr>';
+    var td = 'padding:3px 2px;border-bottom:1px solid #EEE;font-size:11px';
+    var body = rows.map(function (r) {
+      var late = r.plan != null && r.actual < r.plan - 0.05;
+      return '<tr><td style="' + td + ';padding-left:4px">' + esc(cut(r.name, 60)) + '</td><td style="' + td + ';text-align:right">' + (+r.w).toFixed(1) + '</td>' +
+        r.pf.map(function (f, i) { return cell(f, r.af[i], cols[i].now); }).join('') +
+        '<td style="' + td + ';text-align:right">' + (r.plan == null ? '–' : (+r.plan).toFixed(1)) + '</td><td style="' + td + ';text-align:right;font-weight:700;color:' + (late ? '#C23B2E' : '#1D4F91') + '">' + (+r.actual).toFixed(1) + '</td></tr>';
+    }).join('');
+    return box('ตารางแผนงานเทียบผลงาน (ตามหมวดงาน)', '<table cellspacing="0" cellpadding="0" style="border-collapse:separate;border-spacing:0 2px;width:100%;table-layout:fixed">' +
+      '<colgroup><col style="width:30%"><col style="width:7%">' + cols.map(function () { return '<col>'; }).join('') + '<col style="width:7%"><col style="width:7%"></colgroup>' + head + body + '</table>' +
+      '<p style="margin:4px 0 0;font-size:11px;color:#737D90"><span style="display:inline-block;width:14px;height:6px;background:#8E97AA"></span> แผนงาน (แถบบน) &nbsp; <span style="display:inline-block;width:14px;height:6px;background:#1D4F91"></span> ผลงานจริง (แถบล่าง ยาวตาม % ที่ทำได้ของช่วงแผน) &nbsp; <span style="display:inline-block;width:14px;height:6px;background:#FFF6D6;border:1px solid #F0D58C"></span> เดือนที่รายงาน · แผน/จริง = % ของหมวด</p>');
+  }
   /** รูปถ่ายประจำสัปดาห์ 2 รูปต่อแถว (cid:ph1, ph2, …) */
   function photosHtml(photos, more, cols) {
     cols = cols === 3 ? 3 : 2;
@@ -4801,15 +4953,21 @@ return { METHODS: METHODS, PRICE_BASIS: PRICE_BASIS, PLAN_MODES: PLAN_MODES, STA
     ];
     var body = table(['', ''], rows.map(function (r) { return ['<span style="color:#737D90">' + r[0] + '</span>', r[1]]; }));
     if (c.curve) body += curveHtml(c.curve);
-    // 1.0.26 ลิงก์ไปตารางแผนงานเทียบผลงาน (ระบุรายการ + S-Curve · ไม่มีช่องลงนาม) — เปิดแล้วพิมพ์/บันทึก PDF ได้ (ต้องเข้าสู่ระบบ)
-    var pvaLink = c.p && c.p.startDate ? linkFor(c.appUrl, c.p, '/boq/plan?pva=' + c.to) : '';
-    if (pvaLink) body += box('ตารางแผนงานเทียบผลงาน (แบบพิมพ์ PT-F09)', '<p style="margin:0">แผนงานและผลงานของแต่ละรายการ/หมวดงาน % รายช่วงและสะสม พร้อม S-Curve ณ วันที่ ' + esc(thaiDateTime(c.to, false)) + ' — <a href="' + esc(pvaLink) + '" style="color:#1D4F91;font-weight:600">เปิดตารางแล้วกด "พิมพ์ / บันทึก PDF"</a> <span style="color:#737D90">(ต้องเข้าสู่ระบบ)</span></p>');
+    // 1.0.27 ตารางแผนงานเทียบผลงาน (แถบตามหมวดงาน) อยู่ในอีเมลเลย
+    if (c.curve && c.curve.gantt) body += ganttHtml(c.curve.gantt);
     body += box('ปัญหาและอุปสรรค', ul(issues.map(function (x) { return x.h; })));
     if (c.photos && c.photos.length) body += photosHtml(c.photos, c.photoMore || 0);
     body += box('เรื่องที่รอพิจารณา', ul(pend));
     if (reqs.length) body += box('เอกสารที่ต้องส่ง (เลยกำหนด/ภายใน 14 วัน)', ul(reqs.map(function (x) { return esc(x.r.title) + ' — ' + (x.st.overdueDays ? '<b style="color:#C23B2E">เลยกำหนด ' + x.st.overdueDays + ' วัน</b>' : 'ครบกำหนด ' + esc(thaiDateTime(x.st.due, false))); })));
     var next = (c.meetings || []).filter(function (m) { return m.status === 'scheduled' && m.startAt.slice(0, 10) > c.to; }).slice(0, 5);
     if (next.length) body += box('ประชุมที่กำลังจะถึง', ul(next.map(function (m) { return esc(m.title + ' — ' + meetingWhen(m)); })));
+    // 1.0.27 ลิงก์ไปรายงานฉบับนี้ในระบบ (พิมพ์/บันทึก PDF ทั้งฉบับ) และตาราง PT-F09 ตามรายการ BOQ — เปิดในเบราว์เซอร์ (ต้องเข้าสู่ระบบ)
+    if (!c.print && c.appUrl) {
+      var wl = linkFor(c.appUrl, p, '/weekly/' + c.to), pl = p.startDate ? linkFor(c.appUrl, p, '/boq/plan?pva=' + c.to) : '';
+      body += box('ฉบับพิมพ์ / PDF', '<p style="margin:0"><a href="' + esc(wl) + '" target="_blank" style="color:#1D4F91;font-weight:600">พิมพ์รายงานประจำสัปดาห์ฉบับนี้ทั้งฉบับ (บันทึกเป็น PDF ได้)</a>' +
+        (pl ? '<br><a href="' + esc(pl) + '" target="_blank" style="color:#1D4F91">ตารางแผนงานเทียบผลงานแยกตามรายการ BOQ (แบบพิมพ์ PT-F09)</a>' : '') +
+        '<br><span style="color:#737D90;font-size:12px">เปิดในเบราว์เซอร์ แล้วเข้าสู่ระบบ</span></p>');
+    }
     return {
       subject: code + 'รายงานประจำสัปดาห์ ' + thaiDateTime(c.from, false) + '–' + thaiDateTime(c.to, false) + ' — ' + p.name + ' (' + pctTxt(prog.actual) + ')',
       html: layout('รายงานประจำสัปดาห์', 'สรุปการปฏิบัติงานของผู้รับจ้างและผลการควบคุมงาน สำหรับคณะกรรมการตรวจรับพัสดุและผู้เกี่ยวข้อง', [['โครงการ', esc(p.name)], ['ช่วงวันที่', esc(thaiDateTime(c.from, false) + ' – ' + thaiDateTime(c.to, false))], ['ผู้รับจ้าง', esc(p.contractor || '–')]], body, linkFor(c.appUrl, p), 'เปิดโครงการ'),
@@ -4845,7 +5003,7 @@ return { METHODS: METHODS, PRICE_BASIS: PRICE_BASIS, PLAN_MODES: PLAN_MODES, STA
     var all = members(p);
     // ยังไม่ได้บันทึกรายงานประจำวัน = งานที่ต้องทำ จึงเตือนผู้ควบคุมงานและเจ้าของโครงการเสมอ
     if (kind === 'daily' && !withDaily) return uniq(all.filter(function (m) { return m.role === 'supervisor' || m.role === 'owner'; }).map(function (m) { return m.email; }));
-    var r = mailRules(settings)[kind === 'weekly' ? 'weekly' : 'daily'];
+    var r = mailRules(settings, p)[kind === 'weekly' ? 'weekly' : 'daily'];
     // การรับอีเมลที่ตั้งไว้เอง (ไม่ใช่ค่าเริ่มต้นของบทบาท): "ทุกเรื่อง" = รับด้วย · "ไม่รับ" = ไม่ส่ง
     var own = function (m) {
       if (m.role === 'owner') return p.ownerNotify || '';
@@ -4916,7 +5074,137 @@ return { METHODS: METHODS, PRICE_BASIS: PRICE_BASIS, PLAN_MODES: PLAN_MODES, STA
     return out;
   }
   /** ค่าตั้งอีเมลอัตโนมัติที่ใช้จริง (มีค่าเริ่มต้นเสมอ) — ไม่เคยตั้งแบบใหม่ = แปลงจากค่าเดิม (ก่อน 1.0.26) ให้ส่งเหมือนเดิม */
-  function mailRules(settings) {
+  // ---------- 1.0.27 ทีมงานโครงการ (รูป ชื่อ ตำแหน่ง) และผู้ช่วยงานจากแผนก ----------
+  var TEAM_FILE_CATEGORY = 'รูปทีมงาน';
+  var TEAM_MAX = 60;
+  /** บุคคลที่ไม่ได้เป็นสมาชิกของระบบ: ผู้ช่วยงาน (คนในแผนกที่มาช่วย) · บุคลากรอื่น (วิศวกร/โฟร์แมนผู้รับจ้าง ฯลฯ) */
+  var TEAM_ROLES = { helper: 'ผู้ช่วยงาน (คนในแผนก)', staff: 'บุคลากรผู้รับจ้าง/อื่น ๆ' };
+  /** ลำดับในแผนผัง (บนลงล่าง) */
+  var TEAM_TIERS = [
+    { key: 'lead', label: 'ผู้บริหารและเจ้าของโครงการ', roles: ['head', 'owner'] },
+    { key: 'sup', label: 'ผู้ควบคุมงาน', roles: ['supervisor'] },
+    { key: 'com', label: 'คณะกรรมการตรวจรับพัสดุ', roles: ['committee'] },
+    { key: 'help', label: 'ผู้ช่วยงาน', roles: ['helper'] },
+    { key: 'view', label: 'ผู้ติดตามงาน', roles: ['viewer'] },
+    { key: 'con', label: 'ผู้รับจ้าง', roles: ['contractor', 'staff'] },
+  ];
+  function teamRaw(p) {
+    var t = p && p.team;
+    if (typeof t === 'string') { try { t = t ? JSON.parse(t) : []; } catch (e) { t = []; } }
+    return Array.isArray(t) ? t.filter(isPlainObj) : [];
+  }
+  /** ทีมงานที่แสดง: สมาชิกของโครงการ (ข้อมูลเพิ่มจาก team ที่อีเมลตรงกัน) + บุคคลเพิ่มเติม */
+  function teamOf(p) {
+    var t = teamRaw(p);
+    var byEmail = {};
+    t.forEach(function (x) { if (x.email) byEmail[norm(x.email)] = x; });
+    var out = members(p).map(function (m) {
+      var x = byEmail[m.email] || {};
+      return { id: x.id || '', email: m.email, name: x.name || m.name || m.email, role: m.role, acts: m.role === 'owner' ? ownerActsAs(p) : '', seat: m.seat,
+        title: x.title || '', org: x.org || '', phone: x.phone || '', note: x.note || '', photo: x.photo || '', show: x.show !== false, member: true };
+    });
+    t.forEach(function (x) {
+      if (x.email && out.some(function (o) { return o.email === norm(x.email); })) return;
+      out.push({ id: x.id, email: x.email ? norm(x.email) : '', name: x.name || x.email || '', role: x.role === 'helper' ? 'helper' : 'staff', acts: '', seat: null,
+        title: x.title || '', org: x.org || '', phone: x.phone || '', note: x.note || '', photo: x.photo || '', show: x.show !== false, member: false });
+    });
+    return out;
+  }
+  /** ผู้ควบคุมงานของโครงการ (รวมเจ้าของโครงการที่ทำหน้าที่ผู้ควบคุมงาน) — ใช้แสดงในรายงานผู้บริหาร */
+  function supervisorsOf(p) {
+    return teamOf(p).filter(function (x) { return x.role === 'supervisor' || (x.role === 'owner' && x.acts === 'supervisor'); });
+  }
+  /** สิทธิ์แก้ทีมงาน: full = เจ้าของโครงการ/ผู้ดูแลระบบ/ผู้จัดการสมาชิก · helpers = คนในแผนก/ผู้บริหาร (เพิ่ม/แก้ผู้ช่วยงาน) · self = สมาชิกแก้ข้อมูลของตัวเอง */
+  function teamRights(p, user) {
+    if (!p || !user || !canView(p, user)) return {};
+    var r = {};
+    if (user.isAdmin || isOwner(p, user) || can(p, user, 'manageMembers')) r.full = true;
+    if (user.isDept || user.isExec) r.helpers = true;
+    if (roleOf(p, user.email)) r.self = true;
+    return r;
+  }
+  function canEditTeam(p, user) { var r = teamRights(p, user); return !!(r.full || r.helpers || r.self); }
+  /** ตรวจรายการทีมงานที่ส่งมา — photos = { fileId: true } รูปของโครงการนี้ · newId() = สร้างรหัสใหม่ */
+  function cleanTeam(list, photos, newId) {
+    if (!Array.isArray(list)) throw fail('ข้อมูลทีมงานไม่ถูกต้อง', 'invalid');
+    var out = [], seen = {};
+    list.slice(0, TEAM_MAX).forEach(function (x) {
+      if (!isPlainObj(x)) return;
+      var id = safeId(x.id) ? x.id : (newId ? newId() : '');
+      if (!id || seen[id]) return;
+      var email = x.email ? norm(x.email) : '';
+      if (email && !validEmail(email)) throw fail('"' + cut(email, 60) + '" ไม่ใช่อีเมลที่ถูกต้อง', 'invalid');
+      var name = cut(x.name, 120);
+      if (!name && !email) return;
+      seen[id] = true;
+      var ph = typeof x.photo === 'string' && photos && ownKey(photos, x.photo) ? x.photo : '';
+      out.push({ id: id, email: email, name: name, role: x.role === 'helper' ? 'helper' : 'staff', title: cut(x.title, 120), org: cut(x.org, 120),
+        phone: cut(String(x.phone || '').replace(/[^\d+\-\s()#ต่อ]/g, ''), 40), note: cut(x.note, 300), photo: ph, show: x.show !== false && x.show !== 'false' });
+    });
+    return out;
+  }
+  /** สิทธิ์ไม่ถึง full: แก้ได้เฉพาะผู้ช่วยงาน (helpers) และ/หรือข้อมูลของตัวเอง (self) — คืนข้อความผิดพลาด หรือ '' */
+  function teamDiffAllowed(old, next, rights, user) {
+    if (rights.full) return '';
+    var me = norm(user && user.email);
+    var key = function (x) { return JSON.stringify([x.email || '', x.name || '', x.role || '', x.title || '', x.org || '', x.phone || '', x.note || '', x.photo || '', x.show !== false]); };
+    var mine = function (x) { return !!(x && me && norm(x.email) === me); };
+    var o = {}, n = {};
+    (old || []).forEach(function (x) { if (x && x.id) o[x.id] = x; });
+    (next || []).forEach(function (x) { if (x && x.id) n[x.id] = x; });
+    var ids = Object.keys(o).concat(Object.keys(n).filter(function (k) { return !o[k]; }));
+    for (var i = 0; i < ids.length; i++) {
+      var a = o[ids[i]], b = n[ids[i]];
+      if (a && b && key(a) === key(b)) continue;
+      var okHelper = rights.helpers && (!a || a.role === 'helper') && (!b || b.role === 'helper');
+      var okSelf = rights.self && (mine(a) || (!a && mine(b))) && (!b || mine(b)) && (!b || !a || (b.role === a.role && (b.show !== false) === (a.show !== false)));
+      if (!okHelper && !okSelf) return 'คุณแก้ได้เฉพาะ' + (rights.helpers ? 'ผู้ช่วยงาน' : '') + (rights.helpers && rights.self ? 'และ' : '') + (rights.self ? 'ข้อมูลของตัวเอง' : '') + ' — รายการอื่นให้เจ้าของโครงการแก้';
+    }
+    return '';
+  }
+
+  /** 1.0.27 ค่าตั้งอีเมลของโครงการ (เฉพาะรายงานประจำวัน/ประจำสัปดาห์) — { daily?, weekly? } ชนิดที่ไม่มี = ใช้ค่าเริ่มต้นของระบบ */
+  var PROJECT_MAIL_KINDS = ['daily', 'weekly'];
+  function projectMailRaw(p) {
+    var raw = p && p.mailRules;
+    if (typeof raw === 'string') { try { raw = raw ? JSON.parse(raw) : null; } catch (e) { raw = null; } }
+    return isPlainObj(raw) ? raw : {};
+  }
+  function isCustomMail(p, kind) { return PROJECT_MAIL_KINDS.indexOf(kind) >= 0 && isPlainObj(projectMailRaw(p)[kind]); }
+  /** ค่าตั้งที่ใช้จริง — p = โครงการ (ไม่ใส่ = ค่าเริ่มต้นของระบบ) */
+  function mailRules(settings, p) {
+    var base = mailRulesBase(settings);
+    if (!p) return base;
+    var pr = projectMailRaw(p);
+    PROJECT_MAIL_KINDS.forEach(function (k) {
+      if (!isPlainObj(pr[k])) return;
+      var merged = {};
+      Object.keys(base[k]).forEach(function (f) { merged[f] = Object.prototype.hasOwnProperty.call(pr[k], f) ? pr[k][f] : base[k][f]; });
+      var one = {}; one[k] = merged;
+      base[k] = mailRulesBase({ mailRules: one })[k];
+    });
+    return base;
+  }
+  /** ตรวจค่าตั้งอีเมลของโครงการที่ส่งมา → { daily?, weekly? } (ไม่มีชนิดใด = ใช้ค่าเริ่มต้นทั้งหมด → '') */
+  function cleanProjectMailRules(input) {
+    var src = input;
+    if (src == null || src === '') return '';
+    if (typeof src === 'string') { try { src = JSON.parse(src); } catch (e) { throw fail('ค่าตั้งอีเมลของโครงการไม่ถูกต้อง', 'invalid'); } }
+    if (!isPlainObj(src)) throw fail('ค่าตั้งอีเมลของโครงการไม่ถูกต้อง', 'invalid');
+    var out = {}, any = false;
+    PROJECT_MAIL_KINDS.forEach(function (k) {
+      var x = src[k];
+      if (!isPlainObj(x)) return;
+      var bad = parseList(Array.isArray(x.extra) ? x.extra.join(',') : x.extra).filter(function (e) { return !validEmail(norm(e)); })[0];
+      if (bad) throw fail('"' + cut(bad, 60) + '" ไม่ใช่อีเมลที่ถูกต้อง', 'invalid');
+      var one = {}; one[k] = x;
+      var r = mailRulesBase({ mailRules: one })[k];
+      if (r.on && !r.days.length) throw fail('เลือกวันส่งอย่างน้อย 1 วัน (หรือปิดอีเมลนั้น)', 'invalid');
+      out[k] = r; any = true;
+    });
+    return any ? out : '';
+  }
+  function mailRulesBase(settings) {
     settings = settings || {};
     var raw = settings.mailRules;
     if (typeof raw === 'string') { try { raw = raw ? JSON.parse(raw) : null; } catch (e) { raw = null; } }
@@ -4969,12 +5257,28 @@ return { METHODS: METHODS, PRICE_BASIS: PRICE_BASIS, PLAN_MODES: PLAN_MODES, STA
     };
   }
   /** งานที่ถึงเวลาส่ง — local = { date, hour } (เวลาประเทศไทย) ; log = { reminders, daily, weekly, monthly } วันที่/เดือนที่ส่งล่าสุด */
-  function dueJobs(settings, local, log) {
+  /** 1.0.27 โครงการที่ถึงเวลาส่งรายงานประจำวัน/สัปดาห์ ตามค่าตั้งของแต่ละโครงการ (log.P[kind][pid] = วันที่ส่งแล้ว) */
+  function dueProjects(kind, settings, projects, local, log) {
+    log = log || {};
+    var sent = (isPlainObj(log.P) && isPlainObj(log.P[kind])) ? log.P[kind] : {};
+    var dow = dowOf(local.date);
+    return (projects || []).filter(function (p) {
+      if (!projectActive(p, local.date)) return false;
+      var x = mailRules(settings, p)[kind];
+      if (!x.on || x.days.indexOf(dow) < 0 || local.hour < x.hour) return false;
+      if (sent[p.id] === local.date) return false;
+      // บันทึกจากเวอร์ชันก่อน 1.0.27 (มีแต่วันที่ส่งรวม) — โครงการที่ใช้ค่าเริ่มต้นถือว่าส่งแล้วถ้ารอบรวมส่งไปแล้ววันนี้
+      if (!isPlainObj(log.P) && !isCustomMail(p, kind) && log[kind] === local.date) return false;
+      return true;
+    }).map(function (p) { return p.id; });
+  }
+  function dueJobs(settings, local, log, projects) {
     var r = mailRules(settings);
     log = log || {};
     var out = [];
     var day = +String(local.date).slice(8, 10), dow = dowOf(local.date);
     ['reminders', 'daily', 'weekly'].forEach(function (k) {
+      if (k !== 'reminders' && projects) { if (dueProjects(k, settings, projects, local, log).length) out.push(k); return; }
       var x = r[k];
       if (x.on && x.days.indexOf(dow) >= 0 && local.hour >= x.hour && log[k] !== local.date) out.push(k);
     });
@@ -5081,22 +5385,35 @@ return { METHODS: METHODS, PRICE_BASIS: PRICE_BASIS, PLAN_MODES: PLAN_MODES, STA
   }
 
   /** รายงานประจำวัน — c = { projects, daily, subs, reqs, settings, nowIso, today, appUrl } */
+  /** 1.0.27 c.ids = เฉพาะโครงการเหล่านี้ (ถึงเวลาตามค่าตั้งของโครงการ) · c.testTo = ส่งทดสอบถึงอีเมลนี้คนเดียว (ไม่ตรวจผู้รับ/สถานะโครงการ) */
+  function planProjects(c) { return (c.projects || []).filter(function (p) { return !c.ids || c.ids.indexOf(p.id) >= 0; }); }
+  function testMsg(msg, c) {
+    if (!c.testTo) return msg;
+    msg.to = [norm(c.testTo)];
+    msg.subject = '[ทดสอบ] ' + msg.subject;
+    msg.test = true;
+    msg.html = '<p style="margin:0 0 10px;padding:8px 12px;background:#FFF6D6;border:1px solid #F0D58C;border-radius:6px;font-size:13px;color:#7A5A00">อีเมลทดสอบรูปแบบ — ส่งถึงผู้ดูแลระบบเท่านั้น ผู้รับจริงตามการตั้งค่า: ' + esc((c.realTo && c.realTo[msg.projectId] || []).length) + ' คน</p>' + msg.html;
+    return msg;
+  }
   function dailyPlan(c) {
     var out = [];
-    var rule = mailRules(c.settings).daily;
     var sunday = dowOf(c.today) === 0;
-    (c.projects || []).forEach(function (p) {
-      if (!projectActive(p, c.today)) return;
+    c.realTo = {};
+    planProjects(c).forEach(function (p) {
+      if (!c.testTo && !projectActive(p, c.today)) return;
+      var rule = mailRules(c.settings, p).daily;
       var by = function (t) { return (c[t] || []).filter(function (x) { return x.projectId === p.id; }); };
       var d = supDaily(by('daily')).filter(function (x) { return x.date === c.today; })[0] || null;
-      if (!d && (sunday || !rule.missing)) return;
+      if (!c.testTo && !d && (sunday || !rule.missing)) return;
       var to = reportRecipients(p, 'daily', !!d, c.settings).filter(function (e) { return !d || e !== norm(d.createdByEmail); });
+      c.realTo[p.id] = to;
+      if (c.testTo) to = [norm(c.testTo)];
       if (!to.length) return;
       // 1.0.26 รูปถ่ายของวันนี้ (แนบแบบ inline) ตามจำนวนที่ตั้ง
       var ph = d && c.files && rule.photos > 0 && rule.parts.indexOf('photos') >= 0 ? weeklyPhotos(by('daily'), [], by('files'), c.today, c.today, rule.photos) : { list: [], more: 0 };
       var photos = ph.list.map(function (x, i) { return { cid: 'ph' + (i + 1), date: x.date, caption: x.caption, src: x.src, file: photoRef(x.f) }; });
       var m = dailyReportEmail({ p: p, daily: d, subs: by('subs'), reqs: by('reqs'), settings: c.settings, today: c.today, nowIso: c.nowIso, appUrl: c.appUrl, progress: (c.progress || {})[p.id], photos: photos, photoMore: ph.more, parts: rule.parts });
-      var msg = MSG(to, d ? 'report' : 'action', d ? 'report-daily' : 'daily-missing', p.id, m);
+      var msg = testMsg(MSG(to, d ? 'report' : 'action', d ? 'report-daily' : 'daily-missing', p.id, m), c);
       if (photos.length) msg.inline = photos.map(function (x) { return { cid: x.cid, file: x.file }; });
       out.push(msg);
     });
@@ -5107,18 +5424,22 @@ return { METHODS: METHODS, PRICE_BASIS: PRICE_BASIS, PLAN_MODES: PLAN_MODES, STA
   function weeklyPlan(c) {
     var out = [];
     var from = addDaysIso(c.today, -6);
-    (c.projects || []).forEach(function (p) {
-      if (!projectActive(p, c.today)) return;
+    c.realTo = {};
+    planProjects(c).forEach(function (p) {
+      // c.force = ฉบับพิมพ์/ดูในระบบ (ไม่ตรวจผู้รับและสถานะโครงการ)
+      if (!c.force && !c.testTo && !projectActive(p, c.today)) return;
       var to = reportRecipients(p, 'weekly', true, c.settings);
-      if (!to.length) return;
+      c.realTo[p.id] = to;
+      if (c.testTo) to = [norm(c.testTo)];
+      if (!to.length && !c.force) return;
       var by = function (t) { return (c[t] || []).filter(function (x) { return x.projectId === p.id; }); };
       // 1.0.25 S-Curve ณ วันที่ส่ง + รูปถ่ายของสัปดาห์ (รูปแนบในอีเมลแบบ inline) · 1.0.26 จำนวนรูปตามที่ตั้ง
       var curve = c.curves && c.curves[p.id] ? c.curves[p.id] : null;
-      var nPh = mailRules(c.settings).weekly.photos;
+      var nPh = mailRules(c.settings, p).weekly.photos;
       var ph = c.files && nPh > 0 ? weeklyPhotos(by('daily'), by('updates'), by('files'), from, c.today, nPh) : { list: [], more: 0 };
       var photos = ph.list.map(function (x, i) { return { cid: 'ph' + (i + 1), date: x.date, caption: x.caption, src: x.src, file: photoRef(x.f) }; });
-      var m = weeklyReportEmail({ p: p, progress: (c.progress || {})[p.id], daily: supDaily(by('daily')), subs: by('subs'), reqs: by('reqs'), meetings: by('meetings'), updates: by('updates'), settings: c.settings, from: from, to: c.today, nowIso: c.nowIso, appUrl: c.appUrl, curve: curve, photos: photos, photoMore: ph.more });
-      var msg = MSG(to, 'report', 'report-weekly', p.id, m);
+      var m = weeklyReportEmail({ p: p, progress: (c.progress || {})[p.id], daily: supDaily(by('daily')), subs: by('subs'), reqs: by('reqs'), meetings: by('meetings'), updates: by('updates'), settings: c.settings, from: from, to: c.today, nowIso: c.nowIso, appUrl: c.appUrl, curve: curve, photos: photos, photoMore: ph.more, print: !!c.force });
+      var msg = testMsg(MSG(to, 'report', 'report-weekly', p.id, m), c);
       var inline = [];
       if (curve) inline.push({ cid: 'scurve', chart: curve, title: (p.code ? p.code + ' ' : '') + p.name });
       photos.forEach(function (x) { inline.push({ cid: x.cid, file: x.file }); });
@@ -5597,6 +5918,9 @@ return { METHODS: METHODS, PRICE_BASIS: PRICE_BASIS, PLAN_MODES: PLAN_MODES, STA
     WEATHER: WEATHER, SUB_ATTACH: SUB_ATTACH, WORK_TYPES: WORK_TYPES, cleanSubForm: cleanSubForm, LIB_KINDS: LIB_KINDS, LIB_USE: LIB_USE, cleanDaily: cleanDaily, manpowerTotal: manpowerTotal, DAILY_KINDS: DAILY_KINDS, dailyKind: dailyKind, canWriteDaily: canWriteDaily, cleanWorkRows: cleanWorkRows, attendanceDates: attendanceDates, supDaily: supDaily, DAILY_PHOTO_CATEGORY: DAILY_PHOTO_CATEGORY, DAILY_DOC_CATEGORY: DAILY_DOC_CATEGORY, ownsDailyDoc: ownsDailyDoc, cleanLibrary: cleanLibrary, libraryFor: libraryFor,
     statusOf: statusOf, dailyReportEmail: dailyReportEmail, weeklyReportEmail: weeklyReportEmail, weeklyPhotos: weeklyPhotos, dropInline: dropInline, inlineToSrc: inlineToSrc, WEEKLY_PHOTOS: WEEKLY_PHOTOS, monthlyReportEmail: monthlyReportEmail, reportRecipients: reportRecipients,
     canSeeDaily: canSeeDaily, canSeeDailyRec: canSeeDailyRec, canSeeLibrary: canSeeLibrary, projectActive: projectActive, WEEKDAYS: WEEKDAYS, jobSettings: jobSettings, dueJobs: dueJobs,
+    TEAM_FILE_CATEGORY: TEAM_FILE_CATEGORY, TEAM_ROLES: TEAM_ROLES, TEAM_TIERS: TEAM_TIERS, TEAM_MAX: TEAM_MAX, teamOf: teamOf, supervisorsOf: supervisorsOf, teamRights: teamRights,
+    canEditTeam: canEditTeam, cleanTeam: cleanTeam, teamDiffAllowed: teamDiffAllowed, teamRaw: teamRaw,
+    dueProjects: dueProjects, isCustomMail: isCustomMail, cleanProjectMailRules: cleanProjectMailRules, PROJECT_MAIL_KINDS: PROJECT_MAIL_KINDS, ganttHtml: ganttHtml,
     mailRules: mailRules, cleanMailRules: cleanMailRules, MAIL_KINDS: MAIL_KINDS, MAIL_TO: MAIL_TO, MAIL_TO_KINDS: MAIL_TO_KINDS, DAILY_PARTS: DAILY_PARTS, scheduleText: scheduleText, progressHtml: progressHtml,
     prevMonth: prevMonth, monthEnd: monthEnd, reminderPlan: reminderPlan, dailyPlan: dailyPlan, weeklyPlan: weeklyPlan, monthRow: monthRow, monthlyPlan: monthlyPlan,
     K_INDEX: K_INDEX, K_KEYS: K_KEYS, K_CATS: K_CATS, K_ORG: K_ORG, K_FORMULAS: K_FORMULAS, K_BY_ID: K_BY_ID, K_NONE: K_NONE, K_MEASURES: K_MEASURES, K_BASE_RULES: K_BASE_RULES,
