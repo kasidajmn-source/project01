@@ -66,7 +66,7 @@ export async function testConnection(url, key) {
 }
 
 const TABLES = ['projects', 'boq', 'updates', 'files', 'subs', 'reqs', 'msgs', 'meetings', 'daily', 'library'];
-const emptyData = () => ({ projects: [], boq: [], updates: [], files: [], subs: [], reqs: [], msgs: [], meetings: [], daily: [], library: [], settings: {}, attend: {}, access: [], trash: [], trashBin: {} });
+const emptyData = () => ({ projects: [], boq: [], updates: [], files: [], subs: [], reqs: [], msgs: [], meetings: [], daily: [], library: [], settings: {}, attend: {}, access: [], trash: [], trashBin: {}, profiles: [] });
 /** 1.0.20 ตารางที่ผูกกับโครงการ (ย้ายเข้า/ออกถังขยะพร้อมโครงการ) */
 const PROJECT_TABLES = ['boq', 'updates', 'files', 'subs', 'reqs', 'msgs', 'meetings', 'daily'];
 /** ข้อมูลโครงการในถังขยะสำหรับหน้าผู้ดูแลระบบ */
@@ -146,6 +146,11 @@ const attendCache = new Map();
 const blobCache = new Map();
 /** 1.0.21 รูปที่แปลงเป็น data URL แล้ว (ใช้ซ้ำในแบบฟอร์ม/รายงาน/รูปย่อ) */
 const photoCache = new Map();
+/** 1.0.28 รูปบัญชีผู้ใช้ (อีเมล|รุ่น → data URL) · จำในแท็บนี้ (sessionStorage) ไม่ค้างในเครื่องหลังปิดแท็บ */
+const avatarMem = new Map();
+const AV_KEY = 'pt.av.';
+let avQueue = [];
+let avTimer = 0;
 
 export const store = {
   data: emptyData(),
@@ -264,6 +269,8 @@ export const store = {
     this.meta = { rootFolderUrl: '', maxUploadMB: this.meta.maxUploadMB, ...(d.meta || {}), loaded: true };
     // 1.0.20 ถังขยะ: Google ส่งรายการมาให้ผู้ดูแลระบบ · SharePoint/OneDrive แยกจากโครงการที่มี deletedAt
     this.data.trash = Array.isArray(d.trash) ? d.trash.filter((x) => R.isPlainObj(x) && typeof x.id === 'string') : [];
+    // 1.0.28 ข้อมูลบัญชีผู้ใช้ (ไม่มีรูป — ดึงรูปด้วย avatarSrc)
+    this.data.profiles = Array.isArray(d.profiles) ? d.profiles.filter((x) => R.isPlainObj(x) && typeof x.email === 'string' && R.validEmail(x.email)) : [];
     if (this.direct) this._splitTrash();
     this.lastError = null;
     if (this.direct) {
@@ -576,6 +583,97 @@ export const store = {
     const type = /png/.test(mt[1]) ? 'image/png' : 'image/jpeg';
     const f = new File([bytes], `team-${Date.now()}.${type === 'image/png' ? 'png' : 'jpg'}`, { type });
     return this.uploadFile(pid, R.TEAM_FILE_CATEGORY, f, { team: true, note: 'รูปทีมงานโครงการ' });
+  },
+  // ---------- 1.0.28 รูปและข้อมูลของบัญชีผู้ใช้ ----------
+  /** ใช้ได้: Google Drive (Code.gs 1.0.28 ขึ้นไป) และโหมดทดลอง · SharePoint/OneDrive ยังไม่รองรับ */
+  get profilesOn() { return !this.legacy && (this.mode === 'local' || (this.mode === 'gas' && !this.serverOutdated('1.0.28'))); },
+  profileOf(email) {
+    const e = R.norm(email);
+    return e ? (this.data.profiles || []).find((x) => R.norm(x.email) === e) || null : null;
+  },
+  /** ชื่อที่รู้จักของอีเมล (บัญชี › สมาชิกโครงการ) */
+  personName(email) { return this.profileOf(email)?.name || this.nameOf?.(email) || ''; },
+  /** รูปของบัญชี (data URL) หรือ '' — รวมคำขอหลายรูปเป็นครั้งเดียว */
+  async avatarSrc(email) {
+    const e = R.norm(email);
+    const pf = this.profileOf(e);
+    if (!pf || !pf.v || !this.profilesOn) return '';
+    if (this.mode === 'local') return R.validProfilePhoto(pf.photo) ? pf.photo : '';
+    const k = `${e}|${pf.v}`;
+    if (avatarMem.has(k)) return avatarMem.get(k);
+    try {
+      const c = JSON.parse(sessionStorage.getItem(AV_KEY + e) || 'null');
+      if (c && c.v === pf.v && R.validProfilePhoto(c.url)) { avatarMem.set(k, c.url); return c.url; }
+    } catch { /* ไม่มีแคช */ }
+    return new Promise((res) => {
+      avQueue.push({ e, v: pf.v, res });
+      clearTimeout(avTimer);
+      avTimer = setTimeout(() => this._flushAvatars(), 30);
+    });
+  },
+  async _flushAvatars() {
+    const q = avQueue; avQueue = [];
+    const want = [...new Set(q.map((x) => x.e))];
+    const got = {};
+    for (let i = 0; i < want.length; i += 80) {
+      try {
+        const r = await this.backend.avatars(want.slice(i, i + 80));
+        for (const x of r?.list || []) {
+          if (!R.validProfilePhoto(x.photo)) continue;
+          got[R.norm(x.email)] = x;
+          avatarMem.set(`${R.norm(x.email)}|${x.v}`, x.photo);
+          try { sessionStorage.setItem(AV_KEY + R.norm(x.email), JSON.stringify({ v: x.v, url: x.photo })); } catch { /* เต็ม */ }
+        }
+      } catch { /* แสดงอักษรย่อแทน */ }
+    }
+    for (const x of q) x.res(got[x.e] ? got[x.e].photo : '');
+  },
+  /** บันทึกรูป/ตำแหน่ง/หน่วยงาน/โทรศัพท์ — photo: undefined = คงเดิม · '' = เอารูปออก */
+  async saveProfile(input) {
+    const x = R.cleanProfile(input);
+    if (!R.canEditProfile(this.me, x.email)) throw permError('แก้รูปและข้อมูลได้เฉพาะบัญชีของตัวเอง (ผู้ดูแลระบบแก้ได้ทุกบัญชี)');
+    if (!this.profilesOn) throw new Error(this.mode === 'gas' ? 'ตั้งรูปบัญชีได้หลังอัปเดต Code.gs เป็น 1.0.28' : 'ระบบ SharePoint/OneDrive ยังไม่รองรับรูปบัญชีผู้ใช้ — ใช้รูปทีมงานของโครงการแทน');
+    const list = (this.data.profiles || []).filter((p) => R.norm(p.email) !== x.email);
+    const old = this.profileOf(x.email) || {};
+    let rec;
+    if (this.mode === 'gas') {
+      rec = await this.backend.saveProfile(x);
+      if (x.photo) { avatarMem.set(`${x.email}|${rec.v}`, x.photo); try { sessionStorage.setItem(AV_KEY + x.email, JSON.stringify({ v: rec.v, url: x.photo })); } catch { /* เต็ม */ } }
+      if (x.photo === '') try { sessionStorage.removeItem(AV_KEY + x.email); } catch { /* ignore */ }
+    } else {
+      const photo = x.photo === undefined ? old.photo || '' : x.photo;
+      rec = { email: x.email, name: old.name || this.nameOf?.(x.email) || '', title: x.title, org: x.org, phone: x.phone, photo, v: photo ? (x.photo ? String(Date.now()) : old.v) : '', updatedAt: nowIso(), updatedBy: this.me.email };
+    }
+    this.data.profiles = [...list, { ...old, ...rec }];
+    this.persist();
+    this.touch();
+    return rec;
+  },
+  /** หลังบ้าน: ทุกบัญชี (ผู้ดูแลระบบ) — Google: ถามเซิร์ฟเวอร์ · โหมดทดลอง: จากสมาชิกโครงการ ค่ากลาง และข้อมูลบัญชี */
+  async accounts() {
+    if (!this.me.isAdmin && this.cloud) throw permError('ดูรายชื่อบัญชีทั้งหมดได้เฉพาะผู้ดูแลระบบ');
+    if (this.mode === 'gas') return (await this.backend.accounts()).list || [];
+    const by = {};
+    const get = (email) => {
+      const e = R.norm(email);
+      if (!R.validEmail(e)) return null;
+      by[e] ||= { email: e, name: '', lastLoginAt: '', createdAt: '', user: false, admin: false, exec: false, dept: false, creator: false, projects: [], title: '', org: '', phone: '', v: '' };
+      return by[e];
+    };
+    const me = get(this.me.email || conf.email);
+    if (me) { me.user = true; me.name = this.me.name || conf.user || ''; }
+    for (const p of this.data.projects) {
+      if (p.deletedAt) continue;
+      for (const m of R.members(p)) { const a = get(m.email); if (a) { a.name ||= m.name; a.projects.push({ id: p.id, code: p.code || '', name: p.name || '', role: m.role }); } }
+      for (const t of R.teamRaw(p)) if (t.role === 'helper' && t.email) { const a = get(t.email); if (a) { a.name ||= t.name; a.projects.push({ id: p.id, code: p.code || '', name: p.name || '', role: 'helper' }); } }
+    }
+    const S = this.settings;
+    R.parseList(S.admins).forEach((e) => { const a = get(e); if (a) a.admin = true; });
+    R.parseList(S.executives).forEach((e) => { const a = get(e); if (a) a.exec = true; });
+    R.parseList(S.deptMembers).forEach((e) => { if (e[0] !== '@') { const a = get(e); if (a) a.dept = true; } });
+    R.parseList(S.projectCreators).forEach((e) => { if (e[0] !== '@') { const a = get(e); if (a) a.creator = true; } });
+    for (const x of this.data.profiles || []) { const a = get(x.email); if (a) Object.assign(a, { title: x.title || '', org: x.org || '', phone: x.phone || '', v: x.v || '' }); }
+    return Object.values(by).sort((a, b) => b.user - a.user || a.email.localeCompare(b.email));
   },
   /** บันทึกทีมงาน — สิทธิ์ตาม R.teamRights (เซิร์ฟเวอร์ตรวจซ้ำ) */
   async saveTeam(pid, team) {
@@ -1677,7 +1775,11 @@ export const store = {
     for (const it of m.inline || []) {
       let url = '';
       try {
-        if (it.chart) url = (await import('./mailchart.js')).curvePng(it.chart, { scale: preview ? 1.5 : 2 });
+        if (it.sheet) {
+          // 1.0.28 ภาพแผ่นแผนงาน (ตัววาดเดียวกับเซิร์ฟเวอร์)
+          const S = await import('./sheetimg.js');
+          url = `data:image/png;base64,${S.toBase64(S.sheetPng(it.sheet, it.geom).png)}`;
+        } else if (it.chart) url = (await import('./mailchart.js')).curvePng(it.chart, { scale: preview ? 1.5 : 2 });
         else if (it.file) {
           const rec = this.data.files.find((f) => f.id === it.file.id) || it.file;
           url = await this.photoSrc(rec, { max: preview ? 480 : 1000, thumb: preview });
@@ -1686,12 +1788,12 @@ export const store = {
       const mt = /^data:(image\/[\w.+-]+);base64,(.*)$/.exec(url || '');
       const bytes = mt ? Math.floor(mt[2].length * 0.75) : 0;
       if (!mt || (!preview && total + bytes > budget)) {
-        html = R.dropInline(html, it.cid, it.chart ? '(สร้างภาพ S-Curve ไม่ได้ — ดูตารางด้านล่าง)' : '(เปิดรูปนี้ไม่ได้ — ดูในระบบ)');
+        html = R.dropInline(html, it.cid, it.chart || it.sheet ? '(สร้างภาพ S-Curve ไม่ได้ — ดูตัวเลขในตาราง)' : '(เปิดรูปนี้ไม่ได้ — ดูในระบบ)');
         continue;
       }
       total += bytes;
       map[it.cid] = url;
-      images.push({ cid: it.cid, mime: mt[1], base64: mt[2], name: it.chart ? 's-curve.png' : `${it.cid}.${/png/.test(mt[1]) ? 'png' : 'jpg'}` });
+      images.push({ cid: it.cid, mime: mt[1], base64: mt[2], name: it.chart || it.sheet ? 's-curve.png' : `${it.cid}.${/png/.test(mt[1]) ? 'png' : 'jpg'}` });
     }
     return { html, images, map };
   },

@@ -4,7 +4,7 @@ import { planSeries, actualSeries, groupBreakdown, todayISO, METHODS } from '../
 import { esc, fmt, icon, gauge, chip, moneyHTML, daysText } from '../ui.js';
 import { deltaHTML } from './common.js';
 import { mountSCurve } from '../charts.js';
-import { faceHTML, fillFaces, fillPhotos } from './team.js';
+import { faceHTML, fillFaces, fillPhotos, teamView } from './team.js';
 
 const R = globalThis.PTRules;
 
@@ -51,7 +51,7 @@ export function startPresentation(rows, pf, { photos: nPhotos = 3 } = {}) {
     const issue = [...ups].reverse().find((u) => u.issues);
     // 1.0.27 รูปความคืบหน้าล่าสุด 1–3 รูป · ผู้ควบคุมงาน (รูปหน้า) · ผู้ช่วยงานจากแผนก (มาช่วยทำอะไร)
     const photos = store.progressPhotos(p.id, nPhotos);
-    const team = store.legacy ? [] : R.teamOf(p).filter((x) => x.show);
+    const team = store.legacy ? [] : teamView(p).filter((x) => x.show);
     const sups = team.filter((x) => x.role === 'supervisor' || (x.role === 'owner' && x.acts === 'supervisor'));
     const helpers = team.filter((x) => x.role === 'helper');
     const who = (x, note) => `<li>${faceHTML(x, 52)}<span><b>${esc(x.name)}</b>${x.title ? `<small>${esc(x.title)}</small>` : ''}${note && x.note ? `<small class="slp-note">${esc(x.note)}</small>` : ''}</span></li>`;

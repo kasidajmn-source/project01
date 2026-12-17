@@ -2,6 +2,7 @@
 import { store } from '../store.js';
 import { esc, icon, toast, setBusy, openModal, confirmBox, uid } from '../ui.js';
 import { printHtml } from '../printhtml.js';
+import { fillAvatars, openProfileEditor, deptPeople } from './profile.js';
 
 const R = globalThis.PTRules;
 const ROLE_LABEL = (x) => (x.role === 'owner'
@@ -10,13 +11,27 @@ const ROLE_LABEL = (x) => (x.role === 'owner'
   : R.TEAM_ROLES[x.role] || R.ROLES[x.role]?.label || x.role);
 const initials = (n) => String(n || '?').trim().replace(/^(นาย|นางสาว|นาง|น\.ส\.|ดร\.|Mr\.?|Ms\.?|Mrs\.?)\s*/i, '').charAt(0).toUpperCase() || '?';
 
-/** รูปหน้า (โหลดภายหลังด้วย fillFaces) — size = px */
+/** 1.0.28 บัญชีนี้มีรูปของบัญชีผู้ใช้ (ใช้ก่อนรูปทีมงานของโครงการ) */
+const hasAvatar = (x) => !!(x?.email && store.profilesOn && store.profileOf(x.email)?.v);
+/** รูปหน้า (โหลดภายหลังด้วย fillFaces) — รูปของบัญชีผู้ใช้ก่อน · ไม่มี = รูปทีมงานของโครงการ (1.0.27) · size = px */
 export function faceHTML(x, size = 64) {
+  if (hasAvatar(x)) return `<span class="tm-face" style="--sz:${size}px" aria-hidden="true"><img alt="" data-avatar="${esc(R.norm(x.email))}"><b>${esc(initials(x.name))}</b></span>`;
   const rec = store.teamFile(x.photo);
   return `<span class="tm-face" style="--sz:${size}px" aria-hidden="true">${rec ? `<img alt="" data-face="${esc(rec.id)}">` : ''}<b>${esc(initials(x.name))}</b></span>`;
 }
+/**
+ * 1.0.28 ทีมงานที่แสดง: ตำแหน่ง/หน่วยงาน/โทรศัพท์จากบัญชีผู้ใช้ (ถ้ามี) ก่อนค่าที่ใส่ในโครงการ
+ * ใช้ในแผนผัง รายงานสรุปและสไลด์ผู้บริหาร
+ */
+export function teamView(p) {
+  return R.teamOf(p).map((x) => {
+    const pf = x.email && store.profilesOn ? store.profileOf(x.email) : null;
+    return pf ? { ...x, title: pf.title || x.title, org: pf.org || x.org, phone: pf.phone || x.phone, avatar: !!pf.v } : x;
+  });
+}
 /** ใส่รูปจริงแทนอักษรย่อ (ดึงผ่านระบบ มีแคช) */
 export function fillFaces(root, max = 240) {
+  fillAvatars(root);
   root.querySelectorAll('img[data-face]').forEach(async (img) => {
     const rec = store.teamFile(img.dataset.face);
     if (!rec) return;
@@ -41,7 +56,7 @@ const personHTML = (x, { note = true } = {}) => `<li class="tm-person${x.show ? 
 
 /** แผนผังบุคลากรตามลำดับหน้าที่ (บนลงล่าง) */
 export function teamChartHTML(p) {
-  const team = R.teamOf(p);
+  const team = teamView(p);
   const tiers = R.TEAM_TIERS.map((t) => ({ ...t, people: team.filter((x) => t.roles.includes(x.role === 'owner' && x.acts === 'supervisor' ? 'owner' : x.role)) })).filter((t) => t.people.length);
   if (!tiers.length) return '<p class="muted">ยังไม่มีสมาชิกในโครงการ</p>';
   return `<div class="tm-chart">${tiers.map((t) => `<div class="tm-tier" data-tier="${t.key}"><h3>${esc(t.label)}</h3><ul class="tm-row">${t.people.map((x) => personHTML(x)).join('')}</ul></div>`).join('')}</div>`;
@@ -53,7 +68,7 @@ export function teamPanelHTML(p) {
   const rights = store.teamRights(p.id);
   const can = rights.full || rights.helpers || rights.self;
   const old = store.mode === 'gas' && store.serverOutdated('1.0.27');
-  const photos = R.teamOf(p).filter((x) => x.photo).length;
+  const photos = teamView(p).filter((x) => x.photo || x.avatar).length;
   return `<section class="panel ov-team" id="ov-team">
     <header class="panel-head"><h2>ทีมงานโครงการ</h2>
       <span class="row-actions">${photos ? '' : '<span class="muted small">ยังไม่มีรูป — เพิ่มรูปให้ผู้บริหารเห็นว่าใครดูแลโครงการ</span>'}
@@ -72,13 +87,15 @@ export function bindTeamPanel(el, p, rerender) {
 
 /** พิมพ์แผนผังบุคลากร (รูปเป็น data URL ในเอกสาร) */
 export async function printTeam(p) {
-  const team = R.teamOf(p);
+  const team = teamView(p);
   const src = {};
   for (const x of team) {
-    const rec = store.teamFile(x.photo);
-    if (rec) src[x.photo] = await store.photoSrc(rec, { max: 360 }).catch(() => '');
+    const k = x.email || x.photo;
+    if (!k) continue;
+    if (hasAvatar(x)) src[k] = await store.avatarSrc(x.email).catch(() => '');
+    if (!src[k]) { const rec = store.teamFile(x.photo); if (rec) src[k] = await store.photoSrc(rec, { max: 360 }).catch(() => ''); }
   }
-  const face = (x) => (src[x.photo] ? `<img src="${esc(src[x.photo])}" alt="" style="width:84px;height:84px;border-radius:50%;object-fit:cover;display:block;margin:0 auto 6px">`
+  const face = (x) => (src[x.email || x.photo] ? `<img src="${esc(src[x.email || x.photo])}" alt="" style="width:84px;height:84px;border-radius:50%;object-fit:cover;display:block;margin:0 auto 6px">`
     : `<div style="width:84px;height:84px;border-radius:50%;background:#1D4F91;color:#fff;font:600 32px/84px sans-serif;text-align:center;margin:0 auto 6px">${esc(initials(x.name))}</div>`);
   const tiers = R.TEAM_TIERS.map((t) => ({ ...t, people: team.filter((x) => x.show && t.roles.includes(x.role)) })).filter((t) => t.people.length);
   const html = `<div style="font-family:'Sarabun','TH Sarabun New',sans-serif;color:#1B2430">
@@ -100,11 +117,13 @@ export function openTeamEditor(p, { onDone, focus = '' } = {}) {
   const raw = R.teamRaw(p);
   const rows = R.teamOf(p).map((x) => ({ ...x, id: x.id || (raw.find((r) => r.email && R.norm(r.email) === x.email)?.id) || '' }));
   const editable = (x) => rights.full || (rights.helpers && x.role === 'helper') || (rights.self && x.email && x.email === me);
-  const deptOpts = R.parseList(store.settings.deptMembers).filter((e) => R.validEmail(R.norm(e)));
+  const deptOpts = deptPeople();
+  // 1.0.28 คนที่มีอีเมล: รูป/ตำแหน่ง/หน่วยงาน/โทรศัพท์มาจากบัญชีผู้ใช้ (ตั้งครั้งเดียวใช้ทุกโครงการ) · ไม่มีอีเมล: ใส่ในโครงการนี้
+  const fromAccount = (x) => !!(store.profilesOn && x.email && R.validEmail(R.norm(x.email)));
   const m = openModal({
     title: `ทีมงานโครงการ — ${p.code ? `${p.code} ` : ''}${p.name}`, size: 'xl',
-    body: `<p class="hint">${icon('help')}รูปและข้อมูลนี้แสดงในหน้าภาพรวม แผนผังบุคลากร และรายงาน/สไลด์ผู้บริหาร · ชื่อและบทบาทของสมาชิกแก้ที่แท็บ "สมาชิกและสิทธิ์" · รูปย่อเหลือไม่เกิน 480 จุดก่อนอัปโหลด</p>
-      <datalist id="tm-dept">${deptOpts.map((e) => `<option value="${esc(e)}">${esc(store.nameOf?.(e) || '')}</option>`).join('')}</datalist>
+    body: `<p class="hint">${icon('help')}${store.profilesOn ? 'รูปและตำแหน่งของผู้ที่มีบัญชี (อีเมล) มาจาก <b>บัญชีผู้ใช้</b> — เจ้าของบัญชีตั้งเองที่ ตั้งค่า › บัญชีของฉัน หรือผู้ดูแลระบบตั้งให้ที่ ตั้งค่า › บัญชีผู้ใช้งาน · ที่นี่ใส่หน้าที่ในโครงการนี้ และเลือกแสดงในแผนผัง/สไลด์ผู้บริหาร' : 'รูปและข้อมูลนี้แสดงในหน้าภาพรวม แผนผังบุคลากร และรายงาน/สไลด์ผู้บริหาร · รูปย่อเหลือไม่เกิน 480 จุดก่อนอัปโหลด'} · ชื่อและบทบาทของสมาชิกแก้ที่แท็บ "สมาชิกและสิทธิ์"</p>
+      <datalist id="tm-dept">${deptOpts.map((x) => `<option value="${esc(x.email)}">${esc(x.name || '')}</option>`).join('')}</datalist>
       <div class="tm-edit" id="tm-edit"></div>
       <div class="tm-add">${rights.full || rights.helpers ? `<button type="button" class="btn btn-sm" data-add="helper">${icon('plus')}เพิ่มผู้ช่วยงานจากแผนก</button>` : ''}
         ${rights.full ? `<button type="button" class="btn btn-sm btn-ghost" data-add="staff">${icon('plus')}เพิ่มบุคลากรอื่น (เช่น วิศวกร/โฟร์แมนผู้รับจ้าง)</button>` : ''}</div>`,
@@ -115,17 +134,22 @@ export function openTeamEditor(p, { onDone, focus = '' } = {}) {
     list.innerHTML = rows.map((x, i) => {
       const ed = editable(x);
       const dis = ed ? '' : 'disabled';
+      const acc = fromAccount(x);
+      const canAcc = acc && R.canEditProfile(store.me, x.email);
+      const pf = acc ? store.profileOf(x.email) || {} : {};
       return `<div class="tm-erow${ed ? '' : ' is-ro'}" data-i="${i}">
         <div class="tm-ephoto">${faceHTML(x, 56)}
-          ${ed ? `<label class="link-btn">${icon('upload')}${x.photo ? 'เปลี่ยนรูป' : 'ใส่รูป'}<input type="file" accept="image/jpeg,image/png,image/webp" data-photo="${i}" hidden></label>${x.photo ? `<button type="button" class="link-btn" data-nophoto="${i}">เอารูปออก</button>` : ''}` : ''}</div>
+          ${acc ? `<small class="muted">${pf.v ? 'รูปจากบัญชี' : 'บัญชียังไม่มีรูป'}</small>${canAcc ? `<button type="button" class="link-btn" data-acc="${i}">${icon(pf.v ? 'edit' : 'upload')}${R.norm(x.email) === me ? 'ตั้งรูปของฉัน' : 'ตั้งรูปบัญชีนี้'}</button>` : ''}${x.photo && ed && !pf.v ? `<button type="button" class="link-btn" data-nophoto="${i}" title="รูปที่แนบในโครงการนี้ (รุ่น 1.0.27)">เอารูปเดิมออก</button>` : ''}`
+            : ed ? `<label class="link-btn">${icon('upload')}${x.photo ? 'เปลี่ยนรูป' : 'ใส่รูป'}<input type="file" accept="image/jpeg,image/png,image/webp" data-photo="${i}" hidden></label>${x.photo ? `<button type="button" class="link-btn" data-nophoto="${i}">เอารูปออก</button>` : ''}` : ''}</div>
         <div class="tm-efields">
           ${x.member ? `<div class="tm-ename"><b>${esc(x.name)}</b> <span class="muted small">${esc(ROLE_LABEL(x))}${x.email ? ` · ${esc(x.email)}` : ''}</span></div>`
             : `<div class="tm-egrid2"><label class="field"><span>ชื่อ–สกุล</span><input data-f="name" value="${esc(x.name)}" maxlength="120" ${dis} required></label>
               <label class="field"><span>${x.role === 'helper' ? 'อีเมล (คนในแผนก)' : 'อีเมล (ไม่บังคับ)'}</span><input data-f="email" type="email" value="${esc(x.email)}" ${x.role === 'helper' ? 'list="tm-dept"' : ''} ${dis}></label></div>
               ${rights.full ? `<label class="field field-inline"><span>เป็น</span><select data-f="role" ${dis}>${Object.entries(R.TEAM_ROLES).map(([k, l]) => `<option value="${k}" ${x.role === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>` : `<span class="tag">${esc(R.TEAM_ROLES[x.role])}</span>`}`}
-          <div class="tm-egrid"><label class="field"><span>ตำแหน่ง</span><input data-f="title" value="${esc(x.title)}" maxlength="120" placeholder="เช่น วศ.6 / วิศวกรโครงการ" ${dis}></label>
+          ${acc && (pf.title || pf.org || pf.phone) ? `<p class="tm-acc small">${icon('user')}${esc([pf.title, pf.org, pf.phone && `โทร ${pf.phone}`].filter(Boolean).join(' · '))} <span class="muted">(จากบัญชี)</span></p>` : ''}
+          ${acc && (pf.title || pf.org) ? '' : `<div class="tm-egrid"><label class="field"><span>ตำแหน่ง${acc ? ' <small class="muted">(ใช้เมื่อบัญชียังไม่ได้ใส่)</small>' : ''}</span><input data-f="title" value="${esc(x.title)}" maxlength="120" placeholder="เช่น วศ.6 / วิศวกรโครงการ" ${dis}></label>
             <label class="field"><span>หน่วยงาน/บริษัท</span><input data-f="org" value="${esc(x.org)}" maxlength="120" ${dis}></label>
-            <label class="field"><span>โทรศัพท์</span><input data-f="phone" value="${esc(x.phone)}" maxlength="40" inputmode="tel" ${dis}></label></div>
+            <label class="field"><span>โทรศัพท์</span><input data-f="phone" value="${esc(x.phone)}" maxlength="40" inputmode="tel" ${dis}></label></div>`}
           <label class="field"><span>${x.role === 'helper' ? 'มาช่วยทำอะไร' : 'หน้าที่/หมายเหตุ'} <small class="muted">(แสดงในสไลด์ผู้บริหาร)</small></span><input data-f="note" value="${esc(x.note)}" maxlength="300" placeholder="${x.role === 'helper' ? 'เช่น ช่วยตรวจแบบโครงสร้าง / ช่วยคุมงานเทคอนกรีต' : ''}" ${dis}></label>
           <div class="tm-eopts"><label class="check"><input type="checkbox" data-f="show" ${x.show ? 'checked' : ''} ${rights.full || (rights.helpers && x.role === 'helper') ? '' : 'disabled'}><span>แสดงในแผนผัง/สไลด์ผู้บริหาร</span></label>
             ${!x.member && ed ? `<button type="button" class="link-btn tm-del" data-del="${i}">${icon('trash')}เอาออก</button>` : ''}</div>
@@ -135,7 +159,7 @@ export function openTeamEditor(p, { onDone, focus = '' } = {}) {
     list.querySelectorAll('[data-f]').forEach((inp) => inp.addEventListener('change', () => {
       const x = rows[+inp.closest('[data-i]').dataset.i];
       x[inp.dataset.f] = inp.type === 'checkbox' ? inp.checked : inp.value.trim();
-      if (inp.dataset.f === 'email' && x.role === 'helper' && !x.name && x.email) x.name = store.nameOf?.(x.email) || '';
+      if (inp.dataset.f === 'email' && x.role === 'helper' && !x.name && x.email) x.name = store.personName(x.email) || '';
       if (inp.dataset.f === 'role' || (inp.dataset.f === 'email' && !list.querySelector(`[data-i="${inp.closest('[data-i]').dataset.i}"] [data-f="name"]`).value)) draw();
     }));
     list.querySelectorAll('[data-photo]').forEach((inp) => inp.addEventListener('change', async () => {
@@ -151,6 +175,7 @@ export function openTeamEditor(p, { onDone, focus = '' } = {}) {
       } catch (ex) { toast(ex.message, 'bad', 6000); lab.classList.remove('is-busy'); }
     }));
     list.querySelectorAll('[data-nophoto]').forEach((b) => b.addEventListener('click', () => { rows[+b.dataset.nophoto].photo = ''; draw(); }));
+    list.querySelectorAll('[data-acc]').forEach((b) => b.addEventListener('click', () => { const x = rows[+b.dataset.acc]; openProfileEditor(x.email, { name: x.name, onDone: draw }); }));
     list.querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', async () => {
       const x = rows[+b.dataset.del];
       if (x.name && !(await confirmBox({ title: 'เอาออกจากทีมงาน', message: `เอา "${esc(x.name)}" ออกจากทีมงานของโครงการนี้?`, ok: 'เอาออก', danger: true }))) return;

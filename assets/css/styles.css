@@ -2825,6 +2825,15 @@ option.is-fin { color: var(--ok); }
 .pva-panel table.pva tr.pva-plan td.pva-v { color: var(--ink-2); font-weight: 700; }
 .pva-panel table.pva tr.pva-act td.pva-v { color: var(--actual); font-weight: 700; }
 .pva-panel table.pva td.is-bad { color: var(--bad); } .pva-panel table.pva td.is-ok { color: var(--ok); }
+/* 1.0.28 เส้น S-Curve ทับตาราง (แบบแบบฟอร์มแผนงาน) — ช่องกว้างเท่ากันทุกช่อง */
+.pva-panel table.pva.has-curve { table-layout: fixed; width: max(100%, calc(468px + var(--nc, 12) * 40px)); }
+.pva-panel table.pva.has-curve td.pva-c { height: max(34px, calc(300px / var(--nr, 8))); }
+.pva-panel table.pva.has-curve tfoot td.pva-v { font-size: 11px; overflow: hidden; }
+.pva-panel table.pva .pva-ov { position: absolute; left: 0; top: 0; z-index: 2; pointer-events: none; }
+.pva-panel table.pva svg.pva-curve { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.pva-panel table.pva .pva-ov b { position: absolute; left: 3px; transform: translateY(-50%); font-size: 10px; font-weight: 500; color: var(--ink-3); line-height: 1; text-shadow: 0 0 2px var(--surface), 0 0 2px var(--surface); }
+.pva-panel table.pva.has-curve i.pva-pb { top: calc(50% - 11px); } .pva-panel table.pva.has-curve i.pva-ab { top: calc(50% + 2px); bottom: auto; }
+.pva-lg .lg-pl { height: 0 !important; border-top: 2px solid #C0392B; } .pva-lg .lg-al { height: 0 !important; border-top: 3px solid var(--actual); }
 
 /* ---------- 1.0.26 บทบาทและคำขอสิทธิ์ของฉัน ---------- */
 .mr-box { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line); }
@@ -2981,3 +2990,31 @@ option.is-fin { color: var(--ok); }
 .slp-photos figure { margin: 0; border-radius: 6px; overflow: hidden; background: var(--surface-2); height: 20vh; position: relative; }
 .slp-photos img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .slp-photos figcaption { position: absolute; left: 0; right: 0; bottom: 0; padding: 2px 8px; font-size: clamp(11px, .9vw, 14px); color: #fff; background: linear-gradient(transparent, rgba(0, 0, 0, .55)); }
+
+/* 1.0.28 รูปและข้อมูลของบัญชีผู้ใช้ */
+.pf-edit { display: grid; grid-template-columns: 160px minmax(0, 1fr); gap: 16px; align-items: start; }
+.pf-photo { display: grid; justify-items: center; gap: 8px; text-align: center; }
+.pf-btns { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; }
+.pf-fields { display: grid; gap: 10px; min-width: 0; }
+.pf-fields .acc-line { margin: 0; }
+.pf-mine { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin: 14px 0 0; padding: 12px; border: 1px solid var(--line); border-radius: 12px; }
+.pf-mine > div { display: grid; gap: 2px; flex: 1; min-width: 200px; }
+.pf-mine small { font-size: 12.5px; color: var(--ink-2); }
+.ac-tools { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin-bottom: 10px; }
+.ac-search { flex: 1 1 260px; }
+.ac-search input { width: 100%; }
+.ac-rows { list-style: none; margin: 0; padding: 0; display: grid; gap: 0; border-top: 1px solid var(--line); }
+.ac-row { display: grid; grid-template-columns: 44px minmax(0, 1.3fr) minmax(0, 1.6fr) minmax(110px, .7fr) auto; gap: 12px; align-items: center; padding: 10px 4px; border-bottom: 1px solid var(--line); }
+.ac-who, .ac-login { display: grid; min-width: 0; gap: 1px; }
+.ac-who b { overflow-wrap: anywhere; }
+.ac-who small, .ac-login small { font-size: 12px; color: var(--ink-3); overflow-wrap: anywhere; }
+.ac-login { font-size: 13px; }
+.ac-roles { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; min-width: 0; }
+.ac-proj { font-size: 12.5px; color: var(--ink-2); }
+.tm-acc { margin: 0; color: var(--ink-2); display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+@media (max-width: 760px) {
+  .ac-row { grid-template-columns: 44px minmax(0, 1fr) auto; }
+  .ac-roles, .ac-login { grid-column: 2 / -1; }
+  .ac-row > .btn { grid-column: 3; grid-row: 1; }
+  .pf-edit { grid-template-columns: minmax(0, 1fr); }
+}

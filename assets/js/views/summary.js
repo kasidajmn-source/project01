@@ -7,7 +7,7 @@ import { exportWorkbook } from '../excel.js';
 import { startPresentation } from './present.js';
 import { PROJECT_STATUS } from '../defaults.js';
 import { openReportDialog } from './reports.js';
-import { faceHTML, fillFaces, fillPhotos, openTeamEditor } from './team.js';
+import { faceHTML, fillFaces, fillPhotos, openTeamEditor, teamView } from './team.js';
 
 const R = globalThis.PTRules;
 
@@ -191,7 +191,7 @@ function pendCell(x) {
 function teamSection(rows) {
   if (store.legacy || !rows.length) return '';
   const card = ({ p, a }) => {
-    const team = R.teamOf(p).filter((x) => x.show);
+    const team = teamView(p).filter((x) => x.show);
     const sups = team.filter((x) => x.role === 'supervisor' || (x.role === 'owner' && x.acts === 'supervisor'));
     const helpers = team.filter((x) => x.role === 'helper');
     const photos = store.progressPhotos(p.id, st.photos);

@@ -12,6 +12,7 @@ import { APP_VERSION } from '../defaults.js';
 import { openLogin } from './login.js';
 import { accessQueueHTML, bindAccessQueue } from './access.js';
 import { myRolesBlock, bindMyRoles } from './myaccess.js';
+import { myProfileBlock, bindMyProfile, accountsSectionHTML, bindAccounts } from './profile.js';
 import { FRAME_SANDBOX, emailDoc } from '../printhtml.js';
 import { applyMotion } from '../motion.js';
 import { mascot, mascotOn, setMascotOn, mascotName, hasCustomPack } from '../mascot.js';
@@ -212,6 +213,7 @@ export function renderSettings(el) {
     ${accountSection(me)}
 
     ${systemSection(me, S)}
+    ${accountsSectionHTML()}
 
     ${jobsSection(me, S)}
     ${trashSection()}
@@ -558,8 +560,10 @@ export function renderSettings(el) {
 
   // ---------- ผู้ใช้ ----------
   bindAccount(el);
+  bindMyProfile(el, () => renderSettings(el));
   bindMyRoles(el, () => renderSettings(el));
   bindSystem(el);
+  bindAccounts(el);
   bindJobs(el);
   bindTrash(el);
   bindOutbox(el);
@@ -673,6 +677,7 @@ function accountSection(me) {
           <button type="button" class="link-btn" data-act="guide-reset" title="ล้างสถานะ “เรียนแล้ว” ของบทเรียนทั้งหมดบนเครื่องนี้">${icon('refresh')}เริ่มบทเรียนใหม่</button>
         </div></div>
     </div>
+    ${myProfileBlock()}
     ${myRolesBlock()}
     ${mode === 'local' ? `
     <div class="actas-box">

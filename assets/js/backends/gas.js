@@ -78,6 +78,10 @@ export const gasBackend = {
   // 1.0.27 ส่งทดสอบรูปแบบอีเมลถึงตัวเอง · ทีมงานโครงการ
   testReport: (kind, { projectId = '', date = '' } = {}) => api('testReport', { kind, projectId, date }, { timeout: 300000 }),
   saveTeam: (projectId, team) => api('saveTeam', { projectId, team }),
+  // 1.0.28 รูปและข้อมูลของบัญชีผู้ใช้
+  avatars: (emails) => api('avatars', { emails }),
+  saveProfile: (profile) => api('saveProfile', { profile }),
+  accounts: () => api('accounts'),
   async logout() {
     try { if (conf.token) await api('logout', {}, { timeout: 15000 }); } catch { /* ignore */ }
     conf.token = '';

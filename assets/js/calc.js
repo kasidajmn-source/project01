@@ -509,9 +509,25 @@ export function weeklyCurve(p, items = [], updates = [], today = todayISO(), att
       const a = g.ps ? dayToIso(p, g.ps) : '', b = g.pe ? dayToIso(p, g.pe) : '';
       let ae = '';
       if (a && b && g.pct > 0) ae = addDays(a, Math.max(0, Math.round((diffDays(a, b) + 1) * Math.min(1, g.pct)) - 1));
-      return { name: g.name, w: tw > 0 ? pct(g.amount / tw) : 0, plan: g.planPct == null ? null : pct(g.planPct), actual: pct(g.pct || 0),
+      return { name: g.name, w: tw > 0 ? pct(g.amount / tw) : 0, plan: g.planPct == null ? null : pct(g.planPct), actual: pct(g.pct || 0), a, b, ae,
         pf: months.map((m) => cover(a, b, m.ym)), af: months.map((m) => cover(a, ae, m.ym)) };
     }),
   };
-  return { date: today, start: p.startDate, end: p.endDate, plan: today >= p.startDate ? planOf(today) : 0, actual: actOf(today), scheduled: hasSchedule(items), grid, months, groups, gantt };
+  // 1.0.28 แผ่นแผนงานเทียบผลงานแบบ F-04-03-07 (ภาพในอีเมล): ช่องย่อยของเดือน (ไม่เกินราว 30 ช่อง) · แผน/ผลงานสะสมที่ปลายช่อง
+  const per = months.length <= 4 ? 4 : months.length <= 8 ? 2 : 1;
+  const cols = [];
+  for (const mo of months) {
+    const yy = +mo.ym.slice(0, 4), mm = +mo.ym.slice(5, 7), nd = new Date(yy, mm, 0).getDate();
+    for (let k = 0; k < per; k++) {
+      const d0 = Math.floor((k * nd) / per) + 1, d1 = Math.floor(((k + 1) * nd) / per);
+      const s = `${mo.ym}-${String(d0).padStart(2, '0')}`, e = `${mo.ym}-${String(d1).padStart(2, '0')}`;
+      cols.push({ ym: mo.ym, start: s, end: e, first: k === 0, now: s <= today && today <= e && today >= p.startDate });
+    }
+  }
+  const sheet = {
+    per, today, cols, rows: gantt.rows,
+    planCum: cols.map((c) => (c.end < p.startDate ? 0 : planOf(c.end))),
+    actCum: cols.map((c) => (c.start > today || today < p.startDate ? null : actOf(c.end < today ? c.end : today))),
+  };
+  return { date: today, start: p.startDate, end: p.endDate, plan: today >= p.startDate ? planOf(today) : 0, actual: actOf(today), scheduled: hasSchedule(items), grid, months, groups, gantt, sheet };
 }

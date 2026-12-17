@@ -146,12 +146,12 @@ function pvaPanel(p) {
     <div class="pva-tools">
       <label class="field field-inline"><span>แสดง</span><select data-act="pva-level"><option value="group"${st.pvaLevel !== 'item' ? ' selected' : ''}>ตามหมวดงาน</option><option value="item"${st.pvaLevel === 'item' ? ' selected' : ''}>ตามรายการ BOQ</option></select></label>
       <label class="field field-inline"><span>ช่องย่อย</span><select data-act="pva-per">${opts.map(([v, l]) => `<option value="${v}"${+(st.pvaPer || 0) === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
-      <span class="pva-lg"><i class="lg-pb"></i>ช่วงเวลาตามแผน</span><span class="pva-lg"><i class="lg-ab"></i>ผลงานที่ทำได้</span><span class="pva-lg"><i class="lg-now"></i>ช่วงของวันนี้</span>
+      <span class="pva-lg"><i class="lg-pb"></i>ช่วงเวลาตามแผน</span><span class="pva-lg"><i class="lg-ab"></i>ผลงานที่ทำได้</span><span class="pva-lg"><i class="lg-pl"></i>แผนงานสะสม</span><span class="pva-lg"><i class="lg-al"></i>ผลงานสะสม</span><span class="pva-lg"><i class="lg-now"></i>ช่วงของวันนี้</span>
       <span class="pva-btns"><button type="button" class="btn btn-sm btn-primary" data-act="pva-print" title="แบบ PT-F09 แนวนอน ตาราง + S-Curve ไม่มีช่องลงนาม">${icon('print')}พิมพ์ / บันทึก PDF</button>
       <button type="button" class="btn btn-sm" data-act="pva-weekly">${icon('list')}ในรายงานประจำสัปดาห์ (PT-F03)</button></span>
     </div>
     <p class="hint">${x.scheduled ? 'แผนคิดจากตารางแผนงาน (วันเริ่ม–วันเสร็จของแต่ละรายการ ถ่วงตามมูลค่า) — ตรงกับเส้นแผนใน S-Curve ของโครงการ' : 'ยังไม่ได้กำหนดตารางแผนงาน — เส้นแผนเป็น S-Curve มาตรฐาน กด "กำหนดแผนงาน" ด้านบนเพื่อให้เทียบตามแผนจริง'} · ผลงานจริงจากบันทึกความคืบหน้าและรายงานประจำวัน · ตารางนี้อยู่ในรายงานประจำสัปดาห์ด้วย</p>
-    <div class="table-wrap pva-scroll">${pvaTable(x, { vertAt: 24 })}</div>
+    <div class="table-wrap pva-scroll">${pvaTable(x, { vertAt: 24, curve: true })}</div>
   </section>`;
 }
 

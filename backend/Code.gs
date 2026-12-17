@@ -56,7 +56,7 @@ var CONFIG = {
   MAIL_RESERVE: 15,
 };
 
-var VERSION = '1.0.27';
+var VERSION = '1.0.28';
 var LIBRARY_FOLDER = 'คลังแบบฟอร์มและระเบียบ';
 var DAILY_FILE_CATEGORY = 'รูปถ่ายความคืบหน้า';
 var SUB_FILE_CATEGORY = 'เอกสารแนบเรื่องขออนุมัติ';
@@ -97,6 +97,9 @@ var SCHEMA = {
   KIndex: ['month', 'values', 'updatedAt', 'updatedBy', 'updatedByEmail', 'prev'],
   Settings: ['key', 'value'],
   Users: ['email', 'name', 'lastLoginAt', 'createdAt'],
+  // 1.0.28 รูปและข้อมูลของบัญชีผู้ใช้ (แยกจาก Users ไม่กระทบการเข้าสู่ระบบ) · v = รุ่นของรูป (ว่าง = ไม่มีรูป) · รูปเก็บแยกใน Avatars
+  Profiles: ['email', 'title', 'org', 'phone', 'v', 'updatedAt', 'updatedBy'],
+  Avatars: ['email', 'photo', 'v'],
   MailLog: ['at', 'to', 'subject', 'event', 'projectId', 'ok', 'error'],
 };
 var JSON_FIELDS = {
@@ -114,11 +117,11 @@ var NUM_FIELDS = {
 var BOOL_FIELDS = { Projects: ['allowOver', 'boqVat'], MailLog: ['ok'], Messages: ['deleted'], Library: ['active'] };
 var DATE_FIELDS = { Projects: ['startDate', 'endDate'], Updates: ['date'], Required: ['dueDate', 'doneDate'], Daily: ['date'], Library: ['effective'] };
 // ตารางที่ไม่มีคอลัมน์ id (ใช้คีย์อื่น)
-var KEY_FIELD = { Settings: 'key', Users: 'email', KIndex: 'month' };
+var KEY_FIELD = { Settings: 'key', Users: 'email', KIndex: 'month', Profiles: 'email', Avatars: 'email' };
 
 // คำสั่งที่เรียกได้โดยยังไม่เข้าสู่ระบบ และคำสั่งที่ไม่ต้องล็อก
 var PUBLIC_ACTIONS = ['ping', 'requestOtp', 'verifyOtp', 'requestAccess', 'accessInfo', 'decideAccess'];
-var READ_ONLY = ['ping', 'getAll', 'requestOtp', 'fileData', 'kGet', 'accessOptions'];
+var READ_ONLY = ['ping', 'getAll', 'requestOtp', 'fileData', 'kGet', 'accessOptions', 'avatars', 'accounts'];
 // ฟิลด์ที่เฉพาะเจ้าของโครงการเปลี่ยนได้
 var OWNER_FIELDS = ['ownerRole', 'ownerSeat', 'members', 'rolePerms', 'workflow', 'slaWarnDays', 'slaLateDays'];
 
@@ -551,6 +554,7 @@ var ACTIONS = {
       attend: attendMap_(projects, allDaily),
       access: accessFor_(me, projects_()),
       library: readTable_('Library').filter(function (it) { return R.canSeeLibrary(it, me, projects); }),
+      profiles: profilesFor_(me), // 1.0.28 ข้อมูลบัญชี (ไม่มีรูป — ดึงรูปด้วย avatars)
       settings: publicSettings_(ctx.settings, me),
       trash: me.isAdmin ? trashList_() : [],
       meta: {
@@ -1256,6 +1260,41 @@ var ACTIONS = {
     upsert_('Projects', p);
     return { team: next, updatedAt: p.updatedAt };
   },
+  // ---------- 1.0.28 รูปและข้อมูลของบัญชีผู้ใช้ ----------
+  /** รูปของบัญชี (data URL) — เฉพาะบัญชีที่ผู้ใช้เห็นได้ · emails ไม่เกิน 80 */
+  avatars: function (b, ctx) {
+    var R = R_();
+    var want = Object.create(null);
+    (Array.isArray(b.emails) ? b.emails : []).slice(0, 80).forEach(function (e) { e = R.norm(e); if (R.validEmail(e)) want[e] = true; });
+    var scope = R.profileScope(ctx.me, projects_());
+    var list = readTable_('Avatars').filter(function (x) { var e = R.norm(x.email); return want[e] && R.inProfileScope(scope, e) && R.validProfilePhoto(String(x.photo || '')); })
+      .map(function (x) { return { email: R.norm(x.email), v: String(x.v || ''), photo: String(x.photo) }; });
+    return { list: list };
+  },
+  /** บันทึกรูป/ตำแหน่ง/หน่วยงาน/โทรศัพท์ — เจ้าของบัญชีเอง หรือผู้ดูแลระบบ */
+  saveProfile: function (b, ctx) {
+    var R = R_();
+    var x = R.cleanProfile(b.profile);
+    if (!R.canEditProfile(ctx.me, x.email)) forbid_('แก้รูปและข้อมูลได้เฉพาะบัญชีของตัวเอง (ผู้ดูแลระบบแก้ได้ทุกบัญชี)');
+    var cur = null;
+    readTable_('Profiles').forEach(function (r) { if (R.norm(r.email) === x.email) cur = r; });
+    var rec = { email: x.email, title: x.title, org: x.org, phone: x.phone, v: cur ? String(cur.v || '') : '', updatedAt: nowIso_(), updatedBy: ctx.me.email };
+    if (x.photo === '') {
+      rec.v = '';
+      upsertKey_('Avatars', 'email', { email: x.email, photo: '', v: '' });
+    } else if (x.photo) {
+      rec.v = String(Date.now());
+      upsertKey_('Avatars', 'email', { email: x.email, photo: x.photo, v: rec.v });
+    }
+    upsertKey_('Profiles', 'email', rec);
+    var u = findUser_(x.email);
+    return { email: x.email, name: (u && u.name) || '', title: rec.title, org: rec.org, phone: rec.phone, v: rec.v };
+  },
+  /** หลังบ้าน: ทุกบัญชีที่ใช้งาน (เข้าสู่ระบบแล้ว + สมาชิกโครงการ + รายชื่อในค่ากลาง) พร้อมบทบาท — ผู้ดูแลระบบ */
+  accounts: function (b, ctx) {
+    if (!ctx.me.isAdmin) forbid_('ดูรายชื่อบัญชีทั้งหมดได้เฉพาะผู้ดูแลระบบ');
+    return { list: accountsList_(ctx.settings) };
+  },
   /** ตัวตั้งเวลา: op = status | install (ผู้ดูแลระบบ) */
   jobs: function (b, ctx) {
     if (!ctx.me.isAdmin) forbid_('เฉพาะผู้ดูแลระบบเท่านั้น');
@@ -1456,6 +1495,43 @@ function migrate115_() {
     setProp_('MIG_115', '1');
     return msg;
   } finally { lock.releaseLock(); }
+}
+
+/** 1.0.28 ข้อมูลบัญชีที่ผู้ใช้เห็นได้ (ไม่มีรูป) — ชื่อจาก Users */
+function profilesFor_(me) {
+  var R = R_();
+  var scope = R.profileScope(me, projects_());
+  var names = Object.create(null);
+  readTable_('Users').forEach(function (u) { names[R.norm(u.email)] = u.name || ''; });
+  return readTable_('Profiles').filter(function (x) { return x.email && R.inProfileScope(scope, x.email); }).map(function (x) {
+    var e = R.norm(x.email);
+    return { email: e, name: names[e] || '', title: x.title || '', org: x.org || '', phone: x.phone || '', v: String(x.v || '') };
+  });
+}
+/** 1.0.28 รายชื่อบัญชีทั้งหมดสำหรับหลังบ้าน */
+function accountsList_(settings) {
+  var R = R_();
+  var by = Object.create(null);
+  var get = function (email) {
+    var e = R.norm(email);
+    if (!R.validEmail(e)) return null;
+    if (!by[e]) by[e] = { email: e, name: '', lastLoginAt: '', createdAt: '', user: false, admin: false, exec: false, dept: false, creator: false, projects: [], title: '', org: '', phone: '', v: '' };
+    return by[e];
+  };
+  readTable_('Users').forEach(function (u) { var a = get(u.email); if (!a) return; a.user = true; a.name = u.name || a.name; a.lastLoginAt = u.lastLoginAt ? String(u.lastLoginAt) : ''; a.createdAt = u.createdAt ? String(u.createdAt) : ''; });
+  projects_().forEach(function (p) {
+    if (p.deletedAt) return;
+    R.members(p).forEach(function (m) { var a = get(m.email); if (!a) return; if (!a.name && m.name) a.name = m.name; a.projects.push({ id: p.id, code: p.code || '', name: p.name || '', role: m.role }); });
+    R.teamRaw(p).forEach(function (x) { if (x.role !== 'helper' || !x.email) return; var a = get(x.email); if (!a) return; if (!a.name && x.name) a.name = x.name; a.projects.push({ id: p.id, code: p.code || '', name: p.name || '', role: 'helper' }); });
+  });
+  R.parseList(settings.admins).forEach(function (e) { var a = get(e); if (a) a.admin = true; });
+  var own = scriptOwner_(); if (own) { var ao = get(own); if (ao) ao.admin = true; }
+  R.parseList(CONFIG.ADMIN_EMAILS).forEach(function (e) { var a = get(e); if (a) a.admin = true; });
+  R.parseList(settings.executives).forEach(function (e) { var a = get(e); if (a) a.exec = true; });
+  R.parseList(settings.deptMembers).forEach(function (e) { if (e.charAt(0) === '@') return; var a = get(e); if (a) a.dept = true; });
+  R.parseList(settings.projectCreators).forEach(function (e) { if (e.charAt(0) === '@') return; var a = get(e); if (a) a.creator = true; });
+  readTable_('Profiles').forEach(function (x) { var a = get(x.email); if (!a) return; a.title = x.title || ''; a.org = x.org || ''; a.phone = x.phone || ''; a.v = String(x.v || ''); });
+  return Object.keys(by).map(function (k) { return by[k]; }).sort(function (a, b) { return String(b.lastLoginAt).localeCompare(String(a.lastLoginAt)) || a.email.localeCompare(b.email); });
 }
 
 function findUser_(email) {
@@ -1817,6 +1893,15 @@ function scurvePng_(cv) {
   return b.build().getAs('image/png').setName('s-curve.png');
 }
 
+/** 1.0.28 ภาพแผนงานเทียบผลงาน (แถบ + S-Curve ทับตาราง แบบ F-04-03-07) — วาดด้วย JavaScript ล้วน (PTSheet) ไม่ต้องใช้บริการอื่น */
+function sheetBlob_(sheet, geom) {
+  if (!sheet || !sheet.cols || !sheet.cols.length) return null;
+  var r = PTSheet.sheetPng(sheet, geom);
+  var bytes = [];
+  for (var i = 0; i < r.png.length; i++) bytes.push(r.png[i] > 127 ? r.png[i] - 256 : r.png[i]);
+  return Utilities.newBlob(bytes, 'image/png', 'pva.png');
+}
+
 /** 1.0.25 รูปถ่ายสำหรับแนบในอีเมล: ไฟล์ ≤ 1.5 MB ใช้รูปเต็ม · ใหญ่กว่านั้นขอรูปย่อด้านยาว 1000 px จาก Drive · ไม่ได้ใช้รูปย่อเล็ก */
 function mailPhotoBlob_(f) {
   if (!f || !f.driveId) return null;
@@ -1843,14 +1928,15 @@ function inlineBlobs_(m) {
   (m.inline || []).forEach(function (it) {
     var blob = null;
     try {
-      if (it.chart) blob = scurvePng_(it.chart);
+      if (it.sheet) blob = sheetBlob_(it.sheet, it.geom);
+      else if (it.chart) blob = scurvePng_(it.chart);
       else if (it.file && total < 18 * 1048576) blob = mailPhotoBlob_(it.file);
     } catch (e) { blob = null; }
     var n = blob ? blob.getBytes().length : 0;
     if (blob && n && total + n <= 20 * 1048576) {
-      images[it.cid] = blob.setName(it.chart ? 's-curve.png' : (it.cid + (/png/.test(String(blob.getContentType())) ? '.png' : '.jpg')));
+      images[it.cid] = blob.setName(it.chart || it.sheet ? 's-curve.png' : (it.cid + (/png/.test(String(blob.getContentType())) ? '.png' : '.jpg')));
       total += n;
-    } else html = R.dropInline(html, it.cid, it.chart ? '(สร้างภาพ S-Curve ไม่ได้ — ดูตารางด้านล่าง)' : '(เปิดรูปนี้ไม่ได้ — ดูในระบบ)');
+    } else html = R.dropInline(html, it.cid, it.chart || it.sheet ? '(สร้างภาพ S-Curve ไม่ได้ — ดูตัวเลขในตาราง)' : '(เปิดรูปนี้ไม่ได้ — ดูในระบบ)');
   });
   return { html: html, images: images };
 }
@@ -2552,6 +2638,261 @@ function logoutEveryone() {
   Logger.log('ออกจากระบบทั้งหมด ' + n + ' รายการ');
 }
 
+// ===================== SHEETIMG BEGIN — คัดลอกจาก assets/js/sheetimg.js (ห้ามแก้ตรงนี้ ให้แก้ที่ sheetimg.js แล้วรัน tools/sync-rules.mjs) =====================
+var PTSheet = (function () {
+// 1.0.28 วาดภาพ "แผนงานเทียบผลงาน" (แถบแผน/ผลงาน + เส้น S-Curve ทับตาราง แบบ F-04-03-07) เป็นไฟล์ PNG ด้วย JavaScript ล้วน
+// ใช้ได้ทั้งในเบราว์เซอร์และใน Code.gs (คัดลอกด้วย tools/sync-rules.mjs เป็น PTSheet) — เซิร์ฟเวอร์จึงแนบภาพแบบเดียวกันในอีเมลอัตโนมัติได้
+// ภาพมีเฉพาะส่วนกราฟ (ไม่มีตัวอักษรไทย) — ชื่อรายการ เดือน และตัวเลขสรุปอยู่ในตาราง HTML รอบภาพ ซึ่งจัดช่องให้ตรงกับภาพ
+// ไม่ import ไฟล์อื่น
+
+// ---------- PNG (RGB 8 บิต · zlib/deflate แบบ Huffman คงที่ + LZ77) ----------
+const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+function crc32(buf, start, end) { let c = 0xFFFFFFFF; for (let i = start; i < end; i++) c = CRC[(c ^ buf[i]) & 0xFF] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+function adler32(buf) { let a = 1, b = 0; for (let i = 0; i < buf.length; i++) { a = (a + buf[i]) % 65521; b = (b + a) % 65521; } return ((b << 16) | a) >>> 0; }
+
+/** เขียนบิต (LSB ก่อน ตามมาตรฐาน deflate) */
+function BitWriter(cap) {
+  let out = new Uint8Array(cap), pos = 0, bit = 0, cur = 0;
+  const grow = () => { const n = new Uint8Array(out.length * 2); n.set(out); out = n; };
+  return {
+    bits(v, n) { for (let i = 0; i < n; i++) { cur |= ((v >>> i) & 1) << bit; if (++bit === 8) { if (pos >= out.length) grow(); out[pos++] = cur; cur = 0; bit = 0; } } },
+    /** รหัส Huffman เขียนบิตสูงก่อน */
+    rev(code, n) { for (let i = n - 1; i >= 0; i--) { cur |= ((code >>> i) & 1) << bit; if (++bit === 8) { if (pos >= out.length) grow(); out[pos++] = cur; cur = 0; bit = 0; } } },
+    done() { if (bit) { if (pos >= out.length) grow(); out[pos++] = cur; } return out.subarray(0, pos); },
+  };
+}
+const LEN_BASE = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
+const LEN_EXTRA = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
+const DIST_BASE = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577];
+const DIST_EXTRA = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
+function litCode(w, v) {
+  if (v < 144) w.rev(0x30 + v, 8);
+  else if (v < 256) w.rev(0x190 + v - 144, 9);
+  else if (v < 280) w.rev(v - 256, 7);
+  else w.rev(0xC0 + v - 280, 8);
+}
+/** deflate บล็อกเดียว Huffman คงที่ · หาคำซ้ำด้วยตารางแฮช 3 ไบต์ (ภาพกราฟพื้นขาวบีบได้ดีมาก) */
+function deflate(data) {
+  const w = BitWriter(Math.max(1024, data.length >> 2));
+  w.bits(1, 1); w.bits(1, 2);
+  const HB = 15, head = new Int32Array(1 << HB).fill(-1), prev = new Int32Array(data.length);
+  const hash = (i) => (((data[i] << 10) ^ (data[i + 1] << 5) ^ data[i + 2]) & ((1 << HB) - 1));
+  const n = data.length;
+  let i = 0;
+  while (i < n) {
+    let best = 0, dist = 0;
+    if (i + 2 < n) {
+      const h = hash(i);
+      let j = head[h], tries = 0;
+      while (j >= 0 && i - j <= 32768 && tries++ < 24) {
+        if (data[j + best] === data[i + best]) {
+          let l = 0;
+          while (l < 258 && i + l < n && data[j + l] === data[i + l]) l++;
+          if (l > best) { best = l; dist = i - j; if (l === 258) break; }
+        }
+        j = prev[j];
+      }
+      prev[i] = head[h]; head[h] = i;
+    }
+    if (best >= 3) {
+      let li = 0; while (li < 28 && LEN_BASE[li + 1] <= best) li++;
+      litCode(w, 257 + li); if (LEN_EXTRA[li]) w.bits(best - LEN_BASE[li], LEN_EXTRA[li]);
+      let di = 0; while (di < 29 && DIST_BASE[di + 1] <= dist) di++;
+      w.rev(di, 5); if (DIST_EXTRA[di]) w.bits(dist - DIST_BASE[di], DIST_EXTRA[di]);
+      // ลงตารางแฮชตำแหน่งที่ข้าม (บางส่วน — พอสำหรับภาพกราฟ)
+      for (let k = 1; k < best; k += k < 8 ? 1 : 16) if (i + k + 2 < n) { const h2 = hash(i + k); prev[i + k] = head[h2]; head[h2] = i + k; }
+      i += best;
+    } else { litCode(w, data[i]); i++; }
+  }
+  litCode(w, 256);
+  return w.done();
+}
+function chunk(type, body) {
+  const out = new Uint8Array(12 + body.length);
+  const len = body.length;
+  out[0] = len >>> 24; out[1] = (len >>> 16) & 255; out[2] = (len >>> 8) & 255; out[3] = len & 255;
+  for (let k = 0; k < 4; k++) out[4 + k] = type.charCodeAt(k);
+  out.set(body, 8);
+  const c = crc32(out, 4, 8 + len);
+  out[8 + len] = c >>> 24; out[9 + len] = (c >>> 16) & 255; out[10 + len] = (c >>> 8) & 255; out[11 + len] = c & 255;
+  return out;
+}
+/** RGB (Uint8Array w×h×3) → ไฟล์ PNG (Uint8Array) · ตัวกรองแถวเลือกระหว่าง None/Sub/Up ที่ผลรวมน้อยสุด */
+function encodePng(rgb, w, h) {
+  const stride = w * 3, raw = new Uint8Array((stride + 1) * h);
+  const cand = [new Uint8Array(stride), new Uint8Array(stride), new Uint8Array(stride)];
+  for (let y = 0; y < h; y++) {
+    const row = y * stride, up = row - stride;
+    let best = 0, bestSum = Infinity;
+    for (let f = 0; f < 3; f++) {
+      const c = cand[f];
+      let s = 0;
+      for (let x = 0; x < stride; x++) {
+        const v = rgb[row + x];
+        const p = f === 0 ? 0 : f === 1 ? (x >= 3 ? rgb[row + x - 3] : 0) : (y ? rgb[up + x] : 0);
+        const o = (v - p) & 255;
+        c[x] = o; s += o < 128 ? o : 256 - o;
+      }
+      if (s < bestSum) { bestSum = s; best = f; }
+    }
+    raw[y * (stride + 1)] = best === 0 ? 0 : best === 1 ? 1 : 2;
+    raw.set(cand[best], y * (stride + 1) + 1);
+  }
+  const z = deflate(raw);
+  const zl = new Uint8Array(z.length + 6);
+  zl[0] = 0x78; zl[1] = 0x01; zl.set(z, 2);
+  const ad = adler32(raw);
+  zl[z.length + 2] = ad >>> 24; zl[z.length + 3] = (ad >>> 16) & 255; zl[z.length + 4] = (ad >>> 8) & 255; zl[z.length + 5] = ad & 255;
+  const ihdr = new Uint8Array([w >>> 24, (w >>> 16) & 255, (w >>> 8) & 255, w & 255, h >>> 24, (h >>> 16) & 255, (h >>> 8) & 255, h & 255, 8, 2, 0, 0, 0]);
+  const parts = [new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', zl), chunk('IEND', new Uint8Array(0))];
+  const out = new Uint8Array(parts.reduce((s, p) => s + p.length, 0));
+  let o = 0;
+  for (const p of parts) { out.set(p, o); o += p.length; }
+  return out;
+}
+
+// ---------- ผืนวาด (วาดที่ความละเอียด 2 เท่าแล้วย่อ → เส้นเรียบ) ----------
+const hex = (c) => [parseInt(c.slice(1, 3), 16), parseInt(c.slice(3, 5), 16), parseInt(c.slice(5, 7), 16)];
+function Canvas(w, h, S) {
+  const W = w * S, H = h * S, px = new Uint8Array(W * H * 3).fill(255);
+  const set = (x, y, c) => { if (x < 0 || y < 0 || x >= W || y >= H) return; const i = (y * W + x) * 3; px[i] = c[0]; px[i + 1] = c[1]; px[i + 2] = c[2]; };
+  const api = {
+    W, H, S,
+    rect(x0, y0, x1, y1, col) { const c = hex(col); const a = Math.round(x0 * S), b = Math.round(y0 * S), e = Math.round(x1 * S), f = Math.round(y1 * S); for (let y = Math.max(0, b); y < Math.min(H, f); y++) for (let x = Math.max(0, a); x < Math.min(W, e); x++) set(x, y, c); },
+    /** เส้นหนา: ประทับวงกลมตามแนวเส้น (dash = [ยาว, ว่าง] หน่วยจุดภาพ) */
+    line(x0, y0, x1, y1, width, col, dash) {
+      const c = hex(col), r = Math.max(0.5, (width * S) / 2), ax = x0 * S, ay = y0 * S, bx = x1 * S, by = y1 * S;
+      const len = Math.hypot(bx - ax, by - ay), steps = Math.max(1, Math.ceil(len / Math.max(1, r * 0.5)));
+      const ri = Math.ceil(r);
+      for (let k = 0; k <= steps; k++) {
+        const t = k / steps;
+        if (dash) { const d = (t * len) / S % (dash[0] + dash[1]); if (d > dash[0]) continue; }
+        const cx = ax + (bx - ax) * t, cy = ay + (by - ay) * t;
+        for (let dy = -ri; dy <= ri; dy++) for (let dx = -ri; dx <= ri; dx++) if (dx * dx + dy * dy <= r * r) set(Math.round(cx + dx), Math.round(cy + dy), c);
+      }
+    },
+    dot(x, y, rad, col) { const c = hex(col), r = rad * S, ri = Math.ceil(r), cx = x * S, cy = y * S; for (let dy = -ri; dy <= ri; dy++) for (let dx = -ri; dx <= ri; dx++) if (dx * dx + dy * dy <= r * r) set(Math.round(cx + dx), Math.round(cy + dy), c); },
+    /** ตัวเลข 0–9 และ % (ฟอนต์ 3×5 ขยาย) — ใช้กับสเกล 0–100 */
+    text(str, x, y, size, col, align = 'left') {
+      const c = hex(col), u = Math.max(1, Math.round((size * S) / 5));
+      const wch = (ch) => (FONT[ch] ? 4 : 2) * u;
+      let tw = 0; for (const ch of String(str)) tw += wch(ch);
+      let cx = Math.round(x * S) - (align === 'right' ? tw : align === 'center' ? tw / 2 : 0);
+      const cy = Math.round(y * S) - Math.round((5 * u) / 2);
+      for (const ch of String(str)) {
+        const g = FONT[ch];
+        if (g) for (let r = 0; r < 5; r++) for (let q = 0; q < 3; q++) if (g[r] & (4 >> q)) for (let yy = 0; yy < u; yy++) for (let xx = 0; xx < u; xx++) set(cx + q * u + xx, cy + r * u + yy, c);
+        cx += wch(ch);
+      }
+    },
+    /** ย่อลงเหลือ res เท่าของขนาดจริง (เฉลี่ย k×k จุด, k = S/res) → RGB ขนาด (w·res)×(h·res) */
+    pixels(res = 1) {
+      const k = S / res;
+      if (k === 1) return px;
+      const ow = w * res, oh = h * res, out = new Uint8Array(ow * oh * 3), n = k * k;
+      for (let y = 0; y < oh; y++) for (let x = 0; x < ow; x++) {
+        let r = 0, g = 0, b = 0;
+        for (let yy = 0; yy < k; yy++) for (let xx = 0; xx < k; xx++) { const i = ((y * k + yy) * W + x * k + xx) * 3; r += px[i]; g += px[i + 1]; b += px[i + 2]; }
+        const o = (y * ow + x) * 3; out[o] = (r / n + 0.5) | 0; out[o + 1] = (g / n + 0.5) | 0; out[o + 2] = (b / n + 0.5) | 0;
+      }
+      return out;
+    },
+  };
+  return api;
+}
+const FONT = { 0: [7, 5, 5, 5, 7], 1: [2, 6, 2, 2, 7], 2: [7, 1, 7, 4, 7], 3: [7, 1, 7, 1, 7], 4: [5, 5, 7, 1, 1], 5: [7, 4, 7, 1, 7], 6: [7, 4, 7, 5, 7], 7: [7, 1, 2, 2, 2], 8: [7, 5, 7, 5, 7], 9: [7, 5, 7, 1, 7], '%': [5, 1, 2, 4, 5] };
+
+const dnum = (iso) => Date.UTC(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8, 10)) / 86400000;
+
+/**
+ * ขนาดช่องของภาพตามข้อมูลแผ่น (sheet จาก PTCalc.weeklyCurve) — ใช้ทั้งตอนวาดภาพและตอนสร้างตาราง HTML รอบภาพ
+ * width = ความกว้างพื้นที่ช่องเดือน (px) · คืน { colW, scaleW, rowH, w, h }
+ */
+function sheetGeom(sheet, width = 300) {
+  const n = Math.max(1, sheet.cols.length);
+  const colW = Math.max(3, Math.floor(width / n));
+  const rows = Math.max(1, sheet.rows.length);
+  const rowH = Math.max(22, Math.ceil(230 / rows)); // รายการน้อย → แถวสูงขึ้น (พื้นที่ S-Curve ไม่เตี้ยเกินไป เหมือนแบบฟอร์มแผนงาน)
+  return { colW, scaleW: 22, rowH, w: 22 + colW * n, h: rowH * rows };
+}
+
+/**
+ * วาดภาพแผ่นแผนงานเทียบผลงาน → PNG (Uint8Array)
+ * แถบเทาเข้ม (บน) = ช่วงเวลาตามแผน · แถบน้ำเงิน (ล่าง) = ผลงานที่ทำได้ · เส้นแดง = แผนงานสะสม · เส้นน้ำเงิน = ผลงานสะสม · แถบเหลือง/เส้นส้ม = วันที่รายงาน
+ */
+function sheetPng(sheet, geom = null) {
+  // ใช้ขนาดช่องที่ส่งมากับรูปในอีเมล (R.sheetGeom) — ตาราง HTML รอบภาพตรงกันพอดี
+  const g = geom && geom.colW ? geom : sheetGeom(sheet);
+  // วาดละเอียด 4 เท่า แล้วย่อเหลือ 2 เท่าของขนาดที่แสดง (คมบนจอความละเอียดสูง/มือถือ)
+  const S = 4, RES = 2;
+  const cv = Canvas(g.w, g.h, S);
+  const cols = sheet.cols, n = cols.length, x0 = g.scaleW;
+  const xOf = (iso) => {
+    if (!iso) return null;
+    const d = dnum(iso);
+    for (let i = 0; i < n; i++) {
+      const a = dnum(cols[i].start), b = dnum(cols[i].end) + 1;
+      if (d < a) return x0 + i * g.colW;
+      if (d < b) return x0 + (i + (d - a) / (b - a)) * g.colW;
+    }
+    return x0 + n * g.colW;
+  };
+  const xEnd = (iso) => (iso ? xOf(iso) + Math.max(1, g.colW / Math.max(1, dnum(cols[0].end) - dnum(cols[0].start) + 1)) : null);
+  // พื้นช่องวันที่รายงาน
+  const ti = cols.findIndex((c) => c.now);
+  if (ti >= 0) cv.rect(x0 + ti * g.colW, 0, x0 + (ti + 1) * g.colW, g.h, '#FFF6D6');
+  // เส้นตาราง: ช่องย่อย (จาง) · ต้นเดือน (เข้มกว่า) · แถว
+  for (let i = 0; i <= n; i++) cv.rect(x0 + i * g.colW - 0.25, 0, x0 + i * g.colW + 0.25, g.h, i === n || (cols[i] && cols[i].first) ? '#B9C0CC' : '#E3E6EC');
+  for (let r = 0; r <= sheet.rows.length; r++) cv.rect(x0, r * g.rowH - 0.25, g.w, r * g.rowH + 0.25, '#D5DAE2');
+  cv.rect(0, 0, 0.5, g.h, '#B9C0CC');
+  // สเกล 0–100 (ซ้าย) + เส้นแนวนอนจาง ๆ ทุก 20%
+  for (let v = 0; v <= 100; v += 20) {
+    const y = Math.min(g.h - 5, Math.max(5, g.h * (1 - v / 100)));
+    cv.text(String(v), g.scaleW - 2, y, 7, '#5B6577', 'right');
+  }
+  // แถบของแต่ละแถว
+  // แถบเตี้ยตรงกลางแถว (แบบฟอร์มแผนงาน): บน = แผน · ล่าง = ผลงาน
+  const bh = Math.max(3, Math.min(7, Math.floor((g.rowH - 8) / 2)));
+  sheet.rows.forEach((r, k) => {
+    const mid = k * g.rowH + g.rowH / 2;
+    if (r.a && r.b) { const a = xOf(r.a), b = xEnd(r.b); cv.rect(a, mid - bh - 1, Math.max(a + 1, b), mid - 1, '#3D4A63'); }
+    if (r.a && r.ae) { const a = xOf(r.a), b = xEnd(r.ae); cv.rect(a, mid + 1, Math.max(a + 1, b), mid + 1 + bh, '#2F6DB5'); }
+  });
+  // เส้น S-Curve ทับตาราง (ค่าสะสมที่ปลายแต่ละช่อง)
+  const yOf = (v) => g.h * (1 - Math.min(100, Math.max(0, +v || 0)) / 100);
+  const plan = [[x0, g.h]].concat(sheet.planCum.map((v, i) => [x0 + (i + 1) * g.colW, yOf(v)]));
+  for (let i = 1; i < plan.length; i++) cv.line(plan[i - 1][0], plan[i - 1][1], plan[i][0], plan[i][1], 1.6, '#C0392B');
+  const act = [[x0, g.h]];
+  sheet.actCum.forEach((v, i) => {
+    if (v == null) return;
+    const c = cols[i];
+    const x = c.now ? xEnd(sheet.today) : x0 + (i + 1) * g.colW;
+    act.push([x, yOf(v)]);
+  });
+  if (act.length > 1) {
+    for (let i = 1; i < act.length; i++) cv.line(act[i - 1][0], act[i - 1][1], act[i][0], act[i][1], 2.4, '#1D4F91');
+    const e = act[act.length - 1];
+    cv.dot(e[0], e[1], 3, '#1D4F91');
+  }
+  if (ti >= 0) { const tx = xEnd(sheet.today); cv.line(tx, 0, tx, g.h, 1, '#E8590C', [3, 2]); }
+  return { png: encodePng(cv.pixels(RES), g.w * RES, g.h * RES), w: g.w * RES, h: g.h * RES, geom: g };
+}
+
+/** Uint8Array → base64 (ใช้ในเบราว์เซอร์ทำ data URL) */
+function toBase64(bytes) {
+  const A = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  let s = '';
+  for (let i = 0; i < bytes.length; i += 3) {
+    const a = bytes[i], b = i + 1 < bytes.length ? bytes[i + 1] : 0, c = i + 2 < bytes.length ? bytes[i + 2] : 0;
+    s += A[a >> 2] + A[((a & 3) << 4) | (b >> 4)] + (i + 1 < bytes.length ? A[((b & 15) << 2) | (c >> 6)] : '=') + (i + 2 < bytes.length ? A[c & 63] : '=');
+  }
+  return s;
+}
+
+return { deflate: deflate, encodePng: encodePng, sheetGeom: sheetGeom, sheetPng: sheetPng, toBase64: toBase64 };
+})();
+// ===================== SHEETIMG END =====================
+
 // ===================== CALC BEGIN — คัดลอกจาก assets/js/calc.js (ห้ามแก้ตรงนี้ ให้แก้ที่ calc.js แล้วรัน tools/sync-rules.mjs) =====================
 var PTCalc = (function () {
 // การคำนวณความคืบหน้า แผนงาน และสถานะโครงการ
@@ -3065,11 +3406,27 @@ function weeklyCurve(p, items = [], updates = [], today = todayISO(), att) {
       const a = g.ps ? dayToIso(p, g.ps) : '', b = g.pe ? dayToIso(p, g.pe) : '';
       let ae = '';
       if (a && b && g.pct > 0) ae = addDays(a, Math.max(0, Math.round((diffDays(a, b) + 1) * Math.min(1, g.pct)) - 1));
-      return { name: g.name, w: tw > 0 ? pct(g.amount / tw) : 0, plan: g.planPct == null ? null : pct(g.planPct), actual: pct(g.pct || 0),
+      return { name: g.name, w: tw > 0 ? pct(g.amount / tw) : 0, plan: g.planPct == null ? null : pct(g.planPct), actual: pct(g.pct || 0), a, b, ae,
         pf: months.map((m) => cover(a, b, m.ym)), af: months.map((m) => cover(a, ae, m.ym)) };
     }),
   };
-  return { date: today, start: p.startDate, end: p.endDate, plan: today >= p.startDate ? planOf(today) : 0, actual: actOf(today), scheduled: hasSchedule(items), grid, months, groups, gantt };
+  // 1.0.28 แผ่นแผนงานเทียบผลงานแบบ F-04-03-07 (ภาพในอีเมล): ช่องย่อยของเดือน (ไม่เกินราว 30 ช่อง) · แผน/ผลงานสะสมที่ปลายช่อง
+  const per = months.length <= 4 ? 4 : months.length <= 8 ? 2 : 1;
+  const cols = [];
+  for (const mo of months) {
+    const yy = +mo.ym.slice(0, 4), mm = +mo.ym.slice(5, 7), nd = new Date(yy, mm, 0).getDate();
+    for (let k = 0; k < per; k++) {
+      const d0 = Math.floor((k * nd) / per) + 1, d1 = Math.floor(((k + 1) * nd) / per);
+      const s = `${mo.ym}-${String(d0).padStart(2, '0')}`, e = `${mo.ym}-${String(d1).padStart(2, '0')}`;
+      cols.push({ ym: mo.ym, start: s, end: e, first: k === 0, now: s <= today && today <= e && today >= p.startDate });
+    }
+  }
+  const sheet = {
+    per, today, cols, rows: gantt.rows,
+    planCum: cols.map((c) => (c.end < p.startDate ? 0 : planOf(c.end))),
+    actCum: cols.map((c) => (c.start > today || today < p.startDate ? null : actOf(c.end < today ? c.end : today))),
+  };
+  return { date: today, start: p.startDate, end: p.endDate, plan: today >= p.startDate ? planOf(today) : 0, actual: actOf(today), scheduled: hasSchedule(items), grid, months, groups, gantt, sheet };
 }
 
 return { METHODS: METHODS, PRICE_BASIS: PRICE_BASIS, PLAN_MODES: PLAN_MODES, STATUS: STATUS, STATUS_ORDER: STATUS_ORDER, parseISO: parseISO, toISO: toISO, todayISO: todayISO, addDays: addDays, diffDays: diffDays, num: num, timeFraction: timeFraction, weekNo: weekNo, unitPrice: unitPrice, amount: amount, boqTotal: boqTotal, EXTRA_GROUP: EXTRA_GROUP, VAT_DEFAULT: VAT_DEFAULT, boqMult: boqMult, itemMult: itemMult, contractAmount: contractAmount, boqContractTotal: boqContractTotal, sortUpdates: sortUpdates, cumulative: cumulative, ratio: ratio, OVERHEAD_RE: OVERHEAD_RE, isAutoItem: isAutoItem, attendDays: attendDays, attendFrac: attendFrac, itemRatioFn: itemRatioFn, progressFromCum: progressFromCum, progressAt: progressAt, dayOf: dayOf, dayToIso: dayToIso, contractDays: contractDays, hasPlan: hasPlan, hasSchedule: hasSchedule, itemPlanFrac: itemPlanFrac, weightFn: weightFn, schedulePlan: schedulePlan, planModeOf: planModeOf, planAt: planAt, planSeries: planSeries, actualSeries: actualSeries, groupBreakdown: groupBreakdown, analyze: analyze, portfolio: portfolio, weeklyCurve: weeklyCurve };
@@ -4838,6 +5195,66 @@ return { METHODS: METHODS, PRICE_BASIS: PRICE_BASIS, PLAN_MODES: PLAN_MODES, STA
       box('แผนงานเทียบผลงานจริง (ร้อยละสะสม)', '<table style="border-collapse:collapse;width:100%;font-size:13px"><tr><th style="border-bottom:2px solid #DADED7;padding:3px 6px;color:#46516A;text-align:left">เดือน</th><th ' + th + '>แผนงานสะสม</th><th ' + th + '>ผลงานสะสม</th><th ' + th + '>ผลต่าง</th></tr>' + mrows + '</table>') +
       (grows ? box('ผลงานตามหมวดงาน ณ วันที่รายงาน', '<table style="border-collapse:collapse;width:100%;font-size:13px"><tr><th style="border-bottom:2px solid #DADED7;padding:3px 6px;color:#46516A;text-align:left">หมวดงาน</th><th ' + th + '>สัดส่วน</th><th ' + th + '>แผน</th><th ' + th + '>ผลงาน</th><th ' + th + '>ผลต่าง</th></tr>' + grows + '</table>') : '');
   }
+  /** 1.0.28 ขนาดช่องของภาพแผ่นแผนงาน — ต้องตรงกับ PTSheet.sheetPng (ส่งค่าเดียวกันไปกับรูปในอีเมล) */
+  function sheetGeom(sheet, width) {
+    var n = Math.max(1, (sheet && sheet.cols || []).length), rows = Math.max(1, (sheet && sheet.rows || []).length);
+    var colW = Math.max(3, Math.floor((width || 300) / n));
+    var rowH = Math.max(22, Math.ceil(230 / rows));
+    return { colW: colW, scaleW: 22, rowH: rowH, w: 22 + colW * n, h: rowH * rows };
+  }
+  /**
+   * 1.0.28 S-Curve แบบแบบฟอร์มแผนงาน F-04-03-07 (ไม่มีช่องลงนาม) — แผ่นเดียว: หัวตาราง ปี/เดือน · รายการ/หมวดงาน · แถบแผน/ผลงาน
+   * และเส้น S-Curve ทับตาราง (ภาพ cid:scurve) · แถว % รายเดือน/สะสม · แผน/จริงของแต่ละรายการ ณ วันที่รายงาน
+   */
+  function sheetHtml(cv) {
+    var sh = cv && cv.sheet;
+    if (!sh || !sh.cols || !sh.cols.length) return '';
+    var g = sheetGeom(sh);
+    var rows = sh.rows.length ? sh.rows : [{ name: 'ทั้งโครงการ', w: 100, plan: cv.plan, actual: cv.actual }];
+    var per = sh.per || 1, n = sh.cols.length;
+    var months = [];
+    sh.cols.forEach(function (c, i) { var l = months[months.length - 1]; if (l && l.ym === c.ym) { l.n++; l.last = i; if (c.now) l.now = true; } else months.push({ ym: c.ym, n: 1, last: i, now: !!c.now }); });
+    var years = [];
+    months.forEach(function (m) { var y = +m.ym.slice(0, 4) + 543, l = years[years.length - 1]; if (l && l.y === y) l.n += m.n; else years.push({ y: y, n: m.n }); });
+    var bd = 'border:1px solid #C9CFD9;';
+    var th = 'style="' + bd + 'padding:1px;font-size:10px;font-weight:600;color:#2B3446;background:#F1F3F7;text-align:center;white-space:nowrap;overflow:hidden"';
+    var td = function (extra) { return 'style="' + bd + 'padding:0 3px;font-size:10.5px;height:' + g.rowH + 'px;line-height:' + Math.min(g.rowH, 16) + 'px;white-space:nowrap;overflow:hidden;' + (extra || '') + '"'; };
+    var f1 = function (v, w) { if (v == null) return ''; var x = +v; return w >= 30 ? x.toFixed(1).replace(/\.0$/, '') : String(Math.round(x)); };
+    var head = '<tr><th rowspan="2" ' + th + '>ที่</th><th rowspan="2" ' + th + '>หมวดงาน</th><th rowspan="2" ' + th + '>ร้อยละ<br>ของงาน</th><th rowspan="2" ' + th + '>%</th>' +
+      years.map(function (y) { return '<th colspan="' + y.n + '" ' + th + '>' + y.y + '</th>'; }).join('') + '<th colspan="2" ' + th + '>ณ ' + esc(thaiDateTime(sh.today, false)) + '</th></tr>' +
+      '<tr>' + months.map(function (m) { return '<th colspan="' + m.n + '" ' + th.replace('background:#F1F3F7', 'background:' + (m.now ? '#FFF6D6' : '#F1F3F7')) + '>' + (m.n * g.colW >= 18 ? THAI_MONTHS[+m.ym.slice(5, 7) - 1].replace(/\./g, '') : '') + '</th>'; }).join('') +
+      '<th ' + th + '>แผน</th><th ' + th + '>จริง</th></tr>';
+    var img = '<td rowspan="' + rows.length + '" colspan="' + (n + 1) + '" style="' + bd + 'padding:0;line-height:0;vertical-align:top;width:' + g.w + 'px">' +
+      inlineImg('scurve', 'width="' + g.w + '" height="' + g.h + '" style="display:block;width:' + g.w + 'px;height:' + g.h + 'px;border:0"', 'แผนงานเทียบผลงาน (S-Curve)') + '</td>';
+    var body = rows.map(function (r, i) {
+      var late = r.plan != null && r.actual < r.plan - 0.05;
+      return '<tr><td ' + td('text-align:center') + '>' + (i + 1) + '</td><td ' + td('max-width:112px;text-overflow:ellipsis') + '>' + esc(cut(r.name, 30)) + '</td><td ' + td('text-align:right') + '>' + (+r.w || 0).toFixed(2) + '</td>' +
+        (i === 0 ? img : '') +
+        '<td ' + td('text-align:right') + '>' + (r.plan == null ? '–' : (+r.plan).toFixed(2)) + '</td><td ' + td('text-align:right;font-weight:700;color:' + (late ? '#C23B2E' : '#1D4F91')) + '>' + (+r.actual || 0).toFixed(2) + '</td></tr>';
+    }).join('');
+    var mval = function (arr) { return months.map(function (m, k) { var v = arr[m.last], pv = k ? arr[months[k - 1].last] : 0; return { cum: v, inc: v == null ? null : Math.round((v - (pv || 0)) * 100) / 100 }; }); };
+    var pv = mval(sh.planCum), av = mval(sh.actCum);
+    var foot = function (label, vals, key, color) {
+      return '<tr><td colspan="4" style="' + bd + 'padding:1px 4px;font-size:10px;font-weight:600;text-align:right;white-space:nowrap;background:#F7F8FA">' + label + '</td>' +
+        months.map(function (m, k) { var w = m.n * g.colW, v = vals[k][key]; return '<td colspan="' + m.n + '" style="' + bd + 'padding:1px 0;font-size:' + (w >= 30 ? 10 : 9) + 'px;text-align:center;white-space:nowrap;overflow:hidden;' + (m.now ? 'background:#FFF6D6;' : '') + (color ? 'color:' + color + ';font-weight:700' : '') + '">' + f1(v, w) + '</td>'; }).join('') +
+        '<td colspan="2" style="' + bd + 'background:#F7F8FA"></td></tr>';
+    };
+    var colg = '<colgroup><col style="width:18px"><col style="width:112px"><col style="width:38px"><col style="width:' + g.scaleW + 'px">' +
+      sh.cols.map(function () { return '<col style="width:' + g.colW + 'px">'; }).join('') + '<col style="width:40px"><col style="width:40px"></colgroup>';
+    var diff = Math.round((cv.actual - cv.plan) * 100) / 100;
+    var lead = '<p style="margin:0 0 6px">แผนงานสะสม <b>' + pctN(cv.plan) + '</b> · ผลงานสะสม <b style="color:#1D4F91">' + pctN(cv.actual) + '</b> · ' +
+      '<b style="color:' + (diff < -0.005 ? '#C23B2E' : '#1D7A50') + '">' + (diff < -0.005 ? 'ช้ากว่าแผน ' + Math.abs(diff).toFixed(2) + '%' : diff > 0.005 ? 'เร็วกว่าแผน ' + diff.toFixed(2) + '%' : 'ตามแผน') + '</b></p>';
+    var legend = '<p style="margin:5px 0 0;font-size:11px;color:#5B6577;line-height:1.5">' +
+      '<span style="display:inline-block;width:14px;height:6px;background:#3D4A63;vertical-align:middle"></span> ช่วงเวลาตามแผน &nbsp;' +
+      '<span style="display:inline-block;width:14px;height:6px;background:#2F6DB5;vertical-align:middle"></span> ผลงานที่ทำได้ &nbsp;' +
+      '<span style="display:inline-block;width:14px;height:2px;background:#C0392B;vertical-align:middle"></span> แผนงานสะสม &nbsp;' +
+      '<span style="display:inline-block;width:14px;height:3px;background:#1D4F91;vertical-align:middle"></span> ผลงานสะสม &nbsp;' +
+      '<span style="display:inline-block;width:10px;height:8px;background:#FFF6D6;border:1px solid #F0D58C;vertical-align:middle"></span> ช่วงวันที่รายงาน · สเกล 0–100% ด้านซ้ายของแถบ' +
+      (cv.scheduled ? '' : '<br>ยังไม่ได้กำหนดตารางแผนงานของรายการ — เส้นแผนใช้ S-Curve มาตรฐาน') + '</p>';
+    return box('แผนงานเทียบผลงาน (S-Curve) ณ วันที่ ' + thaiDateTime(sh.today, false), lead +
+      '<table cellspacing="0" cellpadding="0" style="border-collapse:collapse;table-layout:fixed;width:' + (18 + 112 + 38 + 80 + g.w) + 'px">' + colg + head + body +
+      foot('แผนงาน % รายเดือน', pv, 'inc') + foot('แผนงาน % สะสม', pv, 'cum', '#C0392B') + foot('ผลงาน % รายเดือน', av, 'inc') + foot('ผลงาน % สะสม', av, 'cum', '#1D4F91') + '</table>' + legend);
+  }
   /** 1.0.27 ตารางแผนงานเทียบผลงานแบบแถบตามหมวดงาน (รูปแบบเดียวกับ PT-F09) — ใช้สีพื้นช่องตาราง แสดงได้ทุกโปรแกรมอีเมล */
   function ganttHtml(g) {
     if (!g || !g.cols || !g.cols.length || !g.rows || !g.rows.length) return '';
@@ -4952,9 +5369,8 @@ return { METHODS: METHODS, PRICE_BASIS: PRICE_BASIS, PLAN_MODES: PLAN_MODES, STA
       ['เรื่องขออนุมัติ', esc('รับเข้า ' + got.length + ' · ปิดแล้ว ' + closed.length + ' · ค้างพิจารณา ' + pend.length)],
     ];
     var body = table(['', ''], rows.map(function (r) { return ['<span style="color:#737D90">' + r[0] + '</span>', r[1]]; }));
-    if (c.curve) body += curveHtml(c.curve);
-    // 1.0.27 ตารางแผนงานเทียบผลงาน (แถบตามหมวดงาน) อยู่ในอีเมลเลย
-    if (c.curve && c.curve.gantt) body += ganttHtml(c.curve.gantt);
+    // 1.0.28 S-Curve แผ่นเดียวแบบแบบฟอร์มแผนงาน (แทนกราฟ ตารางรายเดือน และตารางแถบที่แยกกัน)
+    if (c.curve) body += c.curve.sheet ? sheetHtml(c.curve) : curveHtml(c.curve);
     body += box('ปัญหาและอุปสรรค', ul(issues.map(function (x) { return x.h; })));
     if (c.photos && c.photos.length) body += photosHtml(c.photos, c.photoMore || 0);
     body += box('เรื่องที่รอพิจารณา', ul(pend));
@@ -5162,6 +5578,47 @@ return { METHODS: METHODS, PRICE_BASIS: PRICE_BASIS, PLAN_MODES: PLAN_MODES, STA
     }
     return '';
   }
+
+  // ---------- 1.0.28 รูปและข้อมูลของบัญชีผู้ใช้ (ใช้ทุกโครงการ: แผนผังทีมงาน รายงานและสไลด์ผู้บริหาร) ----------
+  /** รูปเก็บเป็น data URL สี่เหลี่ยมจัตุรัส (ย่อ/ครอปในเบราว์เซอร์) — ไม่เกินช่องของ Google Sheet */
+  var PROFILE_PHOTO_MAX = 45000;
+  var PROFILE_PHOTO_RE = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+\/]+={0,2}$/;
+  function validProfilePhoto(v) { return typeof v === 'string' && v.length <= PROFILE_PHOTO_MAX && PROFILE_PHOTO_RE.test(v); }
+  /** ตรวจข้อมูลโปรไฟล์ที่ส่งมา — photo: undefined/null = คงเดิม · '' = เอารูปออก · data URL = รูปใหม่ */
+  function cleanProfile(x) {
+    if (!isPlainObj(x)) throw fail('ข้อมูลบัญชีไม่ถูกต้อง', 'invalid');
+    var email = norm(x.email);
+    if (!validEmail(email)) throw fail('อีเมลไม่ถูกต้อง', 'invalid');
+    var out = { email: email, title: cut(x.title, 120), org: cut(x.org, 120), phone: cut(String(x.phone || '').replace(/[^\d+\-\s()#ต่อ]/g, ''), 40) };
+    if (x.photo === '' ) out.photo = '';
+    else if (x.photo != null) {
+      if (!validProfilePhoto(x.photo)) throw fail(typeof x.photo === 'string' && x.photo.length > PROFILE_PHOTO_MAX ? 'รูปใหญ่เกินไป — เลือกรูปใหม่ (ระบบย่อให้อัตโนมัติ)' : 'รูปต้องเป็นไฟล์ภาพ JPG/PNG/WebP', 'invalid');
+      out.photo = x.photo;
+    }
+    return out;
+  }
+  /** แก้รูป/ข้อมูลของบัญชีได้: เจ้าของบัญชีเอง หรือผู้ดูแลระบบ (หลังบ้าน) */
+  function canEditProfile(user, email) {
+    if (!user || !user.email) return false;
+    return !!user.isAdmin || norm(user.email) === norm(email);
+  }
+  /**
+   * อีเมลที่ผู้ใช้เห็นรูป/ข้อมูลได้ — null = ทุกบัญชี (ผู้ดูแลระบบ คนในแผนก ผู้บริหาร)
+   * ผู้อื่น: ตัวเอง + สมาชิกและทีมงานของโครงการที่ตนเห็น
+   */
+  function profileScope(user, projects) {
+    if (!user || !user.email) return {};
+    if (user.isAdmin || user.isDept || user.isExec) return null;
+    var out = {};
+    out[norm(user.email)] = true;
+    (projects || []).forEach(function (p) {
+      if (!canView(p, user)) return;
+      members(p).forEach(function (m) { out[m.email] = true; });
+      teamRaw(p).forEach(function (x) { if (x.email && validEmail(norm(x.email))) out[norm(x.email)] = true; });
+    });
+    return out;
+  }
+  function inProfileScope(scope, email) { return scope === null || ownKey(scope, norm(email)); }
 
   /** 1.0.27 ค่าตั้งอีเมลของโครงการ (เฉพาะรายงานประจำวัน/ประจำสัปดาห์) — { daily?, weekly? } ชนิดที่ไม่มี = ใช้ค่าเริ่มต้นของระบบ */
   var PROJECT_MAIL_KINDS = ['daily', 'weekly'];
@@ -5441,7 +5898,8 @@ return { METHODS: METHODS, PRICE_BASIS: PRICE_BASIS, PLAN_MODES: PLAN_MODES, STA
       var m = weeklyReportEmail({ p: p, progress: (c.progress || {})[p.id], daily: supDaily(by('daily')), subs: by('subs'), reqs: by('reqs'), meetings: by('meetings'), updates: by('updates'), settings: c.settings, from: from, to: c.today, nowIso: c.nowIso, appUrl: c.appUrl, curve: curve, photos: photos, photoMore: ph.more, print: !!c.force });
       var msg = testMsg(MSG(to, 'report', 'report-weekly', p.id, m), c);
       var inline = [];
-      if (curve) inline.push({ cid: 'scurve', chart: curve, title: (p.code ? p.code + ' ' : '') + p.name });
+      if (curve && curve.sheet) inline.push({ cid: 'scurve', sheet: curve.sheet, geom: sheetGeom(curve.sheet), title: (p.code ? p.code + ' ' : '') + p.name });
+      else if (curve) inline.push({ cid: 'scurve', chart: curve, title: (p.code ? p.code + ' ' : '') + p.name });
       photos.forEach(function (x) { inline.push({ cid: x.cid, file: x.file }); });
       if (inline.length) msg.inline = inline;
       out.push(msg);
@@ -5918,6 +6376,8 @@ return { METHODS: METHODS, PRICE_BASIS: PRICE_BASIS, PLAN_MODES: PLAN_MODES, STA
     WEATHER: WEATHER, SUB_ATTACH: SUB_ATTACH, WORK_TYPES: WORK_TYPES, cleanSubForm: cleanSubForm, LIB_KINDS: LIB_KINDS, LIB_USE: LIB_USE, cleanDaily: cleanDaily, manpowerTotal: manpowerTotal, DAILY_KINDS: DAILY_KINDS, dailyKind: dailyKind, canWriteDaily: canWriteDaily, cleanWorkRows: cleanWorkRows, attendanceDates: attendanceDates, supDaily: supDaily, DAILY_PHOTO_CATEGORY: DAILY_PHOTO_CATEGORY, DAILY_DOC_CATEGORY: DAILY_DOC_CATEGORY, ownsDailyDoc: ownsDailyDoc, cleanLibrary: cleanLibrary, libraryFor: libraryFor,
     statusOf: statusOf, dailyReportEmail: dailyReportEmail, weeklyReportEmail: weeklyReportEmail, weeklyPhotos: weeklyPhotos, dropInline: dropInline, inlineToSrc: inlineToSrc, WEEKLY_PHOTOS: WEEKLY_PHOTOS, monthlyReportEmail: monthlyReportEmail, reportRecipients: reportRecipients,
     canSeeDaily: canSeeDaily, canSeeDailyRec: canSeeDailyRec, canSeeLibrary: canSeeLibrary, projectActive: projectActive, WEEKDAYS: WEEKDAYS, jobSettings: jobSettings, dueJobs: dueJobs,
+    sheetGeom: sheetGeom, sheetHtml: sheetHtml,
+    PROFILE_PHOTO_MAX: PROFILE_PHOTO_MAX, validProfilePhoto: validProfilePhoto, cleanProfile: cleanProfile, canEditProfile: canEditProfile, profileScope: profileScope, inProfileScope: inProfileScope,
     TEAM_FILE_CATEGORY: TEAM_FILE_CATEGORY, TEAM_ROLES: TEAM_ROLES, TEAM_TIERS: TEAM_TIERS, TEAM_MAX: TEAM_MAX, teamOf: teamOf, supervisorsOf: supervisorsOf, teamRights: teamRights,
     canEditTeam: canEditTeam, cleanTeam: cleanTeam, teamDiffAllowed: teamDiffAllowed, teamRaw: teamRaw,
     dueProjects: dueProjects, isCustomMail: isCustomMail, cleanProjectMailRules: cleanProjectMailRules, PROJECT_MAIL_KINDS: PROJECT_MAIL_KINDS, ganttHtml: ganttHtml,

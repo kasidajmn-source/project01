@@ -1759,6 +1759,66 @@
       box('แผนงานเทียบผลงานจริง (ร้อยละสะสม)', '<table style="border-collapse:collapse;width:100%;font-size:13px"><tr><th style="border-bottom:2px solid #DADED7;padding:3px 6px;color:#46516A;text-align:left">เดือน</th><th ' + th + '>แผนงานสะสม</th><th ' + th + '>ผลงานสะสม</th><th ' + th + '>ผลต่าง</th></tr>' + mrows + '</table>') +
       (grows ? box('ผลงานตามหมวดงาน ณ วันที่รายงาน', '<table style="border-collapse:collapse;width:100%;font-size:13px"><tr><th style="border-bottom:2px solid #DADED7;padding:3px 6px;color:#46516A;text-align:left">หมวดงาน</th><th ' + th + '>สัดส่วน</th><th ' + th + '>แผน</th><th ' + th + '>ผลงาน</th><th ' + th + '>ผลต่าง</th></tr>' + grows + '</table>') : '');
   }
+  /** 1.0.28 ขนาดช่องของภาพแผ่นแผนงาน — ต้องตรงกับ PTSheet.sheetPng (ส่งค่าเดียวกันไปกับรูปในอีเมล) */
+  function sheetGeom(sheet, width) {
+    var n = Math.max(1, (sheet && sheet.cols || []).length), rows = Math.max(1, (sheet && sheet.rows || []).length);
+    var colW = Math.max(3, Math.floor((width || 300) / n));
+    var rowH = Math.max(22, Math.ceil(230 / rows));
+    return { colW: colW, scaleW: 22, rowH: rowH, w: 22 + colW * n, h: rowH * rows };
+  }
+  /**
+   * 1.0.28 S-Curve แบบแบบฟอร์มแผนงาน F-04-03-07 (ไม่มีช่องลงนาม) — แผ่นเดียว: หัวตาราง ปี/เดือน · รายการ/หมวดงาน · แถบแผน/ผลงาน
+   * และเส้น S-Curve ทับตาราง (ภาพ cid:scurve) · แถว % รายเดือน/สะสม · แผน/จริงของแต่ละรายการ ณ วันที่รายงาน
+   */
+  function sheetHtml(cv) {
+    var sh = cv && cv.sheet;
+    if (!sh || !sh.cols || !sh.cols.length) return '';
+    var g = sheetGeom(sh);
+    var rows = sh.rows.length ? sh.rows : [{ name: 'ทั้งโครงการ', w: 100, plan: cv.plan, actual: cv.actual }];
+    var per = sh.per || 1, n = sh.cols.length;
+    var months = [];
+    sh.cols.forEach(function (c, i) { var l = months[months.length - 1]; if (l && l.ym === c.ym) { l.n++; l.last = i; if (c.now) l.now = true; } else months.push({ ym: c.ym, n: 1, last: i, now: !!c.now }); });
+    var years = [];
+    months.forEach(function (m) { var y = +m.ym.slice(0, 4) + 543, l = years[years.length - 1]; if (l && l.y === y) l.n += m.n; else years.push({ y: y, n: m.n }); });
+    var bd = 'border:1px solid #C9CFD9;';
+    var th = 'style="' + bd + 'padding:1px;font-size:10px;font-weight:600;color:#2B3446;background:#F1F3F7;text-align:center;white-space:nowrap;overflow:hidden"';
+    var td = function (extra) { return 'style="' + bd + 'padding:0 3px;font-size:10.5px;height:' + g.rowH + 'px;line-height:' + Math.min(g.rowH, 16) + 'px;white-space:nowrap;overflow:hidden;' + (extra || '') + '"'; };
+    var f1 = function (v, w) { if (v == null) return ''; var x = +v; return w >= 30 ? x.toFixed(1).replace(/\.0$/, '') : String(Math.round(x)); };
+    var head = '<tr><th rowspan="2" ' + th + '>ที่</th><th rowspan="2" ' + th + '>หมวดงาน</th><th rowspan="2" ' + th + '>ร้อยละ<br>ของงาน</th><th rowspan="2" ' + th + '>%</th>' +
+      years.map(function (y) { return '<th colspan="' + y.n + '" ' + th + '>' + y.y + '</th>'; }).join('') + '<th colspan="2" ' + th + '>ณ ' + esc(thaiDateTime(sh.today, false)) + '</th></tr>' +
+      '<tr>' + months.map(function (m) { return '<th colspan="' + m.n + '" ' + th.replace('background:#F1F3F7', 'background:' + (m.now ? '#FFF6D6' : '#F1F3F7')) + '>' + (m.n * g.colW >= 18 ? THAI_MONTHS[+m.ym.slice(5, 7) - 1].replace(/\./g, '') : '') + '</th>'; }).join('') +
+      '<th ' + th + '>แผน</th><th ' + th + '>จริง</th></tr>';
+    var img = '<td rowspan="' + rows.length + '" colspan="' + (n + 1) + '" style="' + bd + 'padding:0;line-height:0;vertical-align:top;width:' + g.w + 'px">' +
+      inlineImg('scurve', 'width="' + g.w + '" height="' + g.h + '" style="display:block;width:' + g.w + 'px;height:' + g.h + 'px;border:0"', 'แผนงานเทียบผลงาน (S-Curve)') + '</td>';
+    var body = rows.map(function (r, i) {
+      var late = r.plan != null && r.actual < r.plan - 0.05;
+      return '<tr><td ' + td('text-align:center') + '>' + (i + 1) + '</td><td ' + td('max-width:112px;text-overflow:ellipsis') + '>' + esc(cut(r.name, 30)) + '</td><td ' + td('text-align:right') + '>' + (+r.w || 0).toFixed(2) + '</td>' +
+        (i === 0 ? img : '') +
+        '<td ' + td('text-align:right') + '>' + (r.plan == null ? '–' : (+r.plan).toFixed(2)) + '</td><td ' + td('text-align:right;font-weight:700;color:' + (late ? '#C23B2E' : '#1D4F91')) + '>' + (+r.actual || 0).toFixed(2) + '</td></tr>';
+    }).join('');
+    var mval = function (arr) { return months.map(function (m, k) { var v = arr[m.last], pv = k ? arr[months[k - 1].last] : 0; return { cum: v, inc: v == null ? null : Math.round((v - (pv || 0)) * 100) / 100 }; }); };
+    var pv = mval(sh.planCum), av = mval(sh.actCum);
+    var foot = function (label, vals, key, color) {
+      return '<tr><td colspan="4" style="' + bd + 'padding:1px 4px;font-size:10px;font-weight:600;text-align:right;white-space:nowrap;background:#F7F8FA">' + label + '</td>' +
+        months.map(function (m, k) { var w = m.n * g.colW, v = vals[k][key]; return '<td colspan="' + m.n + '" style="' + bd + 'padding:1px 0;font-size:' + (w >= 30 ? 10 : 9) + 'px;text-align:center;white-space:nowrap;overflow:hidden;' + (m.now ? 'background:#FFF6D6;' : '') + (color ? 'color:' + color + ';font-weight:700' : '') + '">' + f1(v, w) + '</td>'; }).join('') +
+        '<td colspan="2" style="' + bd + 'background:#F7F8FA"></td></tr>';
+    };
+    var colg = '<colgroup><col style="width:18px"><col style="width:112px"><col style="width:38px"><col style="width:' + g.scaleW + 'px">' +
+      sh.cols.map(function () { return '<col style="width:' + g.colW + 'px">'; }).join('') + '<col style="width:40px"><col style="width:40px"></colgroup>';
+    var diff = Math.round((cv.actual - cv.plan) * 100) / 100;
+    var lead = '<p style="margin:0 0 6px">แผนงานสะสม <b>' + pctN(cv.plan) + '</b> · ผลงานสะสม <b style="color:#1D4F91">' + pctN(cv.actual) + '</b> · ' +
+      '<b style="color:' + (diff < -0.005 ? '#C23B2E' : '#1D7A50') + '">' + (diff < -0.005 ? 'ช้ากว่าแผน ' + Math.abs(diff).toFixed(2) + '%' : diff > 0.005 ? 'เร็วกว่าแผน ' + diff.toFixed(2) + '%' : 'ตามแผน') + '</b></p>';
+    var legend = '<p style="margin:5px 0 0;font-size:11px;color:#5B6577;line-height:1.5">' +
+      '<span style="display:inline-block;width:14px;height:6px;background:#3D4A63;vertical-align:middle"></span> ช่วงเวลาตามแผน &nbsp;' +
+      '<span style="display:inline-block;width:14px;height:6px;background:#2F6DB5;vertical-align:middle"></span> ผลงานที่ทำได้ &nbsp;' +
+      '<span style="display:inline-block;width:14px;height:2px;background:#C0392B;vertical-align:middle"></span> แผนงานสะสม &nbsp;' +
+      '<span style="display:inline-block;width:14px;height:3px;background:#1D4F91;vertical-align:middle"></span> ผลงานสะสม &nbsp;' +
+      '<span style="display:inline-block;width:10px;height:8px;background:#FFF6D6;border:1px solid #F0D58C;vertical-align:middle"></span> ช่วงวันที่รายงาน · สเกล 0–100% ด้านซ้ายของแถบ' +
+      (cv.scheduled ? '' : '<br>ยังไม่ได้กำหนดตารางแผนงานของรายการ — เส้นแผนใช้ S-Curve มาตรฐาน') + '</p>';
+    return box('แผนงานเทียบผลงาน (S-Curve) ณ วันที่ ' + thaiDateTime(sh.today, false), lead +
+      '<table cellspacing="0" cellpadding="0" style="border-collapse:collapse;table-layout:fixed;width:' + (18 + 112 + 38 + 80 + g.w) + 'px">' + colg + head + body +
+      foot('แผนงาน % รายเดือน', pv, 'inc') + foot('แผนงาน % สะสม', pv, 'cum', '#C0392B') + foot('ผลงาน % รายเดือน', av, 'inc') + foot('ผลงาน % สะสม', av, 'cum', '#1D4F91') + '</table>' + legend);
+  }
   /** 1.0.27 ตารางแผนงานเทียบผลงานแบบแถบตามหมวดงาน (รูปแบบเดียวกับ PT-F09) — ใช้สีพื้นช่องตาราง แสดงได้ทุกโปรแกรมอีเมล */
   function ganttHtml(g) {
     if (!g || !g.cols || !g.cols.length || !g.rows || !g.rows.length) return '';
@@ -1873,9 +1933,8 @@
       ['เรื่องขออนุมัติ', esc('รับเข้า ' + got.length + ' · ปิดแล้ว ' + closed.length + ' · ค้างพิจารณา ' + pend.length)],
     ];
     var body = table(['', ''], rows.map(function (r) { return ['<span style="color:#737D90">' + r[0] + '</span>', r[1]]; }));
-    if (c.curve) body += curveHtml(c.curve);
-    // 1.0.27 ตารางแผนงานเทียบผลงาน (แถบตามหมวดงาน) อยู่ในอีเมลเลย
-    if (c.curve && c.curve.gantt) body += ganttHtml(c.curve.gantt);
+    // 1.0.28 S-Curve แผ่นเดียวแบบแบบฟอร์มแผนงาน (แทนกราฟ ตารางรายเดือน และตารางแถบที่แยกกัน)
+    if (c.curve) body += c.curve.sheet ? sheetHtml(c.curve) : curveHtml(c.curve);
     body += box('ปัญหาและอุปสรรค', ul(issues.map(function (x) { return x.h; })));
     if (c.photos && c.photos.length) body += photosHtml(c.photos, c.photoMore || 0);
     body += box('เรื่องที่รอพิจารณา', ul(pend));
@@ -2083,6 +2142,47 @@
     }
     return '';
   }
+
+  // ---------- 1.0.28 รูปและข้อมูลของบัญชีผู้ใช้ (ใช้ทุกโครงการ: แผนผังทีมงาน รายงานและสไลด์ผู้บริหาร) ----------
+  /** รูปเก็บเป็น data URL สี่เหลี่ยมจัตุรัส (ย่อ/ครอปในเบราว์เซอร์) — ไม่เกินช่องของ Google Sheet */
+  var PROFILE_PHOTO_MAX = 45000;
+  var PROFILE_PHOTO_RE = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+\/]+={0,2}$/;
+  function validProfilePhoto(v) { return typeof v === 'string' && v.length <= PROFILE_PHOTO_MAX && PROFILE_PHOTO_RE.test(v); }
+  /** ตรวจข้อมูลโปรไฟล์ที่ส่งมา — photo: undefined/null = คงเดิม · '' = เอารูปออก · data URL = รูปใหม่ */
+  function cleanProfile(x) {
+    if (!isPlainObj(x)) throw fail('ข้อมูลบัญชีไม่ถูกต้อง', 'invalid');
+    var email = norm(x.email);
+    if (!validEmail(email)) throw fail('อีเมลไม่ถูกต้อง', 'invalid');
+    var out = { email: email, title: cut(x.title, 120), org: cut(x.org, 120), phone: cut(String(x.phone || '').replace(/[^\d+\-\s()#ต่อ]/g, ''), 40) };
+    if (x.photo === '' ) out.photo = '';
+    else if (x.photo != null) {
+      if (!validProfilePhoto(x.photo)) throw fail(typeof x.photo === 'string' && x.photo.length > PROFILE_PHOTO_MAX ? 'รูปใหญ่เกินไป — เลือกรูปใหม่ (ระบบย่อให้อัตโนมัติ)' : 'รูปต้องเป็นไฟล์ภาพ JPG/PNG/WebP', 'invalid');
+      out.photo = x.photo;
+    }
+    return out;
+  }
+  /** แก้รูป/ข้อมูลของบัญชีได้: เจ้าของบัญชีเอง หรือผู้ดูแลระบบ (หลังบ้าน) */
+  function canEditProfile(user, email) {
+    if (!user || !user.email) return false;
+    return !!user.isAdmin || norm(user.email) === norm(email);
+  }
+  /**
+   * อีเมลที่ผู้ใช้เห็นรูป/ข้อมูลได้ — null = ทุกบัญชี (ผู้ดูแลระบบ คนในแผนก ผู้บริหาร)
+   * ผู้อื่น: ตัวเอง + สมาชิกและทีมงานของโครงการที่ตนเห็น
+   */
+  function profileScope(user, projects) {
+    if (!user || !user.email) return {};
+    if (user.isAdmin || user.isDept || user.isExec) return null;
+    var out = {};
+    out[norm(user.email)] = true;
+    (projects || []).forEach(function (p) {
+      if (!canView(p, user)) return;
+      members(p).forEach(function (m) { out[m.email] = true; });
+      teamRaw(p).forEach(function (x) { if (x.email && validEmail(norm(x.email))) out[norm(x.email)] = true; });
+    });
+    return out;
+  }
+  function inProfileScope(scope, email) { return scope === null || ownKey(scope, norm(email)); }
 
   /** 1.0.27 ค่าตั้งอีเมลของโครงการ (เฉพาะรายงานประจำวัน/ประจำสัปดาห์) — { daily?, weekly? } ชนิดที่ไม่มี = ใช้ค่าเริ่มต้นของระบบ */
   var PROJECT_MAIL_KINDS = ['daily', 'weekly'];
@@ -2362,7 +2462,8 @@
       var m = weeklyReportEmail({ p: p, progress: (c.progress || {})[p.id], daily: supDaily(by('daily')), subs: by('subs'), reqs: by('reqs'), meetings: by('meetings'), updates: by('updates'), settings: c.settings, from: from, to: c.today, nowIso: c.nowIso, appUrl: c.appUrl, curve: curve, photos: photos, photoMore: ph.more, print: !!c.force });
       var msg = testMsg(MSG(to, 'report', 'report-weekly', p.id, m), c);
       var inline = [];
-      if (curve) inline.push({ cid: 'scurve', chart: curve, title: (p.code ? p.code + ' ' : '') + p.name });
+      if (curve && curve.sheet) inline.push({ cid: 'scurve', sheet: curve.sheet, geom: sheetGeom(curve.sheet), title: (p.code ? p.code + ' ' : '') + p.name });
+      else if (curve) inline.push({ cid: 'scurve', chart: curve, title: (p.code ? p.code + ' ' : '') + p.name });
       photos.forEach(function (x) { inline.push({ cid: x.cid, file: x.file }); });
       if (inline.length) msg.inline = inline;
       out.push(msg);
@@ -2839,6 +2940,8 @@
     WEATHER: WEATHER, SUB_ATTACH: SUB_ATTACH, WORK_TYPES: WORK_TYPES, cleanSubForm: cleanSubForm, LIB_KINDS: LIB_KINDS, LIB_USE: LIB_USE, cleanDaily: cleanDaily, manpowerTotal: manpowerTotal, DAILY_KINDS: DAILY_KINDS, dailyKind: dailyKind, canWriteDaily: canWriteDaily, cleanWorkRows: cleanWorkRows, attendanceDates: attendanceDates, supDaily: supDaily, DAILY_PHOTO_CATEGORY: DAILY_PHOTO_CATEGORY, DAILY_DOC_CATEGORY: DAILY_DOC_CATEGORY, ownsDailyDoc: ownsDailyDoc, cleanLibrary: cleanLibrary, libraryFor: libraryFor,
     statusOf: statusOf, dailyReportEmail: dailyReportEmail, weeklyReportEmail: weeklyReportEmail, weeklyPhotos: weeklyPhotos, dropInline: dropInline, inlineToSrc: inlineToSrc, WEEKLY_PHOTOS: WEEKLY_PHOTOS, monthlyReportEmail: monthlyReportEmail, reportRecipients: reportRecipients,
     canSeeDaily: canSeeDaily, canSeeDailyRec: canSeeDailyRec, canSeeLibrary: canSeeLibrary, projectActive: projectActive, WEEKDAYS: WEEKDAYS, jobSettings: jobSettings, dueJobs: dueJobs,
+    sheetGeom: sheetGeom, sheetHtml: sheetHtml,
+    PROFILE_PHOTO_MAX: PROFILE_PHOTO_MAX, validProfilePhoto: validProfilePhoto, cleanProfile: cleanProfile, canEditProfile: canEditProfile, profileScope: profileScope, inProfileScope: inProfileScope,
     TEAM_FILE_CATEGORY: TEAM_FILE_CATEGORY, TEAM_ROLES: TEAM_ROLES, TEAM_TIERS: TEAM_TIERS, TEAM_MAX: TEAM_MAX, teamOf: teamOf, supervisorsOf: supervisorsOf, teamRights: teamRights,
     canEditTeam: canEditTeam, cleanTeam: cleanTeam, teamDiffAllowed: teamDiffAllowed, teamRaw: teamRaw,
     dueProjects: dueProjects, isCustomMail: isCustomMail, cleanProjectMailRules: cleanProjectMailRules, PROJECT_MAIL_KINDS: PROJECT_MAIL_KINDS, ganttHtml: ganttHtml,

@@ -861,13 +861,13 @@ function formWeekly({ p, to, today, week }) {
   <h2>ผลงาน</h2>
   <table class="grid small"><tr><th>ผลงานสะสมสัปดาห์ก่อน</th><th>ผลงานสัปดาห์นี้</th><th>ผลงานสะสม</th><th>แผนงานสะสม</th><th>เทียบแผน</th><th>ระยะเวลาคงเหลือ</th></tr>
     <tr>${TD(pct(prev?.actual), 'class="c"')}${TD(a && prev ? `${((a.actual - prev.actual) * 100).toFixed(2)}%` : '', 'class="c"')}${TD(pct(a?.actual), 'class="c"')}${TD(pct(a?.plan), 'class="c"')}${TD(a ? `${((a.actual - a.plan) * 100).toFixed(2)}%` : '', 'class="c"')}${TD(a?.daysLeft != null ? (a.daysLeft >= 0 ? `${a.daysLeft} วัน` : `เกินสัญญา ${-a.daysLeft} วัน`) : '', 'class="c"')}</tr></table>
-  <h2>S-Curve แผนงานเทียบผลงานสะสม</h2>
-  <div class="nb">${p ? sCurveSvg(p, items, ups, from, to, rng.week) : '<p class="muted small">เลือกโครงการเพื่อแสดง S-Curve</p>'}</div>
-  ${(() => { // 1.0.24 ตารางแผนงานเทียบผลงาน (ตามตารางแผนงานของโครงการ)
+  ${(() => { // 1.0.28 S-Curve แผ่นเดียวแบบแบบฟอร์มแผนงาน: ตารางแผนงานเทียบผลงาน + เส้น S-Curve ทับตาราง
     const pv = p ? planVsActual(p, { today: to }) : null;
-    return pv && pv.rows.length ? `<h2>ตารางแผนงานเทียบผลงาน <small class="muted">${pv.scheduled ? 'ตามตารางแผนงาน' : 'ยังไม่มีตารางแผนงาน — แผนเป็น S-Curve มาตรฐาน'} · ณ ${e(d(to))}</small></h2>
-  <div class="nb pva-wrap">${pvaTable(pv, { vertAt: 16 })}</div>
-  <p class="small muted">บาร์สีเทาเข้ม (บน) = ช่วงเวลาตามแผน · บาร์สีน้ำเงิน (ล่าง) = ผลงานที่ทำได้ (สัดส่วนของช่วงเวลาแผน) · ช่องพื้นสีเหลือง = ช่วงของวันที่รายงาน</p>` : '';
+    if (!pv || !pv.rows.length) return `<h2>S-Curve แผนงานเทียบผลงานสะสม</h2>
+  <div class="nb">${p ? sCurveSvg(p, items, ups, from, to, rng.week) : '<p class="muted small">เลือกโครงการเพื่อแสดง S-Curve</p>'}</div>`;
+    return `<h2>แผนงานเทียบผลงาน (S-Curve) <small class="muted">${pv.scheduled ? 'ตามตารางแผนงาน' : 'ยังไม่มีตารางแผนงาน — แผนเป็น S-Curve มาตรฐาน'} · ณ ${e(d(to))}</small></h2>
+  <div class="nb pva-wrap">${pvaTable(pv, { vertAt: 16, curve: true })}</div>
+  <p class="small muted">บาร์สีเทาเข้ม (บน) = ช่วงเวลาตามแผน · บาร์สีน้ำเงิน (ล่าง) = ผลงานที่ทำได้ · เส้นแดง = แผนงานสะสม · เส้นน้ำเงิน = ผลงานสะสม (สเกล 0–100% ตามความสูงของพื้นที่บาร์) · ช่องพื้นสีเหลือง = ช่วงของวันที่รายงาน</p>`;
   })()}
   ${groups.length ? `<h2>ผลงานตามหมวดงาน (เทียบ BOQ)</h2>
   <table class="grid small nb"><tr><th>หมวดงาน</th><th class="r">น้ำหนัก</th><th class="r">สะสมถึงสัปดาห์ก่อน</th><th class="r">สัปดาห์นี้</th><th class="r">สะสม</th><th class="r">คิดเป็นของงานทั้งหมด</th></tr>${groupRows}
@@ -1100,8 +1100,25 @@ export function planVsActual(p, { today = todayTh(), per = 0, level = 'group' } 
   return { months, cols, spans, per: k, rows: out, planCum, planCol: diffs(planCum), actCum, actCol: diffs(actCum), todayCol, today,
     plan: r100(a?.plan || 0), actual: r100(a?.actual || 0), scheduled: hasSchedule(items), mode: planModeOf(p, items), level: byItem ? 'item' : 'group' };
 }
+/** 1.0.28 เส้น S-Curve แผน (แดง) และผลงาน (น้ำเงิน) ทับช่องบาร์ — พิกัด 0–100 ตามช่อง · เส้นส้ม = วันที่รายงาน */
+export function pvaCurveSvg(x, cls, style = '') {
+  const nc = Math.max(1, x.cols.length);
+  const X = (i) => ((i / nc) * 100).toFixed(3);
+  const Y = (v) => (100 - Math.min(100, Math.max(0, +v || 0))).toFixed(3);
+  const tc = x.cols[x.todayCol];
+  const tfrac = tc ? (diffDays(tc.start, x.today) + 1) / (diffDays(tc.start, tc.end) + 1) : 0;
+  const tX = x.todayCol >= 0 ? ((x.todayCol + tfrac) / nc) * 100 : null;
+  const planPts = ['0,100', ...x.planCum.map((v, i) => `${X(i + 1)},${Y(v)}`)].join(' ');
+  const actPts = ['0,100'];
+  x.actCum.forEach((v, i) => { if (v != null) actPts.push(`${i === x.todayCol && tX != null ? tX.toFixed(3) : X(i + 1)},${Y(v)}`); });
+  const last = actPts[actPts.length - 1].split(',');
+  return `<svg class="${cls}"${style ? ` style="${style}"` : ''} viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+    ${tX != null ? `<line x1="${tX.toFixed(3)}" y1="0" x2="${tX.toFixed(3)}" y2="100" stroke="#E8590C" stroke-width="1" stroke-dasharray="3 2" vector-effect="non-scaling-stroke"/>` : ''}
+    <polyline points="${planPts}" fill="none" stroke="#C0392B" stroke-width="1.6" vector-effect="non-scaling-stroke"/>
+    ${actPts.length > 1 ? `<polyline points="${actPts.join(' ')}" fill="none" stroke="#1D4F91" stroke-width="2.4" vector-effect="non-scaling-stroke"/><line x1="${last[0]}" y1="${last[1]}" x2="${last[0]}" y2="${last[1]}" stroke="#1D4F91" stroke-width="7" stroke-linecap="round" vector-effect="non-scaling-stroke"/>` : ''}</svg>`;
+}
 /** HTML ของตารางแผนงานเทียบผลงาน — ใช้ทั้งในหน้าเว็บและในแบบพิมพ์ (คลาส pva-*) */
-export function pvaTable(x, { vertAt = 20, rows = null, off = 0, foot: showFoot = true } = {}) {
+export function pvaTable(x, { vertAt = 20, rows = null, off = 0, foot: showFoot = true, curve = false } = {}) {
   if (!x) return '';
   const list = rows || x.rows; // 1.0.26 แบ่งหน้า: แสดงบางแถว (ลำดับที่ต่อเนื่อง)
   const { months, cols, spans } = x;
@@ -1112,14 +1129,17 @@ export function pvaTable(x, { vertAt = 20, rows = null, off = 0, foot: showFoot 
   months.forEach((mo, j) => { const l = years[years.length - 1]; if (l && l.y === mo.y) l.n += spans[j]; else years.push({ y: mo.y, n: spans[j] }); });
   const cls = (c, k) => `${c.last ? ' pva-mend' : ''}${k === x.todayCol ? ' pva-now' : ''}`;
   const cell = (v, k, c, extra = '') => `<td class="pva-v${vert ? ' is-v' : ''}${cls(c, k)}${extra}"><span>${v}</span></td>`;
-  const bar = (r, c, k) => `<td class="pva-c${cls(c, k)}">${cellFill(r.bars, c).map((b) => `<i class="pva-pb" style="left:${b.l.toFixed(2)}%;width:${b.w.toFixed(2)}%"></i>`).join('')}${cellFill(r.act, c).map((b) => `<i class="pva-ab" style="left:${b.l.toFixed(2)}%;width:${b.w.toFixed(2)}%"></i>`).join('')}</td>`;
+  // 1.0.28 เส้น S-Curve ทับช่องบาร์ (แบบแบบฟอร์มแผนงาน): SVG ในช่องแรกของแถวแรก ขยายเท่าพื้นที่บาร์ทั้งหมด (ช่องกว้างเท่ากัน · แถวสูงเท่ากัน · เส้นขอบ 1px)
+  const nr = list.length, ncol = cols.length;
+  const ov = curve && nr && ncol ? `<div class="pva-ov" style="width:calc(${ncol} * (100% + 1px) - 1px);height:calc(${nr} * (100% + 1px) - 1px)">${pvaCurveSvg(x, 'pva-curve')}${[100, 80, 60, 40, 20].map((v) => `<b style="top:${100 - v}%">${v}</b>`).join('')}</div>` : '';
+  const bar = (r, c, k, i) => `<td class="pva-c${cls(c, k)}">${ov && !i && !k ? ov : ''}${cellFill(r.bars, c).map((b) => `<i class="pva-pb" style="left:${b.l.toFixed(2)}%;width:${b.w.toFixed(2)}%"></i>`).join('')}${cellFill(r.act, c).map((b) => `<i class="pva-ab" style="left:${b.l.toFixed(2)}%;width:${b.w.toFixed(2)}%"></i>`).join('')}</td>`;
   const foot = (label, vals, fmtV, extra = '') => `<tr class="pva-f${extra}"><td colspan="3" class="pva-fl">${label}</td>${cols.map((c, k) => cell(fmtV(vals[k]), k, c, vals[k] != null && extra === ' pva-diff' ? (vals[k] < -0.005 ? ' is-bad' : vals[k] > 0.005 ? ' is-ok' : '') : '')).join('')}<td colspan="2"></td></tr>`;
   const diff = x.actCum.map((v, k) => (v == null ? null : Math.round((v - x.planCum[k]) * 100) / 100));
-  return `<table class="pva${vert ? ' is-narrow' : ''}">
+  return `<table class="pva${vert ? ' is-narrow' : ''}${ov ? ' has-curve' : ''}"${ov ? ` style="--nc:${ncol};--nr:${nr}"` : ''}>
     <colgroup><col class="pva-k-no"><col class="pva-k-desc"><col class="pva-k-w">${cols.map(() => '<col>').join('')}<col class="pva-k-s"><col class="pva-k-s"></colgroup>
     <thead><tr><th rowspan="2" class="pva-no">ที่</th><th rowspan="2" class="pva-desc">${x.level === 'item' ? 'รายการ' : 'หมวดงาน'}</th><th rowspan="2" class="pva-w">ร้อยละ<br>ของงาน</th>${years.map((y) => `<th colspan="${y.n}">${y.y + 543}</th>`).join('')}<th colspan="2">ณ ${e(d(x.today))}</th></tr>
       <tr>${months.map((mo, j) => `<th colspan="${spans[j]}">${SHORT_MONTHS[mo.m - 1]}</th>`).join('')}<th class="pva-s">แผน</th><th class="pva-s">จริง</th></tr></thead>
-    <tbody>${list.map((r, i) => `<tr><td class="c">${off + i + 1}</td><td class="pva-desc">${e(r.desc)}</td><td class="r">${f(r.w)}</td>${cols.map((c, k) => bar(r, c, k)).join('')}<td class="r">${r.plan == null ? '–' : f(r.plan) || '0'}</td><td class="r${r.plan != null && r.actual < r.plan - 0.05 ? ' is-bad' : ''}"><b>${f(r.actual) || '0'}</b></td></tr>`).join('')}</tbody>
+    <tbody>${list.map((r, i) => `<tr><td class="c">${off + i + 1}</td><td class="pva-desc">${e(r.desc)}</td><td class="r">${f(r.w)}</td>${cols.map((c, k) => bar(r, c, k, i)).join('')}<td class="r">${r.plan == null ? '–' : f(r.plan) || '0'}</td><td class="r${r.plan != null && r.actual < r.plan - 0.05 ? ' is-bad' : ''}"><b>${f(r.actual) || '0'}</b></td></tr>`).join('')}</tbody>
     ${showFoot ? `<tfoot>
       ${foot('แผนงาน % รายช่วง', x.planCol, f)}
       ${foot('แผนงาน % สะสม', x.planCum, f, ' pva-plan')}
@@ -1641,27 +1661,83 @@ function pvHead(p, today, x, pg) {
       <tr><th>ระยะเวลา</th><td colspan="3">${e(fmtDate(p?.startDate, 'med'))} – ${e(fmtDate(p?.endDate, 'med'))}${total ? ` (${total.toLocaleString('th-TH')} วัน)` : ''}${day != null && total ? ` · วันที่ ${Math.min(day, total).toLocaleString('th-TH')}${day > total ? ` (เลยกำหนด ${(day - total).toLocaleString('th-TH')} วัน)` : ''}` : ''}</td>
         <th>ผลงาน ณ วันที่</th><td>แผน <b>${f2(x?.plan)}</b> · จริง <b class="pv-act">${f2(x?.actual)}</b>${diff == null ? '' : ` · <b class="${diff < -0.005 ? 'is-bad' : 'is-ok'}">${diff > 0 ? '+' : ''}${diff.toFixed(2)}%</b>`}</td></tr></table>`;
 }
+/**
+ * 1.0.28 PT-F09 แบบเดียวกับ F-04-03-07 ตารางแผนงานก่อสร้าง แต่ไม่มีช่องลงนาม — แผ่นเดียว (รายการมากแบ่งแผ่น เส้น S-Curve ทุกแผ่น)
+ * แถบเทาเข้ม (บน) = ช่วงเวลาตามแผน · แถบน้ำเงิน (ล่าง) = ผลงานที่ทำได้ · เส้นแดง = แผนงานสะสม · เส้นน้ำเงิน = ผลงานสะสม · ส้ม = วันที่รายงาน
+ */
 function formPva(ctx) {
   const { p } = ctx;
   const today = ctx.date || ctx.today;
   const x = p ? planVsActual(p, { today, per: +ctx.per || 0, level: ctx.level === 'item' ? 'item' : 'group' }) : null;
-  if (!x) return [{ cls: 'kr', html: `${pvHead(p, today, null, '')}<p>ใส่วันเริ่ม/สิ้นสุดสัญญาที่ตั้งค่าโครงการก่อน จึงจะสร้างตารางแผนงานเทียบผลงานได้</p>` }];
-  const items = store.boqOf(p.id);
-  const ups = sortUpdates(store.updatesOf(p.id));
-  const note = `<p class="pv-note">บาร์สีเทาเข้ม (บน) = ช่วงเวลาตามแผน · บาร์สีน้ำเงิน (ล่าง) = ผลงานที่ทำได้ (สัดส่วนของช่วงเวลาแผน) · ช่องพื้นเหลือง = ช่วงของวันที่รายงาน · แผนคิด${x.scheduled ? 'จากตารางแผนงานของโครงการ (ถ่วงตามมูลค่า)' : 'แบบ S-Curve มาตรฐาน (โครงการยังไม่ได้กำหนดตารางแผนงาน)'} · ผลงานจริงจากบันทึกความคืบหน้าและรายงานประจำวัน</p>`;
-  const chart = `<div class="pv-chart"><div class="pv-chart-h">S-Curve แผนงานเทียบผลงานสะสม</div>${sCurveSvg(p, items, ups, p.startDate, today, null)}</div>`;
-  const foot = `<footer class="kr-f"><span>${FORMS.pva.code} · ${e(FORMS.pva.title)} · จัดทำจากระบบติดตามโครงการ เมื่อ ${e(R.thaiDateTime(new Date().toISOString()))}</span><span>เอกสารประกอบรายงาน — ไม่มีช่องลงนาม</span></footer>`;
-  const vertAt = 26;
-  // แถวต่อหน้า: มี S-Curve ในหน้าเดียวได้เมื่อแถวไม่เกิน 7 · หน้าตารางล้วนไม่เกิน 16 แถว
-  const one = x.rows.length <= 7;
-  const chunks = [];
-  for (let i = 0; i < Math.max(1, x.rows.length); i += 16) chunks.push(x.rows.slice(i, i + 16));
-  const n = one ? 1 : chunks.length + 1;
-  if (one) return [{ cls: 'kr pv', html: `${pvHead(p, today, x, n > 1 ? `1/${n}` : '')}<div class="pva-wrap">${pvaTable(x, { vertAt })}</div>${note}${chart}${foot}` }];
-  const pages = chunks.map((rows, i) => ({ cls: 'kr pv', html: `${pvHead(p, today, x, `${i + 1}/${n}`)}<div class="pva-wrap">${pvaTable(x, { vertAt, rows, off: i * 16, foot: i === chunks.length - 1 })}</div>${i === chunks.length - 1 ? note : '<p class="pv-note">ต่อหน้าถัดไป</p>'}${foot}` }));
-  pages.push({ cls: 'kr pv', html: `${pvHead(p, today, x, `${n}/${n}`)}${chart}${note}${foot}` });
-  return pages;
+  const h = { ...annexDefaults('plan', p, ctx).h, date: today };
+  const top = (sn) => `<div class="an-org">${e(store.settings.orgName || ORG)}</div>
+  <div class="an-title"><span>ตารางแผนงานเทียบผลงาน (S-Curve) ณ วันที่ ${e(fmtDate(today, 'long'))}</span><span class="an-sheetno">แบบ ${FORMS.pva.code}${sn ? ` · แผ่นที่ ${sn.no} รวม ${sn.of} แผ่น` : ''}</span></div>`;
+  const f2 = (v) => (v == null ? '–' : `${(+v).toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%`);
+  const diff = x ? Math.round((x.actual - x.plan) * 100) / 100 : null;
+  const head = `<table class="an an-top"><colgroup><col style="width:30%"><col style="width:24%"><col style="width:20%"><col style="width:26%"></colgroup><tr>
+    <td>${lf('งาน', h.name)}${lf('สถานที่', h.location)}</td>
+    <td>${lf('สัญญาเลขที่', h.contractNo)}<div class="lf"><span>ราคางาน</span><span class="dl f${h.contractValue ? ' has' : ''}">${e(moneyOr(h.contractValue))}</span><span>บาท</span></div></td>
+    <td>${lfd('เริ่มสัญญาวันที่', h.startDate)}${lfd('สิ้นสุดสัญญาวันที่', h.endDate)}</td>
+    <td>${lf('ผู้รับจ้าง', h.contractor)}<div class="lf"><span>ผลงาน ณ วันที่</span><span class="dl has">แผน <b>${f2(x?.plan)}</b> · จริง <b class="pvx-act">${f2(x?.actual)}</b>${diff == null ? '' : ` · <b class="${diff < -0.005 ? 'pvx-bad' : 'pvx-ok'}">${diff > 0 ? '+' : ''}${diff.toFixed(2)}%</b>`}</span></div></td></tr></table>`;
+  const foot = `<div class="an-foot pvx-foot"><span>${FORMS.pva.code} · ${e(FORMS.pva.title)} · จัดทำจากระบบติดตามโครงการ เมื่อ ${e(R.thaiDateTime(new Date().toISOString()))}</span><span>เอกสารประกอบรายงาน — ไม่มีช่องลงนาม</span></div>`;
+  if (!x) return [{ cls: 'pvx', html: `${top(null)}${head}<p>ใส่วันเริ่ม/สิ้นสุดสัญญาที่ตั้งค่าโครงการก่อน จึงจะสร้างตารางแผนงานเทียบผลงานได้</p>${foot}` }];
+  const { months, cols, spans } = x;
+  const nc = Math.max(1, cols.length);
+  const narrow = cols.length > 20;
+  const sumH = narrow ? 8 : 5;
+  // พื้นที่แถวรายการ: แบบฟอร์มแผนงาน (25 แถว × 4.55 มม.) + ที่ของช่องลงนามที่ไม่มี − แถวสรุปที่เพิ่ม − คำอธิบาย
+  const area = 25 * 4.55 + 19 - (4 * sumH - (5 + 2 * sumH)) - 6;
+  const sheets = annexSheets(x.rows, 25, 4.55, 3.5, 30, { exact: true, area });
+  const f = (v) => (v == null || !v ? '' : (+v).toLocaleString('th-TH', { maximumFractionDigits: 2 }));
+  const now = (k) => (k === x.todayCol ? ' pvx-now' : '');
+  const barTd = (r, c, k) => `<td class="gc${now(k)}">${cellFill(r.bars, c).map((b) => `<i class="gb" style="left:${b.l.toFixed(2)}%;width:${b.w.toFixed(2)}%"></i>`).join('')}${cellFill(r.act, c).map((b) => `<i class="gba" style="left:${b.l.toFixed(2)}%;width:${b.w.toFixed(2)}%"></i>`).join('')}</td>`;
+  const bodyOf = (sh) => sh.rows.map((r, i) => `<tr>${TD(r ? String(sh.off + i + 1) : '', 'class="c"')}${TD(r ? r.desc : '', 'class="an-desc"')}<td class="an-sc"></td>${cols.map((c, k) => (r ? barTd(r, c, k) : `<td class="gc${now(k)}"></td>`)).join('')}${TD(r ? f(r.w) : '', 'class="r"')}${TD(r ? (r.plan == null ? '–' : f(r.plan) || '0') : '', 'class="r"')}<td class="r${r && r.plan != null && r.actual < r.plan - 0.05 ? ' pvx-bad' : ''}">${r ? `<b>${f(r.actual) || '0'}</b>` : ''}</td></tr>`).join('');
+  const colCells = (vals, cls = '') => cols.map((c, k) => (narrow ? `<td class="an-vv${now(k)}${cls}"><span>${e(f(vals[k]))}</span></td>` : `<td class="r an-mv${now(k)}${cls}">${e(f(vals[k]))}</td>`)).join('');
+  const sumRow = (label, vals, cls = '') => `<tr class="an-sum${narrow ? ' an-sumv' : ''}"><td colspan="3" class="pvx-sl">${label}</td>${colCells(vals, cls)}<td colspan="3"></td></tr>`;
+  const curve = pvaCurveSvg(x, 'an-curve pvx-curve');
+  const scale = [100, 80, 60, 40, 20, 0].map((v) => `<span style="top:${100 - v}%">${v}</span>`).join('');
+  const vfs = Math.max(6, Math.min(8, ((150 / nc) * 0.8) / 0.2646)).toFixed(1);
+  const unit = x.per === 7 || x.per === 4 ? 'รายสัปดาห์' : x.per === 2 ? 'ครึ่งเดือน' : 'รายเดือน';
+  const legend = `<div class="pvx-leg"><span><i class="l-pb"></i>ช่วงเวลาตามแผน</span><span><i class="l-ab"></i>ผลงานที่ทำได้ (สัดส่วนของช่วงแผน)</span><span><i class="l-pl"></i>แผนงานสะสม</span><span><i class="l-al"></i>ผลงานสะสม</span><span><i class="l-now"></i>ช่วงวันที่รายงาน</span>
+    <span class="pvx-src">แผนคิด${x.scheduled ? 'จากตารางแผนงานของโครงการ (ถ่วงตามมูลค่า)' : 'แบบ S-Curve มาตรฐาน'} · ผลงานจากบันทึกความคืบหน้าและรายงานประจำวัน</span></div>`;
+  return sheets.map((sh, si) => ({ cls: 'pvx', html: `${top(sheets.length > 1 ? { no: si + 1, of: sheets.length } : null)}
+  ${head}
+  <div class="an-body">
+    <div class="an-left">
+      <div class="an-gwrap${tight(sh.rh)}" style="--n:${sh.rows.length};--rh:${sh.rh.toFixed(3)}mm">
+        <table class="an an-grid" style="--vfs:${vfs}px"><colgroup><col style="width:7mm"><col style="width:50mm"><col style="width:13mm">${cols.map(() => '<col>').join('')}<col style="width:12mm"><col style="width:12mm"><col style="width:12mm"></colgroup>
+          ${monthHead2(months, spans, [`<th rowspan="2" class="an-no">ลำดับที่</th><th rowspan="2">${x.level === 'item' ? 'รายการ' : 'หมวดงาน'}</th>`, `<th rowspan="2" class="an-pc">ร้อยละ<br>ของงาน</th><th colspan="2">ณ ${e(fmtDate(today, 'short'))}</th>`]).replace(/(<tr class="an-h"><th class="an-yl">เดือน<\/th>[\s\S]*?)<\/tr>$/, '$1<th class="an-pc">แผน</th><th class="an-pc">จริง</th></tr>')}
+          <tbody class="an-rows">${bodyOf(sh)}</tbody>
+          ${sumRow(`แผนงาน % ${unit}`, x.planCol)}
+          ${sumRow('แผนงาน % สะสม', x.planCum, ' pvx-pl')}
+          ${sumRow(`ผลงานจริง % ${unit}`, x.actCol)}
+          ${sumRow('ผลงานจริง % สะสม', x.actCum, ' pvx-al')}
+        </table>
+        <div class="an-scale">${scale}</div>
+        ${curve}
+      </div>
+      ${legend}
+    </div>
+  </div>
+  ${foot}` }));
 }
+const PVX_CSS = `
+/* 1.0.28 PT-F09 แบบเดียวกับแบบฟอร์มแผนงาน (ไม่มีช่องลงนาม) */
+.pvx .an-curve.pvx-curve { width: calc(100% - 106mm); }
+table.an-grid td.gc .gb { top: 18%; bottom: auto; height: 28%; background: #3A3F4A; }
+table.an-grid td.gc .gba { position: absolute; bottom: 18%; height: 28%; background: #2F6DB5; display: block; }
+table.an-grid td.pvx-now { background: #FFF6D6; }
+table.an-grid td.pvx-sl { text-align: right; font-weight: 600; padding-right: 2mm; }
+table.an-grid td.pvx-pl { color: #C0392B; font-weight: 700; } table.an-grid td.pvx-al { color: #1D4F91; font-weight: 700; }
+.pvx .pvx-bad { color: #B42318; } .pvx .pvx-ok { color: #1E6B43; } .pvx b.pvx-act { color: #1D4F91; }
+.pvx-leg { display: flex; flex-wrap: wrap; gap: 1mm 4mm; align-items: center; font-size: 9.5px; color: #333; margin-top: 1.5mm; }
+.pvx-leg i { display: inline-block; width: 7mm; vertical-align: middle; margin-right: 1mm; }
+.pvx-leg .l-pb { height: 1.6mm; background: #3A3F4A; } .pvx-leg .l-ab { height: 1.6mm; background: #2F6DB5; }
+.pvx-leg .l-pl { height: 0; border-top: 2px solid #C0392B; } .pvx-leg .l-al { height: 0; border-top: 3px solid #1D4F91; }
+.pvx-leg .l-now { width: 4mm; height: 3mm; background: #FFF6D6; border: 1px dashed #E8590C; }
+.pvx-leg .pvx-src { margin-left: auto; color: #555; }
+.pvx-foot { display: flex; justify-content: space-between; gap: 8mm; font-size: 9px; color: #555; margin-top: auto; padding-top: 1mm; }
+`;
 const PVA_PRINT_CSS = `
 .pv .pva-wrap { margin: 2mm 0; }
 .pv table.pva { font-size: 9.5px; } .pv table.pva thead th { font-size: 9px; }
@@ -1689,6 +1765,11 @@ table.pva .pva-mend { border-right: 1px solid #000; }
 table.pva td.pva-c, table.pva td.pva-v { border-left-color: #ccc; border-right-color: #ccc; }
 table.pva td.pva-mend { border-right-color: #000; }
 table.pva .pva-now { background: #FFF6D6; }
+table.pva .pva-ov { position: absolute; left: 0; top: 0; z-index: 2; pointer-events: none; }
+table.pva svg.pva-curve { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+table.pva .pva-ov b { position: absolute; left: .5mm; transform: translateY(-50%); font-size: 6.5px; font-weight: 400; color: #666; line-height: 1; }
+table.pva.has-curve i.pva-pb { top: calc(50% - 2.1mm); } table.pva.has-curve i.pva-ab { top: calc(50% + .3mm); bottom: auto; }
+table.pva.has-curve tbody td.pva-c { height: max(6.2mm, calc(64mm / var(--nr, 8))); } /* รายการน้อย → แถวสูงขึ้น เส้น S-Curve ไม่แบน */
 table.pva i.pva-pb { position: absolute; top: .6mm; height: 1.8mm; background: #3A3F4A; }
 table.pva i.pva-ab { position: absolute; bottom: .6mm; height: 1.6mm; background: #1D4F91; }
 table.pva td.pva-fl { text-align: right; font-weight: 600; font-size: 8.5px; white-space: nowrap; }
@@ -1698,7 +1779,7 @@ table.pva td.pva-v.is-v span { display: inline-block; writing-mode: vertical-rl;
 table.pva tr.pva-plan td.pva-v { font-weight: 700; } table.pva tr.pva-act td.pva-v { color: #1D4F91; font-weight: 700; }
 table.pva td.is-bad { color: #B42318; } table.pva td.is-ok { color: #1E6B43; }
 `;
-const EXTRA_CSS = { pva: K_CSS + PVA_CSS + PVA_PRINT_CSS, weekly: PVA_CSS, kreport: K_CSS, sub: SUB_CSS, cdaily: CDAILY_CSS + PHOTO_CSS, daily: PHOTO_CSS, plan: ANNEX_CSS, safety: ANNEX_CSS, pay: ANNEX_CSS, engineer: ANNEX_CSS.replace(/@page \{[^}]*\}/, '@page { size: A4; margin: 0; }') };
+const EXTRA_CSS = { pva: ANNEX_CSS + PVX_CSS, weekly: PVA_CSS, kreport: K_CSS, sub: SUB_CSS, cdaily: CDAILY_CSS + PHOTO_CSS, daily: PHOTO_CSS, plan: ANNEX_CSS, safety: ANNEX_CSS, pay: ANNEX_CSS, engineer: ANNEX_CSS.replace(/@page \{[^}]*\}/, '@page { size: A4; margin: 0; }') };
 
 /** คีย์จำร่างที่กรอก: แบบฟอร์ม + โครงการ + เรื่อง/รายงาน/วันที่ (รายงานประจำสัปดาห์: สัปดาห์ที่) */
 function draftKey(kind, ctx) {
@@ -1785,7 +1866,7 @@ export function formHtml(kind, ctx = {}, { inline = false, editor = '', annotate
   if (!FORMS[kind]) throw new Error(`ไม่รู้จักแบบฟอร์ม ${kind}`);
   ctx = { today: todayTh(), ...ctx };
   const { f, long, title, sheets, key } = renderPages(kind, ctx);
-  const cls = [f.official ? 'official' : '', long ? 'of-long' : '', preview ? 'preview inline-pv' : '', f.land && !f.report ? 'annex' : '', f.report ? 'kr-doc' : '', kind === 'engineer' ? 'annex-p' : ''].filter(Boolean).join(' ');
+  const cls = [f.official ? 'official' : '', long ? 'of-long' : '', preview ? 'preview inline-pv' : '', (f.land && !f.report) || kind === 'pva' ? 'annex' : '', f.report && kind !== 'pva' ? 'kr-doc' : '', kind === 'engineer' ? 'annex-p' : ''].filter(Boolean).join(' ');
   const src = SRC_NOTE[ctx.src] ? `<span class="bar-src" data-src="${e(ctx.src)}">${e(SRC_NOTE[ctx.src])}</span>` : '';
   const fallback = inline ? `<script>if(document.body.getAttribute('data-ed')!=='1'){document.querySelector('[data-pt="print"]').onclick=function(){window.print()};document.querySelector('[data-pt="close"]').onclick=function(){window.close()};}</script>` : '';
   // รายงานประจำสัปดาห์: เลือกสัปดาห์ที่ในแถบด้านบน (ดึงข้อมูลสัปดาห์นั้นจากรายงานประจำวันใหม่)

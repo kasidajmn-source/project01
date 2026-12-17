@@ -7,7 +7,7 @@
  */
 'use strict';
 // SW BEGIN
-const VERSION = '1.0.27';
+const VERSION = '1.0.28';
 const FILES = [
   'assets/brand/brand.json',
   'assets/css/styles.css',
@@ -48,6 +48,7 @@ const FILES = [
   'assets/js/pdf.js',
   'assets/js/printhtml.js',
   'assets/js/rules.js',
+  'assets/js/sheetimg.js',
   'assets/js/sign.js',
   'assets/js/store.js',
   'assets/js/theme-init.js',
@@ -67,6 +68,7 @@ const FILES = [
   'assets/js/views/meetings.js',
   'assets/js/views/myaccess.js',
   'assets/js/views/present.js',
+  'assets/js/views/profile.js',
   'assets/js/views/project-form.js',
   'assets/js/views/project.js',
   'assets/js/views/projects.js',

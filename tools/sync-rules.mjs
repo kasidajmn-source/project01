@@ -11,14 +11,16 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const gsPath = join(root, 'backend/Code.gs');
 const rules = readFileSync(join(root, 'assets/js/rules.js'), 'utf8').trimEnd();
 
-/** calc.js (ES module) → IIFE ที่ไม่ประกาศชื่อซ้ำกับฟังก์ชันใน Code.gs */
-function calcBlock() {
-  const src = readFileSync(join(root, 'assets/js/calc.js'), 'utf8').trimEnd();
-  if (/^\s*import\s/m.test(src)) throw new Error('calc.js ต้องไม่ import ไฟล์อื่น');
+/** ES module → IIFE ที่ไม่ประกาศชื่อซ้ำกับฟังก์ชันใน Code.gs (calc.js → PTCalc · 1.0.28 sheetimg.js → PTSheet) */
+function moduleBlock(file, name) {
+  const src = readFileSync(join(root, file), 'utf8').trimEnd();
+  if (/^\s*import\s/m.test(src)) throw new Error(`${file} ต้องไม่ import ไฟล์อื่น`);
   const names = [...src.matchAll(/^export (?:function|const) (\w+)/gm)].map((m) => m[1]);
   const body = src.replace(/^export /gm, '');
-  return `var PTCalc = (function () {\n${body}\n\nreturn { ${names.map((n) => `${n}: ${n}`).join(', ')} };\n})();`;
+  return `var ${name} = (function () {\n${body}\n\nreturn { ${names.map((n) => `${n}: ${n}`).join(', ')} };\n})();`;
 }
+const calcBlock = () => moduleBlock('assets/js/calc.js', 'PTCalc');
+const sheetBlock = () => moduleBlock('assets/js/sheetimg.js', 'PTSheet');
 
 function section(gs, tag, content, check) {
   const begin = gs.search(new RegExp(`^// =+ ${tag} BEGIN.*$`, 'm'));
@@ -54,8 +56,11 @@ const a = section(gs, 'RULES', rules, check);
 gs = a.gs;
 const b = section(gs, 'CALC', calcBlock(), check);
 gs = b.gs;
+const c = section(gs, 'SHEETIMG', sheetBlock(), check);
+gs = c.gs;
 if (check) {
   if (!swSame) { console.error('รายการไฟล์/เวอร์ชันใน sw.js ไม่ตรงกับไฟล์ของแอป — รัน node tools/sync-rules.mjs'); process.exit(1); }
+  if (!c.same) { console.error('Code.gs ยังไม่ตรงกับ sheetimg.js — รัน node tools/sync-rules.mjs'); process.exit(1); }
   if (a.same && b.same) { console.log('Code.gs มีกฎและการคำนวณตรงกับ rules.js / calc.js · sw.js มีรายการไฟล์ครบ'); process.exit(0); }
   console.error(`Code.gs ยังไม่ตรงกับ ${[!a.same && 'rules.js', !b.same && 'calc.js'].filter(Boolean).join(' และ ')} — รัน node tools/sync-rules.mjs`);
   process.exit(1);
