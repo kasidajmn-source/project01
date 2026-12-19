@@ -279,8 +279,8 @@ function editDialog(ctx, f, cats) {
   });
 }
 
-async function downloadFile(f) {
-  const u = await store.fileUrls(f);
+async function downloadFile(f, pre = null) {
+  const u = pre || await store.fileUrls(f);
   if (!u) { toast('ไม่พบไฟล์ในเครื่องนี้', 'bad'); return; }
   if (f.mime === 'link') { if (safeUrl(u.open)) window.open(safeUrl(u.open), '_blank', 'noopener'); else toast('ลิงก์นี้ไม่ปลอดภัย — เปิดได้เฉพาะลิงก์ http(s)', 'bad'); return; }
   if (!safeUrl(u.download, { blob: true })) { toast('ลิงก์ไฟล์ไม่ถูกต้อง', 'bad'); return; }
@@ -291,8 +291,9 @@ async function downloadFile(f) {
   if (u.local) setTimeout(() => URL.revokeObjectURL(u.download), 4000);
 }
 
-export async function preview(f) {
-  const u = await store.fileUrls(f);
+export async function preview(f, pre = null) {
+  // pre = ลิงก์ที่ดึงมาแล้ว (1.0.29 เอกสารที่เปิดผ่านระบบ)
+  const u = pre || await store.fileUrls(f);
   if (!u) { toast('ไม่พบไฟล์ในเครื่องนี้', 'bad'); return; }
   if (f.mime === 'link') { if (safeUrl(u.open)) window.open(safeUrl(u.open), '_blank', 'noopener'); else toast('ลิงก์นี้ไม่ปลอดภัย — เปิดได้เฉพาะลิงก์ http(s)', 'bad'); return; }
   const { kind } = fileKind(f);
@@ -312,5 +313,5 @@ export async function preview(f) {
       <button class="btn btn-primary" data-dl>${icon('download')}ดาวน์โหลด</button>`,
     onClose: () => { if (u.local) setTimeout(() => URL.revokeObjectURL(u.preview), 500); },
   });
-  m.el.querySelector('[data-dl]').addEventListener('click', () => downloadFile(f));
+  m.el.querySelector('[data-dl]').addEventListener('click', () => downloadFile(f, u.local && u.blob ? { ...u, download: URL.createObjectURL(u.blob) } : null));
 }

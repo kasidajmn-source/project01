@@ -398,6 +398,8 @@ function welcome() {
   });
 }
 window.addEventListener('pt:intro', () => showIntro({ tour: true }));
+// 1.0.29 ตั้งรูป/ข้อมูลบัญชีแล้ว → หน้าที่เปิดอยู่ (แผนผังทีมงาน สรุปผู้บริหาร ฯลฯ) วาดใหม่ทันทีเมื่อไม่มีหน้าต่างค้าง/งานที่ยังไม่บันทึก
+window.addEventListener('pt:profile', () => setTimeout(() => { if (!guard.dirty && !document.querySelector('.modal-wrap, .present')) route(); }, 260));
 
 // ---------- ซิงก์อัตโนมัติเมื่อกลับมาที่แท็บ ----------
 let syncing = false;

@@ -7,7 +7,7 @@
 //   PT-F01 เปลี่ยนเป็นหนังสือขออนุมัติ + บันทึกการขออนุมัติ/ผลการตรวจสอบ · เพิ่ม PT-F07 Daily Report and Daily Request
 import { store } from './store.js';
 import { analyze, planSeries, actualSeries, cumulative, sortUpdates, weightFn, weekNo, diffDays, itemRatioFn, isAutoItem, hasPlan, num, dayToIso, contractAmount, planAt, progressAt, groupBreakdown, hasSchedule, planModeOf } from './calc.js';
-import { download } from './ui.js';
+import { download, toast } from './ui.js';
 import { APP_VERSION } from './defaults.js';
 import { splitLine, tradeLabel, allSuggestions } from './vocab.js';
 
@@ -92,21 +92,23 @@ const val = (v, w, bind = '') => (v === '' || v == null ? `<span class="fill f" 
 /** รายการแบบฟอร์ม: code, ชื่อ, ใช้เมื่อไร, ต้องมีอะไร */
 export const FORMS = {
   sub: { code: 'PT-F01', title: 'หนังสือขออนุมัติ และบันทึกการขออนุมัติ/ผลการตรวจสอบ', use: 'ผู้รับจ้างขออนุมัติวัสดุ แบบ หรือวิธีการทำงาน — หนังสือนำส่ง ตารางสิ่งที่เสนอเทียบข้อกำหนดในสัญญา และช่องพิจารณาของผู้ควบคุมงาน กรรมการ ประธานกรรมการ (พิมพ์จากเรื่องขออนุมัติได้พร้อมผลการพิจารณา)', where: 'เรื่องขออนุมัติ' },
-  material: { code: 'FM-001/QP-CMD-MS-005', short: 'FM-001', official: true, title: 'รายละเอียดผลการตรวจวัสดุก่อสร้าง', use: 'ผู้ควบคุมงานบันทึกผลการตรวจวัสดุที่นำเข้าใช้งาน เทียบขนาด/รูปแบบของตัวอย่างกับมาตรฐาน — แบบฟอร์มตามคู่มือ QP-CMD-MS-005', where: 'เรื่องขออนุมัติวัสดุ · รายงานประจำวัน', pdf: 'templates/egat/FM-001_QP-CMD-MS-005.pdf' },
-  daily: { code: 'FM-002/QP-CMD-MS-005', short: 'FM-002', official: true, title: 'บันทึกการควบคุมงานประจำวัน', use: 'รายละเอียดและปริมาณงาน ปัญหาและการแก้ไข วัสดุนำเข้า ผู้ปฏิบัติงานและเครื่องจักรทุนแรง — แบบฟอร์มตามคู่มือ QP-CMD-MS-005 (ระเบียบกระทรวงการคลังฯ พ.ศ. 2560 ข้อ 178)', where: 'รายงานประจำวัน', pdf: 'templates/egat/FM-002_QP-CMD-MS-005.pdf' },
+  material: { code: 'FM-001/QP-CMD-MS-005', short: 'FM-001', official: true, staff: true, title: 'รายละเอียดผลการตรวจวัสดุก่อสร้าง', use: 'ผู้ควบคุมงานบันทึกผลการตรวจวัสดุที่นำเข้าใช้งาน เทียบขนาด/รูปแบบของตัวอย่างกับมาตรฐาน — แบบฟอร์มตามคู่มือ QP-CMD-MS-005', where: 'เรื่องขออนุมัติวัสดุ · รายงานประจำวัน', pdf: 'templates/egat/FM-001_QP-CMD-MS-005.pdf' },
+  daily: { code: 'FM-002/QP-CMD-MS-005', short: 'FM-002', official: true, staff: true, title: 'บันทึกการควบคุมงานประจำวัน', use: 'รายละเอียดและปริมาณงาน ปัญหาและการแก้ไข วัสดุนำเข้า ผู้ปฏิบัติงานและเครื่องจักรทุนแรง — แบบฟอร์มตามคู่มือ QP-CMD-MS-005 (ระเบียบกระทรวงการคลังฯ พ.ศ. 2560 ข้อ 178)', where: 'รายงานประจำวัน', pdf: 'templates/egat/FM-002_QP-CMD-MS-005.pdf' },
   cdaily: { code: 'PT-F07', title: 'Daily Report and Daily Request (ผู้รับจ้าง)', use: 'ผู้รับจ้างรายงานงานที่ทำได้และขอทำงานวันถัดไป พร้อมความคืบหน้าตาม BOQ คนงาน เครื่องจักร และภาพประกอบการทำงาน', where: 'รายงานประจำวัน' },
-  weekly: { code: 'PT-F03', title: 'รายงานผลการปฏิบัติงานประจำสัปดาห์', use: 'ผู้ควบคุมงานรายงานคณะกรรมการตรวจรับพัสดุทุกสัปดาห์ สรุปจากรายงานประจำวัน', where: 'รายงานประจำวัน' },
-  meeting: { code: 'PT-F04', title: 'บันทึกการประชุม', use: 'บันทึกการประชุมโครงการ พร้อมรายชื่อผู้เข้าร่วมและงานที่มอบหมาย', where: 'การประชุม' },
+  weekly: { code: 'PT-F03', staff: true, title: 'รายงานประจำสัปดาห์', use: 'บันทึกผู้ควบคุมงานถึงคณะกรรมการตรวจรับ: ตาราง % งานเทียบแผน สรุปความคืบหน้า ปัญหาอุปสรรค/วิธีแก้ไข การดำเนินงานรายวัน ลงนาม แผ่น S-Curve (แนวนอน) และรูปดำเนินงาน — ดึงจากรายงานประจำวัน', where: 'รายงานประจำวัน' },
+  meeting: { code: 'PT-F04', staff: true, title: 'บันทึกการประชุม', use: 'บันทึกการประชุมโครงการ พร้อมรายชื่อผู้เข้าร่วมและงานที่มอบหมาย', where: 'การประชุม' },
   plan: { code: 'F-04-03-07', annex: true, land: true, editor: true, title: 'ตารางแผนงานก่อสร้าง', use: 'ผู้รับจ้างเสนอแผนงานก่อสร้างรายเดือน ร้อยละของงานแต่ละหมวด ราคางานและผลงานที่คาดหมายแต่ละเดือน (S-Curve) — ข้อมูลจากโครงการและ BOQ', where: 'เรื่องขออนุมัติแผนงาน' },
   safety: { code: 'F-04-03-08', annex: true, land: true, editor: true, title: 'ตารางแผนงานความปลอดภัยงานก่อสร้าง', use: 'ผู้รับจ้างเสนอแผนงานความปลอดภัยรายเดือน และมอบอำนาจเจ้าหน้าที่ความปลอดภัย (จป.) ประจำสถานที่ก่อสร้าง', where: 'เรื่องขออนุมัติแผนงาน' },
   pay: { code: 'F-04-03-09', annex: true, land: true, editor: true, title: 'ใบส่งงวดงาน (แผนการเบิกจ่าย)', use: 'ผู้รับจ้างส่งงวดงาน — ตารางงวดงานตามสัญญา ร้อยละของงาน/การเบิก ราคาต่องวด ยอดสะสม ผลงานครั้งนี้ และส่วนของคณะกรรมการตรวจรับ', where: 'ส่งมอบ/ตรวจรับงวดงาน' },
   engineer: { code: 'ผนวก ซ-5', short: 'วิศวกร/สถาปนิก', annex: true, title: 'หนังสือรับรองการเป็นวิศวกร/สถาปนิก', use: 'วิศวกร/สถาปนิกของผู้รับจ้างรับรองการควบคุมงานตลอดสัญญา — แนบกับเรื่องขออนุมัติวิศวกร/สถาปนิก พร้อมสำเนาใบอนุญาต', where: 'เรื่องขออนุมัติ (บุคลากร)' },
   sign: { code: 'ป้ายโครงการ', short: 'ป้าย', annex: true, maker: true, title: 'ป้ายแสดงรายละเอียดงานก่อสร้าง', use: 'ไฟล์ป้ายขนาดจริง (PDF/PNG) พื้นน้ำเงิน ตัวอักษรขาว ขนาดตามราคางาน — ข้อมูลจากโครงการ ส่งร้านทำป้ายได้เลย', where: 'เริ่มงาน' },
-  instruction: { code: 'PT-F06', title: 'ใบสั่งการ / ข้อแนะนำของผู้ควบคุมงาน', use: 'แจ้งข้อสั่งการหรือข้อแนะนำเป็นลายลักษณ์อักษรต่อผู้รับจ้าง พร้อมช่องรับทราบ', where: 'รายงานประจำวัน' },
+  instruction: { code: 'PT-F06', staff: true, title: 'ใบสั่งการ / ข้อแนะนำของผู้ควบคุมงาน', use: 'บันทึกแจ้งข้อสั่งการหรือข้อแนะนำเป็นลายลักษณ์อักษรต่อผู้รับจ้าง (หัวบันทึก จาก/เรียน/เรื่อง/วันที่) พร้อมช่องรับทราบ', where: 'รายงานประจำวัน' },
+  // 1.0.29 หนังสือแจ้งให้เร่งรัดการดำเนินงาน — ใช้ได้ทุกงาน (ข้อมูลโครงการ ผลงานเทียบแผน ณ วันที่ กรอกให้อัตโนมัติ แก้ได้ทุกช่อง)
+  accel: { code: 'PT-F10', short: 'เร่งรัดงาน', staff: true, title: 'หนังสือแจ้งให้เร่งรัดการดำเนินงาน', use: 'ผู้ควบคุมงานแจ้งผู้รับจ้างให้เร่งรัดงานที่ล่าช้า — หัวบันทึก อ้างถึงสัญญา สำเนาถึงคณะกรรมการ ผลงานเทียบแผน ณ วันที่ หมวดงานที่ช้า และช่องรับทราบของผู้รับจ้าง', where: 'รายงานประจำวัน · ทุกงาน' },
   // 1.0.18 ข้อมูลภายใน — เปิดได้จากแท็บค่า K เท่านั้น (ไม่แสดงในหน้าแบบฟอร์ม)
   // 1.0.26 ตารางแผนงานเทียบผลงาน + S-Curve (ไม่มีช่องลงนาม) — เปิดจาก BOQ › แผนงาน และลิงก์ในอีเมลรายงานประจำสัปดาห์
-  pva: { code: 'PT-F09', short: 'แผนเทียบผลงาน', internal: true, report: true, land: true, title: 'ตารางแผนงานเทียบผลงาน (S-Curve)', use: 'แผนงานและผลงานจริงของแต่ละรายการ/หมวดงาน % รายช่วงและสะสม ผลต่าง และ S-Curve ณ วันที่เลือก — ใช้ประกอบรายงาน ไม่มีช่องลงนาม', where: 'BOQ › แผนงาน' },
-  kreport: { code: 'PT-F08', short: 'ค่า K', internal: true, report: true, land: true, title: 'รายงานการคำนวณเงินชดเชยค่างานก่อสร้าง (ค่า K)', use: 'สรุปสูตร ดัชนีราคา และการคำนวณเงินเพิ่ม/เรียกคืนรายงวด ตามสัญญาแบบปรับราคาได้ — สำหรับรายงานเมื่อส่งมอบงาน', where: 'แท็บค่า K' },
+  pva: { code: 'PT-F09', short: 'แผนเทียบผลงาน', internal: true, staff: true, report: true, land: true, title: 'ตารางแผนงานเทียบผลงาน (S-Curve)', use: 'แผนงานและผลงานจริงของแต่ละรายการ/หมวดงาน % รายช่วงและสะสม ผลต่าง และ S-Curve ณ วันที่เลือก — ใช้ประกอบรายงาน ไม่มีช่องลงนาม', where: 'BOQ › แผนงาน' },
+  kreport: { code: 'PT-F08', short: 'ค่า K', internal: true, staff: true, report: true, land: true, title: 'รายงานการคำนวณเงินชดเชยค่างานก่อสร้าง (ค่า K)', use: 'สรุปสูตร ดัชนีราคา และการคำนวณเงินเพิ่ม/เรียกคืนรายงวด ตามสัญญาแบบปรับราคาได้ — สำหรับรายงานเมื่อส่งมอบงาน', where: 'แท็บค่า K' },
 };
 /** แบบฟอร์มที่ใช้ข้อมูลรายงานประจำวันของวันที่เลือก */
 export const DAILY_FORMS = ['daily', 'cdaily', 'instruction'];
@@ -189,8 +191,9 @@ function head(kind, p) {
   return `<header class="fh"><div><div class="org">${e(org)}</div><div class="small muted">${F(p ? `${p.code ? `${p.code} ` : ''}${p.name}` : '', { ph: 'โครงการ ……………………………………………', bind: 'proj' })}</div></div>
     <div class="code">แบบ ${f.code}<br>ระบบติดตามโครงการ</div></header><h1>${e(f.title)}</h1>`;
 }
+/** ท้ายกระดาษ: รหัสแบบเท่านั้น (1.0.29 ไม่พิมพ์วันเวลาที่พิมพ์และชื่อผู้พิมพ์) */
 function foot(kind) {
-  return `<footer class="ff"><span>${FORMS[kind].code} · พิมพ์เมื่อ ${e(R.thaiDateTime(new Date().toISOString()))}</span><span>${e(store.me.name || store.me.email || '')}</span></footer>`;
+  return `<footer class="ff"><span>แบบ ${FORMS[kind].code}</span></footer>`;
 }
 function projectInfo(p, extra = []) {
   const rows = [
@@ -796,6 +799,76 @@ function sCurveSvg(p, items, ups, from, to, week) {
   </svg>`;
 }
 const e2 = (t) => e(t);
+// ---------- 1.0.29 หัวบันทึก (จาก/เรื่อง/วันที่ · เรียน) แบบบันทึกข้อความของ กฟผ. ----------
+/** ผู้ลงนามของบันทึกที่ผู้ควบคุมงานออก: ผู้ใช้ (ถ้าเป็นผู้ควบคุมงาน/เจ้าของโครงการ) หรือผู้ควบคุมงานคนแรก · ตำแหน่งจากบัญชีผู้ใช้ */
+function signer(p) {
+  const me = store.me;
+  const mine = p && me?.email && (R.isOwner(p, me) || R.roleOf(p, me.email) === 'supervisor');
+  const email = mine ? R.norm(me.email) : supervisors(p)[0]?.email || '';
+  const name = mine ? (me.name || nameOf(p, email)) : email ? nameOf(p, email) : '';
+  const title = email && store.profilesOn ? store.profileOf(email)?.title || '' : '';
+  return { name: name && name !== email ? name : '', title: [title, p?.orgSection].filter(Boolean).join(' ') };
+}
+function memoHead({ from = '', subject = [], date = '', to = '' }) {
+  const org = store.settings.orgName || ORG;
+  return `<div class="mm-org">${e(org)}</div><div class="mm-kind">บันทึก</div>
+  <table class="mm-head"><tr><td class="mm-l">
+    <div class="mm-row"><span class="mm-k">จาก</span>${F(from, { ph: '……………………………………' })}</div>
+    <div class="mm-row"><span class="mm-k">เรื่อง</span>${F(subject[0] || '', { ph: '……………………………………' })}</div>
+    ${subject.slice(1).map((x) => `<div class="mm-row">${F(x)}</div>`).join('')}
+    <div class="mm-row"><span class="mm-k">วันที่</span>${FD(date, 'long', { ph: '…………………………' })}</div>
+  </td><td class="mm-r"><div class="mm-k">เรียน</div><div class="mm-to">${F(to, { ph: '……………………………………' })}</div></td></tr></table>`;
+}
+/** ช่องลงนามท้ายบันทึก (ขวา) */
+const memoSign = (lead, name, title, role) => `<div class="mm-sign">
+  ${lead ? `<div class="mm-lead">${F(lead)}</div>` : ''}
+  <div class="mm-sgl"><span>ลงชื่อ</span>${SG('sg-in')}</div>
+  <div>(${F(name, { cls: 'nm', ph: DOTS })})</div>
+  <div>${F(title, { ph: 'ตำแหน่ง ……………………' })}</div>
+  <div>${F(role)}</div></div>`;
+/** ช่องรับทราบของผู้รับจ้าง (ซ้าย) */
+const memoAck = (p) => `<div class="mm-ack"><div class="mm-lead">รับทราบ</div>
+  <div class="mm-sgl"><span>ลงชื่อ</span>${SG('sg-in')}</div>
+  <div>(${F(contractorRep(p), { cls: 'nm', ph: DOTS })})</div>
+  <div>${F(p?.contractor || '', { ph: 'ผู้รับจ้าง ……………………' })}</div>
+  <div>วันที่ ${FD('', 'slash', { ph: '……/……/……' })}</div></div>`;
+/** บรรทัดข้อความที่แก้ได้ (บรรทัดละช่อง) — n = จำนวนบรรทัดขั้นต่ำ */
+const mmLines = (vals, n = 1, ph = '-') => pad(vals, n, '').map((v) => `<div class="mm-l f" data-f data-ph="${e(ph)}">${e(v)}</div>`).join('');
+const mmList = (vals, n = 1) => `<ol class="mm-list">${pad(vals, n, '').map((v) => `<li><div class="mm-l f" data-f>${e(v)}</div></li>`).join('')}</ol>`;
+const pct2 = (v) => (Math.abs(v) < 0.005 ? '-' : (Math.round(v * 100) / 100).toFixed(2));
+const contractDays = (p) => (p?.startDate && p?.endDate ? diffDays(p.startDate, p.endDate) + 1 : 0);
+
+/** รูปจากรายงานประจำวันในช่วงวันที่ (ทุกชนิดที่ผู้ใช้เห็น) — [{ f, cap, date }] */
+export function weekPhotoList(p, from, to) {
+  if (!p) return [];
+  const seen = new Set();
+  const out = [];
+  store.dailyOf(p.id).filter((d) => d.date >= from && d.date <= to).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : R.dailyKind(a) ? 1 : -1)).forEach((d) => {
+    for (const [, f] of dailyPhotos(d)) {
+      if (seen.has(f.id)) continue;
+      seen.add(f.id);
+      out.push({ f, cap: d.captions?.[f.id] || '', date: d.date });
+    }
+  });
+  return out;
+}
+/** หน้ารูปดำเนินงาน หน้าละ 2 รูป (แบบตัวอย่างรายงานประจำสัปดาห์) */
+function photoPages2(list, title) {
+  const n = Math.max(2, Math.ceil(list.length / 2) * 2);
+  const pages = [];
+  for (let s0 = 0; s0 < n; s0 += 2) {
+    const cell = (i) => `<div class="ph2-cell ph-cell" data-photo="${i}"><span class="ph-hint">คลิกเพื่อเลือกรูป หรือลากรูปมาวาง</span><button type="button" class="ph-x" aria-label="เอารูปออก">×</button><button type="button" class="ph-mk" aria-label="มาร์ค/โน้ตบนรูป">มาร์ค</button></div>
+      <div class="ph2-cap f" data-f data-sug="cap">${e(list[i] ? (list[i].cap || `วันที่ ${fmtDate(list[i].date, 'long')}`) : '')}</div>`;
+    pages.push({ cls: 'ph2', html: `${s0 === 0 ? `<div class="ph2-t">${e(title)}</div>` : ''}${cell(s0)}${cell(s0 + 1)}` });
+  }
+  return pages;
+}
+
+/**
+ * PT-F03 รายงานประจำสัปดาห์ (1.0.29 ตามแบบบันทึกของผู้ควบคุมงาน):
+ * หัวบันทึก → บทนำ → ตาราง % งานเทียบแผน (หมวด/หมวดย่อย) → สรุป → ปัญหาอุปสรรค/วิธีแก้ไข → หมายเหตุ → การดำเนินงานรายวัน
+ * → ลงนามผู้ทำ → แผ่น S-Curve (กระดาษแนวนอน) → รูปดำเนินงาน
+ */
 function formWeekly({ p, to, today, week }) {
   const t0 = to || today || todayTh();
   const wk = week || (p?.startDate ? weekNo(p, t0) : null);
@@ -803,87 +876,99 @@ function formWeekly({ p, to, today, week }) {
   const from = rng.from;
   to = rng.to;
   const days = [];
-  for (let d = from; d <= to; d = R.addDaysIso(d, 1)) days.push(d);
+  for (let d0 = from; d0 <= to; d0 = R.addDaysIso(d0, 1)) days.push(d0);
   const dys = p ? store.dailyOf(p.id) : [];
   const items = p ? store.boqOf(p.id) : [];
   const ups = p ? sortUpdates(store.updatesOf(p.id)) : [];
   const att = p ? store.attendanceOf(p.id) : null;
-  const a = p ? analyze(p, items, ups, store.settings, to, att) : null;
-  const prev = p ? analyze(p, items, ups, store.settings, R.addDaysIso(from, -1), att) : null;
+  // ผลงาน/แผน "ถึงปัจจุบัน": สัปดาห์ที่ยังไม่จบใช้วันนี้ · สัปดาห์ที่ผ่านแล้วใช้วันสุดท้ายของสัปดาห์
+  const asOf = today && today < to ? (today < from ? from : today) : to;
+  const a = p ? analyze(p, items, ups, store.settings, asOf, att) : null;
   const subs = p ? store.subsOf(p.id) : [];
   const inWeek = (iso) => String(iso || '').slice(0, 10) >= from && String(iso || '').slice(0, 10) <= to;
   const weekDys = dys.filter((x) => inWeek(x.date));
   const issues = [
     ...ups.filter((u) => inWeek(u.date) && u.issues).map((u) => `${d(u.date)}: ${u.issues}`),
     ...weekDys.filter((x) => x.stoppage?.stopped).map((x) => `${d(x.date)}: หยุดงาน${x.stoppage.hours ? ` ${x.stoppage.hours} ชม.` : ''}${x.stoppage.reason ? ` — ${x.stoppage.reason}` : ''}`),
-    ...weekDys.filter((x) => R.dailyKind(x) === '' && String(x.safety || '').trim()).map((x) => `${d(x.date)}: ความปลอดภัย — ${x.safety}`), // 1.0.25 เหมือนอีเมลรายงาน
+    ...weekDys.filter((x) => R.dailyKind(x) === '' && String(x.safety || '').trim()).map((x) => `${d(x.date)}: ความปลอดภัย — ${x.safety}`),
   ];
-  const pend = subs.filter((s) => s.status === 'pending');
-  const closed = subs.filter((s) => s.status !== 'pending' && inWeek(s.closedAt));
-  // ปริมาณ BOQ: สะสมถึงก่อนสัปดาห์ / ในสัปดาห์ / สะสมถึงสิ้นสัปดาห์
+  const pend = subs.filter((x) => x.status === 'pending');
+  // ตาราง % งาน: หมวด (และหมวดย่อยตามชื่อหมวด "หมวด › หมวดย่อย") — น้ำหนัก · ทำได้ในสัปดาห์ · แล้วเสร็จสะสม (ร้อยละของงานทั้งหมด)
   const cumPrev = cumulative(ups.filter((u) => u.date && u.date < from));
-  const cumTo = cumulative(ups.filter((u) => u.date && u.date <= to));
+  const cumTo = cumulative(ups.filter((u) => u.date && u.date <= asOf));
   const wf = p ? weightFn(p, items) : () => 0;
-  const tw = items.reduce((s, it) => s + (+wf(it) || 0), 0);
-  // 1.0.15 รายการค่าที่พัก/ค่าเดินทาง คิดตามการเข้างาน ณ ต้นและสิ้นสัปดาห์
+  const tw = items.reduce((s0, it) => s0 + (+wf(it) || 0), 0);
   const rPrev = p ? itemRatioFn(p, items, cumPrev, att, R.addDaysIso(from, -1)) : () => 0;
-  const rTo = p ? itemRatioFn(p, items, cumTo, att, to) : () => 0;
-  const pctOf = (x) => `${(x * 100).toFixed(2)}%`;
-  const groups = [];
+  const rTo = p ? itemRatioFn(p, items, cumTo, att, asOf) : () => 0;
+  const tops = [];
   items.forEach((it) => {
-    const g = String(it.group || 'ไม่ระบุหมวด').split(' › ')[0];
-    let o = groups.find((x) => x.g === g);
-    if (!o) { o = { g, w: 0, pre: 0, now: 0 }; groups.push(o); }
+    const parts = String(it.group || 'ไม่ระบุหมวด').split(' › ');
+    const g = parts[0], sg = parts[1] || '';
+    let o = tops.find((x) => x.g === g);
+    if (!o) { o = { g, w: 0, pre: 0, now: 0, subs: [] }; tops.push(o); }
     const w = +wf(it) || 0;
-    o.w += w;
-    o.pre += w * rPrev(it);
-    o.now += w * rTo(it);
+    const add = (x) => { x.w += w; x.pre += w * rPrev(it); x.now += w * rTo(it); };
+    add(o);
+    let so = o.subs.find((x) => x.g === sg);
+    if (!so) { so = { g: sg, w: 0, pre: 0, now: 0 }; o.subs.push(so); }
+    add(so);
   });
-  const groupRows = groups.map((o) => `<tr><td>${e(o.g)}</td><td class="r">${tw ? pctOf(o.w / tw) : ''}</td><td class="r">${o.w ? pctOf(o.pre / o.w) : ''}</td><td class="r">${o.w ? pctOf((o.now - o.pre) / o.w) : ''}</td><td class="r"><b>${o.w ? pctOf(o.now / o.w) : ''}</b></td><td class="r">${tw ? pctOf(o.now / tw) : ''}</td></tr>`).join('');
-  const moved = items.filter((it) => Math.abs((cumTo[it.id] || 0) - (cumPrev[it.id] || 0)) > 1e-9 || (isAutoItem(it) && rTo(it) - rPrev(it) > 1e-9));
-  const showItems = moved.length ? moved : [];
-  const itemRows = showItems.map((it) => {
-    const q = +it.qty || 0;
-    const auto = isAutoItem(it) && !['manual', 'time'].includes(p.progressMethod);
-    const c = auto ? Math.max(cumTo[it.id] || 0, rTo(it) * q) : (cumTo[it.id] || 0);
-    const wkq = c - (auto ? Math.max(cumPrev[it.id] || 0, rPrev(it) * q) : (cumPrev[it.id] || 0));
-    return `<tr><td>${e(`${it.no ? `${it.no} ` : ''}${it.desc}`)}</td><td class="r">${e(qtyTxt(q))}</td><td class="c">${e(it.unit || '')}</td><td class="r">${e(qtyTxt(wkq))}</td><td class="r">${e(qtyTxt(c))}</td><td class="r">${q > 0 ? pctOf(c / q) : ''}</td></tr>`;
+  const P = (v) => (tw ? (v / tw) * 100 : 0);
+  const vcell = (v) => { const t = pct2(v); return `<td class="v${t === '-' ? '' : ' red'}">${t}</td>`; };
+  const trow = (no, name, o, cls = '') => `<tr${cls ? ` class="${cls}"` : ''}><td class="c">${e(no)}</td><td>${e(name)}</td>${o ? `<td class="c">${P(o.w).toFixed(2)}%</td>${vcell(P(o.now - o.pre))}${vcell(P(o.now))}` : '<td></td><td class="v">-</td><td class="v">-</td>'}</tr>`;
+  const tbody = tops.map((o, i) => {
+    const named = o.subs.filter((x) => x.g);
+    if (!named.length) return trow(`${i + 1}.`, o.g, o, 'grp');
+    const rest = o.subs.find((x) => !x.g);
+    return trow(`${i + 1}.`, o.g, null, 'grp') + [...named, ...(rest ? [{ ...rest, g: 'รายการอื่นในหมวด' }] : [])].map((x, j) => trow('', `${i + 1}.${j + 1} ${x.g}`, x)).join('');
   }).join('');
-  const rowOf = (iso) => {
-    const x = dys.find((y) => y.date === iso);
-    const w = x ? [x.weather?.am, x.weather?.pm].map((k) => R.WEATHER[k]).filter(Boolean).join('/') : '';
-    const work = x ? linesOf(x.work).map((ln) => { const [ww, q, u] = splitLine(ln); return `${ww}${q ? ` ${q}${u ? ` ${u}` : ''}` : ''}`; }).join(' · ') : '';
-    return `<tr><td class="nowrap">${e(d(iso))}</td>${TD(w)}${TD(x ? String(R.manpowerTotal(x)) : '', 'class="r"')}${TD(work.slice(0, 240))}${TD(x?.stoppage?.stopped ? `${x.stoppage.hours ? `${x.stoppage.hours} ชม. ` : ''}${x.stoppage.reason || ''}` : '')}</tr>`;
+  const sum = tops.reduce((acc, o) => ({ pre: acc.pre + o.pre, now: acc.now + o.now }), { pre: 0, now: 0 });
+  const actual = a ? a.actual * 100 : P(sum.now);
+  const plan = a ? a.plan * 100 : 0;
+  const diff = Math.round((plan - actual) * 100) / 100;
+  // การดำเนินงานรายวัน
+  const dayLine = (iso) => {
+    const list = weekDys.filter((x) => x.date === iso).sort((x, y) => (R.dailyKind(x) ? 1 : 0) - (R.dailyKind(y) ? 1 : 0));
+    const x = list[0];
+    let txt;
+    if (!x) txt = 'ไม่มีรายงานประจำวัน';
+    else {
+      const work = list.flatMap((y) => linesOf(y.work)).map((ln) => { const [ww, q, u] = splitLine(ln); return `${ww}${q ? ` ${q}${u ? ` ${u}` : ''}` : ''}`; });
+      const uniq = [...new Set(work)];
+      txt = uniq.length ? uniq.join(' และ ') : (R.manpowerTotal(x) ? 'ดำเนินงาน (ไม่ได้ระบุรายละเอียด)' : 'ผู้รับจ้างไม่ได้เข้าดำเนินงาน');
+      const st = list.find((y) => y.stoppage?.stopped)?.stoppage;
+      if (st) txt += ` (หยุดงาน${st.hours ? ` ${st.hours} ชม.` : ''}${st.reason ? ` — ${st.reason}` : ''})`;
+    }
+    return `วันที่ ${fmtDate(iso, 'long')} ${txt}`;
   };
-  const menDays = weekDys.reduce((s, x) => s + R.manpowerTotal(x), 0);
-  return `${head('weekly', p)}
-  ${projectInfo(p, [['สัปดาห์ที่ของสัญญา', rng.week ? String(rng.week) : (a?.week ? String(a.week) : '')], ['ระหว่างวันที่', { html: `${FD(from)} – ${FD(to)}` }]])}
-  <h2>ผลงาน</h2>
-  <table class="grid small"><tr><th>ผลงานสะสมสัปดาห์ก่อน</th><th>ผลงานสัปดาห์นี้</th><th>ผลงานสะสม</th><th>แผนงานสะสม</th><th>เทียบแผน</th><th>ระยะเวลาคงเหลือ</th></tr>
-    <tr>${TD(pct(prev?.actual), 'class="c"')}${TD(a && prev ? `${((a.actual - prev.actual) * 100).toFixed(2)}%` : '', 'class="c"')}${TD(pct(a?.actual), 'class="c"')}${TD(pct(a?.plan), 'class="c"')}${TD(a ? `${((a.actual - a.plan) * 100).toFixed(2)}%` : '', 'class="c"')}${TD(a?.daysLeft != null ? (a.daysLeft >= 0 ? `${a.daysLeft} วัน` : `เกินสัญญา ${-a.daysLeft} วัน`) : '', 'class="c"')}</tr></table>
-  ${(() => { // 1.0.28 S-Curve แผ่นเดียวแบบแบบฟอร์มแผนงาน: ตารางแผนงานเทียบผลงาน + เส้น S-Curve ทับตาราง
-    const pv = p ? planVsActual(p, { today: to }) : null;
-    if (!pv || !pv.rows.length) return `<h2>S-Curve แผนงานเทียบผลงานสะสม</h2>
-  <div class="nb">${p ? sCurveSvg(p, items, ups, from, to, rng.week) : '<p class="muted small">เลือกโครงการเพื่อแสดง S-Curve</p>'}</div>`;
-    return `<h2>แผนงานเทียบผลงาน (S-Curve) <small class="muted">${pv.scheduled ? 'ตามตารางแผนงาน' : 'ยังไม่มีตารางแผนงาน — แผนเป็น S-Curve มาตรฐาน'} · ณ ${e(d(to))}</small></h2>
-  <div class="nb pva-wrap">${pvaTable(pv, { vertAt: 16, curve: true })}</div>
-  <p class="small muted">บาร์สีเทาเข้ม (บน) = ช่วงเวลาตามแผน · บาร์สีน้ำเงิน (ล่าง) = ผลงานที่ทำได้ · เส้นแดง = แผนงานสะสม · เส้นน้ำเงิน = ผลงานสะสม (สเกล 0–100% ตามความสูงของพื้นที่บาร์) · ช่องพื้นสีเหลือง = ช่วงของวันที่รายงาน</p>`;
-  })()}
-  ${groups.length ? `<h2>ผลงานตามหมวดงาน (เทียบ BOQ)</h2>
-  <table class="grid small nb"><tr><th>หมวดงาน</th><th class="r">น้ำหนัก</th><th class="r">สะสมถึงสัปดาห์ก่อน</th><th class="r">สัปดาห์นี้</th><th class="r">สะสม</th><th class="r">คิดเป็นของงานทั้งหมด</th></tr>${groupRows}
-    <tr><td><b>รวม</b></td><td class="r">100.00%</td><td class="r">${tw ? pctOf(groups.reduce((s0, o) => s0 + o.pre, 0) / tw) : ''}</td><td class="r">${tw ? pctOf(groups.reduce((s0, o) => s0 + o.now - o.pre, 0) / tw) : ''}</td><td class="r"><b>${tw ? pctOf(groups.reduce((s0, o) => s0 + o.now, 0) / tw) : ''}</b></td><td class="r">${tw ? pctOf(groups.reduce((s0, o) => s0 + o.now, 0) / tw) : ''}</td></tr></table>
-  <p class="small muted">น้ำหนักตามวิธีคิดความคืบหน้าของโครงการ (${e(({ boq_value: 'มูลค่างาน', boq_qty: 'จำนวนรายการ', boq_weight: 'น้ำหนักที่กำหนด' })[p?.progressMethod || 'boq_value'] || 'มูลค่างาน')}) · ข้อมูลจากปริมาณงานที่บันทึกในรายงานประจำวันและบันทึกความคืบหน้า</p>` : ''}
-  ${showItems.length ? `<h2>รายการ BOQ ที่มีผลงานในสัปดาห์นี้</h2>
-  <table class="grid small"><tr><th>รายการ</th><th class="r">ปริมาณตามสัญญา</th><th class="c">หน่วย</th><th class="r">สัปดาห์นี้</th><th class="r">สะสม</th><th class="r">% ของรายการ</th></tr>${itemRows}</table>` : ''}
-  <h2>สรุปรายวัน <small class="muted">จากรายงานประจำวัน ${weekDys.length}/${days.length} วัน · แรงงานรวม ${menDays.toLocaleString('th-TH')} คน-วัน</small></h2>
-  <table class="grid small"><tr><th style="width:13%">วันที่</th><th style="width:12%">อากาศ</th><th class="r" style="width:8%">คนงาน</th><th>งานที่ดำเนินการ</th><th style="width:20%">หยุดงาน</th></tr>${days.map(rowOf).join('')}</table>
-  <h2>ปัญหาและอุปสรรค</h2>${LINES(Math.max(3, issues.length), issues)}
-  <h2>เรื่องขออนุมัติ</h2>
-  <p class="small">ปิดเรื่องในสัปดาห์ ${closed.length} เรื่อง · ค้างพิจารณา ${pend.length} เรื่อง</p>
-  ${pend.length ? `<table class="grid small"><tr><th style="width:10%">เลขที่</th><th>เรื่อง</th><th style="width:28%">ขั้นตอนปัจจุบัน</th><th class="r" style="width:12%">ค้าง (วัน)</th></tr>${pend.map((s0) => `<tr><td>${e(R.subNo(s0))}</td><td>${e(s0.title)}</td><td>${e(s0.steps?.[s0.currentStep || 0]?.label || '')}</td><td class="r">${Math.floor(R.subSla(s0, p, store.settings).age)}</td></tr>`).join('')}</table>` : ''}
-  <h2>ความเห็นของผู้ควบคุมงาน</h2>${LINES(3)}
-  ${signs([sign('ผู้ควบคุมงาน', supervisors(p)[0] ? nameOf(p, supervisors(p)[0].email) : '', to), ...committee(p).slice(0, 1).map((m) => sign(`${R.seatLabel(m.seat)}ตรวจรับพัสดุ (รับทราบ)`, nameOf(p, m.email)))])}
+  const notes = pend.slice(0, 6).map((x) => `เรื่อง${x.title ? ` "${x.title}"` : ''} (${R.subNo(x)}) อยู่ระหว่าง${x.steps?.[x.currentStep || 0]?.label || 'พิจารณา'} ${Math.floor(R.subSla(x, p, store.settings).age)} วัน`);
+  const sg = signer(p);
+  const intro = p
+    ? `ตามที่มีงาน "${p.name}"${p.location ? ` ที่ ${p.location}` : ''}${p.contractor ? ` โดย ผู้รับจ้าง ${p.contractor}` : ''}${p.contractNo ? ` สัญญาเลขที่ ${p.contractNo}` : ''}${p.startDate ? ` เริ่มสัญญาวันที่ ${fmtDate(p.startDate, 'long')}` : ''}${p.endDate ? ` ถึง วันที่ ${fmtDate(p.endDate, 'long')}` : ''}${contractDays(p) ? ` รวมระยะเวลาดำเนินการ ${contractDays(p).toLocaleString('th-TH')} วัน` : ''}${+p.contractValue ? ` ราคางานก่อสร้าง ${money(p.contractValue)} บาท (รวมภาษีมูลค่าเพิ่ม)` : ''}`
+    : '';
+  const intro2 = `ขอรายงานความก้าวหน้าผลงานประจำสัปดาห์ตั้งแต่วันที่ ${fmtDate(from, 'long')} ถึง ${fmtDate(to, 'long')} โดยมีรายละเอียดดังนี้`;
+  const memo = `${memoHead({ from: `ผู้ควบคุมงาน${p?.orgSection ? ` ${p.orgSection}` : ''}`, subject: [`รายงานประจำสัปดาห์ ครั้งที่ ${wk || '…'}`, p ? `งาน${p.name}` : ''], date: today || todayTh(), to: 'คณะกรรมการตรวจรับงานจ้างฯ และผู้เกี่ยวข้อง' })}
+  <div class="mm-para f" data-f data-ph="ตามที่มีงาน …">${e(intro)}</div>
+  <div class="mm-para f" data-f>${e(intro2)}</div>
+  ${tops.length ? `<table class="wk-t"><colgroup><col style="width:8%"><col><col style="width:13%"><col style="width:15%"><col style="width:14%"></colgroup>
+    <thead><tr><th>ลำดับ<br>ที่</th><th>รายละเอียดของงาน</th><th>เปอร์เซ็นต์<br>งาน<br>(%)</th><th>เปอร์เซ็นต์<br>งานที่ทำได้<br>ในสัปดาห์</th><th>เปอร์เซ็นต์<br>ที่แล้วเสร็จ<br>(%)</th></tr></thead>
+    <tbody>${tbody}<tr class="tot"><td></td><td>รวมทุกรายการ</td><td class="c">100%</td>${vcell(P(sum.now - sum.pre))}${vcell(P(sum.now))}</tr></tbody></table>`
+    : '<p class="small muted">ยังไม่มี BOQ ของโครงการ — ใส่ BOQ เพื่อแสดงตารางเปอร์เซ็นต์งาน</p>'}
+  <div class="mm-sum"><span class="u">สรุป</span><span>-</span><div>
+    <div class="f" data-f>${e(`ผลการดำเนินงานถึงปัจจุบันประมาณ ${actual.toFixed(2)} %  แผนงานถึงปัจจุบัน ${plan.toFixed(2)} %`)}</div>
+    <div class="f${diff > 0.005 ? ' red' : ''}" data-f>${e(`ความก้าวหน้าของผลการดำเนินงาน ${diff > 0.005 ? `ช้า กว่าแผน ${diff.toFixed(2)} %` : diff < -0.005 ? `เร็ว กว่าแผน ${Math.abs(diff).toFixed(2)} %` : 'เป็นไปตามแผน'}`)}</div></div></div>
+  <div class="mm-sec"><span class="mm-h">ปัญหาอุปสรรค</span><div>${mmLines(issues.length ? issues : ['-'])}</div></div>
+  <div class="mm-sec"><span class="mm-h">วิธีแก้ไข</span><div>${mmLines(['-'])}</div></div>
+  <div class="mm-h">หมายเหตุ</div>${notes.length ? mmList(notes) : `<div style="padding-left:2.6em">${mmLines(['-'])}</div>`}
+  <div class="mm-h">การดำเนินงานในสัปดาห์ ที่ ${e(wk || '…')}</div>
+  ${mmList(days.map(dayLine))}
+  ${memoSign('จึงเรียนมาเพื่อโปรดทราบ', sg.name, sg.title, 'ผู้ควบคุมงาน')}
   ${foot('weekly')}`;
+  const pages = [{ cls: 'memo', html: memo }];
+  // แผ่น S-Curve (แบบตารางแผนงาน ไม่มีช่องลงนาม) — กระดาษแนวนอน
+  if (p?.startDate && p?.endDate) formPva({ p, date: asOf, today: asOf, level: 'group' }).forEach((pg) => pages.push({ cls: `${pg.cls} wk-land land`, html: pg.html }));
+  photoPages2(weekPhotoList(p, from, to), 'รูปดำเนินงาน').forEach((pg) => pages.push(pg));
+  return pages;
 }
 
 // ---------- F04 บันทึกการประชุม ----------
@@ -1407,7 +1492,7 @@ function kHead(p, sub) {
     <div class="kr-code">แบบ ${FORMS.kreport.code}${sub ? `<br>${e(sub)}` : ''}</div></header>`;
 }
 function kFoot(today) {
-  return `<footer class="kr-f"><span>${FORMS.kreport.code} · ${e(FORMS.kreport.title)} · จัดทำจากระบบติดตามโครงการ เมื่อ ${e(R.thaiDateTime(new Date().toISOString()))}</span><span>ดัชนีราคา: สำนักงานนโยบายและยุทธศาสตร์การค้า กระทรวงพาณิชย์ · ข้อมูล ณ ${e(fmtDate(today, 'med'))}</span></footer>`;
+  return `<footer class="kr-f"><span>${FORMS.kreport.code} · ${e(FORMS.kreport.title)}</span><span>ดัชนีราคา: สำนักงานนโยบายและยุทธศาสตร์การค้า กระทรวงพาณิชย์ · ข้อมูล ณ ${e(fmtDate(today, 'med'))}</span></footer>`;
 }
 function formKReport({ p, k, kd, today }) {
   if (!k || !kd) return '<p>ไม่มีข้อมูลค่า K — เปิดรายงานจากแท็บค่า K ของโครงการ</p>';
@@ -1631,14 +1716,44 @@ body.annex-p { --pg: portrait; }
 // ---------- F06 ใบสั่งการ ----------
 function formInstruction({ p, daily: dy, date, today }) {
   const ins = linesOf(dy?.instructions);
-  return `${head('instruction', p)}
-  ${projectInfo(p, [['เลขที่', ''], ['วันที่', { html: FD(dy?.date || date || today, 'long') }], ['ถึง', p?.contractor ? `ผู้แทนผู้รับจ้าง ${p.contractor}` : '']])}
-  <h2>เรื่อง</h2>${LINES(1)}
-  <h2>ข้อสั่งการ / ข้อแนะนำ</h2>${LINES(Math.max(8, ins.length), ins)}
-  <h2>กำหนดดำเนินการแล้วเสร็จ</h2><p>${FD('', 'long', { ph: '…………………………………………' })}</p>
-  ${signs([sign('ผู้ควบคุมงาน (ผู้สั่งการ)', dy?.createdBy || '', dy?.date || date || today), sign('ผู้แทนผู้รับจ้าง (รับทราบ)')])}
-  <h2>ผลการดำเนินการของผู้รับจ้าง</h2>${LINES(3)}
+  const day = dy?.date || date || today;
+  const sg = signer(p);
+  return `${memoHead({ from: `ผู้ควบคุมงาน${p?.orgSection ? ` ${p.orgSection}` : ''}`, subject: ['ใบสั่งการ / ข้อแนะนำของผู้ควบคุมงาน', p ? `งาน${p.name}` : ''], date: day, to: p?.contractor ? `ผู้แทนผู้รับจ้าง ${p.contractor}` : '' })}
+  <div class="mm-row"><span class="mm-k">อ้างถึง</span>${F(p?.contractNo ? `สัญญาเลขที่ ${p.contractNo}` : '', { ph: 'สัญญาเลขที่ ……………………' })}</div>
+  <div class="mm-row"><span class="mm-k">เลขที่</span>${F('', { ph: '…………' })}</div>
+  <div class="mm-h">ข้อสั่งการ / ข้อแนะนำ</div>${mmList(ins, Math.max(5, ins.length))}
+  <div class="mm-row" style="margin-top:3mm"><span class="mm-k">กำหนดดำเนินการแล้วเสร็จ</span>${FD('', 'long', { ph: '…………………………………………' })}</div>
+  <div class="mm-signs">${memoAck(p)}${memoSign('จึงแจ้งมาเพื่อดำเนินการ', sg.name || dy?.createdBy || '', sg.title, 'ผู้ควบคุมงาน (ผู้สั่งการ)')}</div>
+  <div class="mm-h">ผลการดำเนินการของผู้รับจ้าง</div>${LINES(3)}
   ${foot('instruction')}`;
+}
+
+/** 1.0.29 PT-F10 หนังสือแจ้งให้เร่งรัดการดำเนินงาน — ใช้ได้ทุกงาน */
+function formAccel({ p, today, date }) {
+  const day = date || today || todayTh();
+  const items = p ? store.boqOf(p.id) : [];
+  const ups = p ? sortUpdates(store.updatesOf(p.id)) : [];
+  const a = p?.startDate ? analyze(p, items, ups, store.settings, day, store.attendanceOf(p.id)) : null;
+  const act = a ? a.actual * 100 : null, plan = a ? a.plan * 100 : null;
+  const late = a ? Math.round((plan - act) * 100) / 100 : 0;
+  const pv = p ? planVsActual(p, { today: day }) : null;
+  const behind = (pv?.rows || []).filter((r) => r.plan != null && r.actual < r.plan - 0.05).sort((x, y) => (y.plan - y.actual) - (x.plan - x.actual)).slice(0, 5)
+    .map((r) => `${r.desc} — แผน ${(+r.plan).toFixed(2)}% ทำได้ ${(+r.actual).toFixed(2)}%`);
+  const sg = signer(p);
+  const para1 = p
+    ? `ตามที่ผู้รับจ้างได้ทำสัญญากับ${store.settings.orgName || ORG}${p.contractNo ? ` สัญญาเลขที่ ${p.contractNo}` : ''} เพื่อดำเนินงาน${p.name}${p.location ? ` ${p.location}` : ''}${p.startDate ? ` เริ่มสัญญาวันที่ ${fmtDate(p.startDate, 'long')}` : ''}${p.endDate ? ` สิ้นสุดสัญญาวันที่ ${fmtDate(p.endDate, 'long')}` : ''} ซึ่งปัจจุบัน วันที่ ${fmtDate(day, 'long')}${a ? ` ผลการดำเนินงานถึงปัจจุบันประมาณ ${act.toFixed(2)}% แผนงานถึงปัจจุบัน ${plan.toFixed(2)}%${late > 0.005 ? ` ล่าช้ากว่าแผน ${late.toFixed(2)}%` : ''}` : ''} ซึ่งอาจส่งผลกระทบต่อการส่งมอบงานให้แล้วเสร็จตามกำหนดในสัญญา`
+    : '';
+  const para2 = `ดังนั้น เพื่อให้การดำเนินงานเป็นไปตามเงื่อนไขสัญญา และ ${store.settings.orgName ? store.settings.orgName : 'กฟผ.'} สามารถใช้งานได้ตามวัตถุประสงค์ จึงขอให้ผู้รับจ้างเร่งรัดการดำเนินงานในส่วนที่ล่าช้า และปรับแผนการทำงานเพื่อให้แล้วเสร็จตามกำหนดในสัญญา`;
+  return `${memoHead({ from: `ผู้ควบคุมงาน${p?.orgSection ? ` ${p.orgSection}` : ''}`, subject: ['แจ้งให้เร่งรัดการดำเนินงานก่อสร้าง ครั้งที่ 1'], date: day, to: p?.contractor ? `กรรมการผู้จัดการ ${p.contractor}` : '' })}
+  <div class="mm-row"><span class="mm-k">อ้างถึง</span>${F(p?.contractNo ? `สัญญาเลขที่ ${p.contractNo}` : '', { ph: 'สัญญา/ใบสั่งจ้างเลขที่ ……………………' })}</div>
+  <div class="mm-row"><span class="mm-k">สำเนาถึง</span>${F('คณะกรรมการตรวจรับงานจ้าง')}</div>
+  <div class="mm-para f" data-f data-ph="ตามที่ผู้รับจ้างได้ทำสัญญา …" style="margin-top:4mm">${e(para1)}</div>
+  ${behind.length ? `<div class="mm-para f" data-f>${e('งานที่ล่าช้ากว่าแผน ได้แก่')}</div>${mmList(behind)}` : ''}
+  <div class="mm-para f" data-f>${e(para2)}</div>
+  <div class="mm-lead2 f" data-f>${e('จึงเรียนมาเพื่อโปรดทราบ และขอให้รีบดำเนินการ')}</div>
+  ${memoSign('', sg.name, sg.title, 'ผู้ควบคุมงาน')}
+  ${memoAck(p)}
+  ${foot('accel')}`;
 }
 
 function formDailyAll(ctx) {
@@ -1679,7 +1794,7 @@ function formPva(ctx) {
     <td>${lf('สัญญาเลขที่', h.contractNo)}<div class="lf"><span>ราคางาน</span><span class="dl f${h.contractValue ? ' has' : ''}">${e(moneyOr(h.contractValue))}</span><span>บาท</span></div></td>
     <td>${lfd('เริ่มสัญญาวันที่', h.startDate)}${lfd('สิ้นสุดสัญญาวันที่', h.endDate)}</td>
     <td>${lf('ผู้รับจ้าง', h.contractor)}<div class="lf"><span>ผลงาน ณ วันที่</span><span class="dl has">แผน <b>${f2(x?.plan)}</b> · จริง <b class="pvx-act">${f2(x?.actual)}</b>${diff == null ? '' : ` · <b class="${diff < -0.005 ? 'pvx-bad' : 'pvx-ok'}">${diff > 0 ? '+' : ''}${diff.toFixed(2)}%</b>`}</span></div></td></tr></table>`;
-  const foot = `<div class="an-foot pvx-foot"><span>${FORMS.pva.code} · ${e(FORMS.pva.title)} · จัดทำจากระบบติดตามโครงการ เมื่อ ${e(R.thaiDateTime(new Date().toISOString()))}</span><span>เอกสารประกอบรายงาน — ไม่มีช่องลงนาม</span></div>`;
+  const foot = `<div class="an-foot pvx-foot"><span>${FORMS.pva.code} · ${e(FORMS.pva.title)}</span><span>เอกสารประกอบรายงาน — ไม่มีช่องลงนาม</span></div>`;
   if (!x) return [{ cls: 'pvx', html: `${top(null)}${head}<p>ใส่วันเริ่ม/สิ้นสุดสัญญาที่ตั้งค่าโครงการก่อน จึงจะสร้างตารางแผนงานเทียบผลงานได้</p>${foot}` }];
   const { months, cols, spans } = x;
   const nc = Math.max(1, cols.length);
@@ -1749,37 +1864,61 @@ const PVA_PRINT_CSS = `
 .pv .pv-info td b.pv-act { color: #1D4F91; } .pv .is-bad { color: #B42318; } .pv .is-ok { color: #1E6B43; }
 .pv .kr-f { margin-top: auto; display: flex; justify-content: space-between; gap: 8mm; font-size: 9px; color: #555; border-top: 1px solid #C9CED6; padding-top: 1.5mm; }
 `;
-const BUILD = { pva: formPva, sub: formSub, material: formMaterial, daily: formDailyAll, cdaily: formCDaily, weekly: formWeekly, meeting: formMeeting, instruction: formInstruction,
+const BUILD = { pva: formPva, sub: formSub, material: formMaterial, daily: formDailyAll, cdaily: formCDaily, weekly: formWeekly, meeting: formMeeting, instruction: formInstruction, accel: formAccel,
   plan: formPlan, safety: formSafety, pay: formPay, engineer: formEngineer, kreport: formKReport };
-const PVA_CSS = `
-/* 1.0.24 ตารางแผนงานเทียบผลงาน (รายงานประจำสัปดาห์) */
-.pva-wrap { margin: 1mm 0 1.5mm; }
-table.pva { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 9px; }
-table.pva th, table.pva td { border: 1px solid #000; padding: 0 1px; height: 4.6mm; line-height: 1.1; }
-table.pva thead th { font-weight: 700; text-align: center; font-size: 8.5px; }
-table.pva col.pva-k-no { width: 5mm; } table.pva col.pva-k-desc { width: 34mm; } table.pva col.pva-k-w { width: 10mm; } table.pva col.pva-k-s { width: 10mm; }
-table.pva td.pva-desc { text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-table.pva td.c { text-align: center; } table.pva td.r { text-align: right; padding-right: 1mm; }
-table.pva td.pva-c { position: relative; padding: 0; height: 5.2mm; border-top-color: #bbb; border-bottom-color: #bbb; }
-table.pva .pva-mend { border-right: 1px solid #000; }
-table.pva td.pva-c, table.pva td.pva-v { border-left-color: #ccc; border-right-color: #ccc; }
-table.pva td.pva-mend { border-right-color: #000; }
-table.pva .pva-now { background: #FFF6D6; }
-table.pva .pva-ov { position: absolute; left: 0; top: 0; z-index: 2; pointer-events: none; }
-table.pva svg.pva-curve { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
-table.pva .pva-ov b { position: absolute; left: .5mm; transform: translateY(-50%); font-size: 6.5px; font-weight: 400; color: #666; line-height: 1; }
-table.pva.has-curve i.pva-pb { top: calc(50% - 2.1mm); } table.pva.has-curve i.pva-ab { top: calc(50% + .3mm); bottom: auto; }
-table.pva.has-curve tbody td.pva-c { height: max(6.2mm, calc(64mm / var(--nr, 8))); } /* รายการน้อย → แถวสูงขึ้น เส้น S-Curve ไม่แบน */
-table.pva i.pva-pb { position: absolute; top: .6mm; height: 1.8mm; background: #3A3F4A; }
-table.pva i.pva-ab { position: absolute; bottom: .6mm; height: 1.6mm; background: #1D4F91; }
-table.pva td.pva-fl { text-align: right; font-weight: 600; font-size: 8.5px; white-space: nowrap; }
-table.pva td.pva-v { text-align: center; padding: 0; font-size: 7.5px; overflow: hidden; }
-table.pva td.pva-v.is-v { height: 8mm; }
-table.pva td.pva-v.is-v span { display: inline-block; writing-mode: vertical-rl; transform: rotate(180deg); font-size: 7px; line-height: 1; white-space: nowrap; }
-table.pva tr.pva-plan td.pva-v { font-weight: 700; } table.pva tr.pva-act td.pva-v { color: #1D4F91; font-weight: 700; }
-table.pva td.is-bad { color: #B42318; } table.pva td.is-ok { color: #1E6B43; }
+// 1.0.29 บันทึก (หัวบันทึก จาก/เรียน/เรื่อง/วันที่) — PT-F03 PT-F06 PT-F10
+const MEMO_CSS = `
+.sheet.memo { padding: 15mm 17mm 14mm 22mm; font-size: 15px; line-height: 1.6; }
+.mm-org { text-align: center; font-weight: 700; font-size: 17.5px; }
+.mm-kind { text-align: center; text-decoration: underline; font-weight: 600; margin: 1mm 0 2mm; }
+table.mm-head { width: 100%; border-collapse: collapse; border-bottom: 2px solid #000; margin-bottom: 5mm; }
+table.mm-head td { vertical-align: top; padding: 0 3mm 2.5mm 0; }
+table.mm-head td.mm-r { width: 46%; border-left: 1px solid #000; padding-left: 4mm; }
+.mm-row { display: flex; gap: 2mm; align-items: baseline; }
+.mm-row > .f, .mm-row > .fd { flex: 1; min-width: 0; }
+.mm-k { font-weight: 700; flex: none; }
+.mm-to { padding-left: 2.6em; margin-top: 2mm; }
+.mm-para { text-indent: 2.6em; margin: 0 0 2mm; text-align: left; min-height: 1.6em; }
+.mm-lead2 { margin: 5mm 0 0 2.6em; }
+table.wk-t { width: 94%; margin: 3mm auto 4mm; border-collapse: collapse; table-layout: fixed; font-size: 13.5px; line-height: 1.35; page-break-inside: auto; }
+table.wk-t th, table.wk-t td { border: 1px solid #000; padding: 1.2mm 2mm; vertical-align: middle; }
+table.wk-t th { font-weight: 700; text-align: center; }
+table.wk-t tr { page-break-inside: avoid; }
+table.wk-t td.c, table.wk-t td.v { text-align: center; }
+table.wk-t td.v.red, .mm-sum .red { color: #C00000; }
+table.wk-t tr.grp td:nth-child(2), table.wk-t tr.tot td { font-weight: 700; }
+.mm-sum { display: grid; grid-template-columns: auto auto 1fr; gap: 0 4mm; font-weight: 700; font-size: 16px; margin: 4mm 0 5mm; }
+.mm-h { font-weight: 700; text-decoration: underline; margin: 4mm 0 1mm; }
+.mm-sec { display: grid; grid-template-columns: 8.5em 1fr; gap: 3mm; align-items: baseline; margin: 2mm 0; }
+.mm-sec .mm-h { margin: 0; }
+ol.mm-list { margin: 1mm 0 0 2.2em; padding-left: 1.4em; }
+ol.mm-list li { margin-bottom: .6mm; }
+.mm-l { min-height: 1.55em; }
+.mm-signs { display: flex; justify-content: space-between; gap: 8mm; align-items: flex-start; }
+.mm-sign { margin: 8mm 0 0 auto; width: 52%; text-align: center; line-height: 2; page-break-inside: avoid; }
+.mm-signs .mm-sign { margin-left: 0; }
+.mm-ack { margin: 8mm 0 0; width: 44%; text-align: center; line-height: 2; page-break-inside: avoid; }
+.mm-sgl { display: flex; gap: 2mm; align-items: flex-end; justify-content: center; padding: 0 6mm; }
+.mm-sgl .sg.sg-in { height: 1.5em; }
+.mm-lead { margin-bottom: 3mm; }
+.sheet.memo footer.ff { border-top: 0; justify-content: flex-end; color: #777; }
+@media print { .sheet.memo { padding: 0 4mm 0 8mm; } }
 `;
-const EXTRA_CSS = { pva: ANNEX_CSS + PVX_CSS, weekly: PVA_CSS, kreport: K_CSS, sub: SUB_CSS, cdaily: CDAILY_CSS + PHOTO_CSS, daily: PHOTO_CSS, plan: ANNEX_CSS, safety: ANNEX_CSS, pay: ANNEX_CSS, engineer: ANNEX_CSS.replace(/@page \{[^}]*\}/, '@page { size: A4; margin: 0; }') };
+// แผ่น S-Curve แนวนอนในรายงานประจำสัปดาห์ (หน้าอื่นแนวตั้ง) — ใช้ @page ชื่อ wkland
+const WK_LAND_CSS = ANNEX_CSS.replace(/@page \{[^}]*\}/, '@page wkland { size: A4 landscape; margin: 0; }').split('body.annex .sheet').join('.sheet.wk-land') + `
+.sheet.wk-land { page: wkland; }
+@media print { .sheet.wk-land { break-before: page; } }
+`;
+const PHOTO2_CSS = `
+.sheet.ph2 { padding: 14mm 18mm; font-size: 14.5px; }
+.ph2-t { text-align: center; font-weight: 700; text-decoration: underline; font-size: 16px; margin-bottom: 4mm; }
+.ph2-cell { position: relative; width: 78%; height: 108mm; margin: 0 auto; display: flex; align-items: center; justify-content: center; cursor: pointer; }
+.ph2-cell img { max-width: 100%; max-height: 108mm; object-fit: contain; display: block; }
+.ph2-cell:not(.has-img) { border: 1px dashed #9AA4B2; }
+.ph2-cap { text-align: center; margin: 3mm auto 7mm; width: 78%; min-height: 1.5em; }
+@media print { .sheet.ph2 { padding: 0; } .ph2-cell:not(.has-img) { border: 0; } }
+`;
+const EXTRA_CSS = { pva: ANNEX_CSS + PVX_CSS, weekly: MEMO_CSS + WK_LAND_CSS + PVX_CSS + PHOTO_CSS + PHOTO2_CSS, instruction: MEMO_CSS, accel: MEMO_CSS, kreport: K_CSS, sub: SUB_CSS, cdaily: CDAILY_CSS + PHOTO_CSS, daily: PHOTO_CSS, plan: ANNEX_CSS, safety: ANNEX_CSS, pay: ANNEX_CSS, engineer: ANNEX_CSS.replace(/@page \{[^}]*\}/, '@page { size: A4; margin: 0; }') };
 
 /** คีย์จำร่างที่กรอก: แบบฟอร์ม + โครงการ + เรื่อง/รายงาน/วันที่ (รายงานประจำสัปดาห์: สัปดาห์ที่) */
 function draftKey(kind, ctx) {
@@ -1839,7 +1978,7 @@ svg.scurve { width: 100%; height: auto; display: block; }
 function renderPages(kind, ctx) {
   const f = FORMS[kind];
   const out = BUILD[kind](ctx);
-  const pages = (Array.isArray(out) ? out : [{ cls: '', html: out }]);
+  const pages = (Array.isArray(out) ? out : [{ cls: kind === 'instruction' || kind === 'accel' ? 'memo' : '', html: out }]); // 1.0.29 บันทึก (หัวบันทึก)
   // แบบฟอร์มทางการที่ข้อมูลยาวเกิน 1 หน้า → ให้ขึ้นหน้าใหม่ได้ (ปกติพอดี A4 หน้าเดียวเหมือนต้นฉบับ)
   const long = f.official && (pages[0].html.match(/<tr/g) || []).length > 60;
   let dateKey = ctx.sub ? isoTh(ctx.sub.submittedAt) : ctx.daily?.date || ctx.date || ctx.to || ctx.today;
@@ -1896,6 +2035,11 @@ export function openForm(kind, ctx = {}) {
   if (FORMS[kind]?.maker) { import('./sign.js').then((m) => m.openSignMaker(ctx.p || null)); return null; }
   // 1.0.19 แบบผนวกแผนงาน/ความปลอดภัย/งวดงาน — เปิดตัวช่วยกรอกก่อน (ปุ่มพิมพ์ในตัวช่วยกรอกส่ง ctx.annex กลับมา)
   if (FORMS[kind]?.editor && !ctx.annex) { import('./annex.js').then((m) => m.openAnnex(kind, ctx)); return null; }
+  // 1.0.29 แบบฟอร์มที่ผู้ควบคุมงานออก: คนนอกแผนก (รวมผู้รับจ้าง) เปิดไม่ได้
+  if (FORMS[kind]?.staff && !R.canUseStaffForms(store.me, ctx.p || null)) {
+    toast(ctx.p ? 'แบบฟอร์มนี้ใช้ได้เฉพาะคนในแผนก และเจ้าของโครงการ/ผู้ควบคุมงานของโครงการนี้' : 'แบบฟอร์มนี้ใช้ได้เฉพาะคนในแผนก', 'bad', 6000);
+    return null;
+  }
   ctx = { today: todayTh(), ...ctx };
   const editor = new URL(`assets/js/form-editor.js?v=${APP_VERSION}`, location.href).href;
   const annotate = new URL(`assets/js/annotate.js?v=${APP_VERSION}`, location.href).href;
@@ -1915,6 +2059,9 @@ export function openForm(kind, ctx = {}) {
   if (kind === 'weekly') {
     w.ptRebuild = ({ week } = {}) => {
       const r = renderPages(kind, { ...ctx, week: +week || null, to: null });
+      // 1.0.29 รูปดำเนินงานของสัปดาห์ที่เลือก (ใส่ให้หลังเปลี่ยนสัปดาห์)
+      const rg = weekRange(ctx.p, +week || null, ctx.today);
+      photos = weekPhotoList(ctx.p, rg.from, rg.to).map((x, i) => [i, x.f]);
       return { html: r.sheets, key: r.key, title: r.title, msg: `สัปดาห์ที่ ${week} — ดึงข้อมูลจากรายงานประจำวันและความคืบหน้าแล้ว` };
     };
   }
@@ -1933,7 +2080,12 @@ export function openForm(kind, ctx = {}) {
     const m = doc0.querySelector('[data-pt="msg"]');
     try { const rec = await w.ptSaveDoc((t) => { if (m) m.textContent = `${t}…`; }); if (m) m.textContent = `บันทึกไฟล์ "${rec?.name || 'PDF'}" ในแท็บเอกสารแล้ว`; } catch (e) { if (m) m.textContent = `บันทึกเข้าเอกสารไม่สำเร็จ: ${e.message}`; }
   }));
-  const photos = kind === 'cdaily' || kind === 'daily' ? dailyPhotos(ctx.daily) : [];
+  let photos = kind === 'cdaily' || kind === 'daily' ? dailyPhotos(ctx.daily) : [];
+  if (kind === 'weekly' && ctx.p) {
+    const t0 = ctx.to || ctx.today;
+    const rg = weekRange(ctx.p, ctx.week || (ctx.p.startDate ? weekNo(ctx.p, t0) : null), t0);
+    photos = weekPhotoList(ctx.p, rg.from, rg.to).map((x, i) => [i, x.f]);
+  }
   // 1.0.21 รูปจากระบบ: ดึงเนื้อรูปผ่านระบบแล้วย่อเป็น data URL (รูปย่อของ Google Drive ไม่ขึ้นในหน้าต่างนี้ถ้าเบราว์เซอร์กันคุกกี้/ไม่ได้ล็อกอินบัญชีเจ้าของไฟล์)
   const fillPhotos = () => photos.forEach(async ([i, f]) => {
     const cell = () => w.document.querySelectorAll('.sheets [data-photo]')[i];

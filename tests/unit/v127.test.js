@@ -83,7 +83,8 @@ test('convert (PDF): numbering inside description, lump-sum items, OCR lost deci
   assert.equal(items.length, 4);
   assert.deepEqual([items[0].no, items[0].qty, items[0].mat, items[0].unit, !!items[0]._lump], ['1.1', 1, 3998.55, 'เหมารวม', true]);
   assert.equal(items[1].unit, 'ตร.ม.');
-  assert.equal(items[2].labor, 155.94); assert.ok(items[2]._fix);
+  // 1.0.30 แก้จุดทศนิยมแล้วใช้จำนวนเงินตามเอกสารเป็นหลัก (155.94 ปัดเศษ: 2 × 155.945 = 311.89)
+  assert.ok(Math.abs(items[2].labor - 155.94) < 0.01 && Math.abs(items[2].labor * 2 - 311.89) < 0.001); assert.ok(items[2]._fix);
   assert.equal(items[3].no, '1.4', 'lost dot in numbering restored from sequence');
   assert.ok(items.every((x) => x.group === 'งานเตรียมงานก่อสร้าง'));
 });

@@ -29,12 +29,26 @@ function messagesHTML(key, p) {
     lastBy = m.by;
     const role = p ? R.roleOf(p, m.by) : '';
     const files = (m.files || []).map((id) => store.data.files.find((f) => f.id === id)).filter(Boolean);
+    // 1.0.29 รูปแสดงเป็นภาพย่อในข้อความ · ไฟล์อื่นเป็นปุ่มชื่อไฟล์
+    const imgs = files.filter(isImg);
+    const docs = files.filter((f) => !isImg(f));
     return `${head}<div class="rm-msg ${mine ? 'is-mine' : ''} ${cont ? 'is-cont' : ''}" data-mid="${esc(m.id)}">
       ${cont ? '' : `<div class="rm-who"><b>${esc(m.byName || m.by)}</b>${role ? roleChip(role) : ''}</div>`}
-      <div class="rm-bubble">${m.deleted ? '<i class="muted">ข้อความถูกลบ</i>' : `${m.text ? `<div class="rm-text">${richText(m.text)}</div>` : ''}${files.length ? `<div class="rm-files">${files.map((f) => `<button type="button" class="rm-file" data-file="${esc(f.id)}">${icon('clip')}<span>${esc(f.name)}</span></button>`).join('')}</div>` : ''}`}</div>
+      <div class="rm-bubble">${m.deleted ? '<i class="muted">ข้อความถูกลบ</i>' : `${m.text ? `<div class="rm-text">${richText(m.text)}</div>` : ''}${imgs.length ? `<div class="rm-imgs">${imgs.map((f) => `<button type="button" class="rm-img" data-file="${esc(f.id)}" title="${esc(f.name)}" aria-label="เปิดรูป ${esc(f.name)}"><img alt="" data-thumb="${esc(f.id)}"></button>`).join('')}</div>` : ''}${docs.length ? `<div class="rm-files">${docs.map((f) => `<button type="button" class="rm-file" data-file="${esc(f.id)}">${icon(/pdf/i.test(f.mime || '') || /\.pdf$/i.test(f.name || '') ? 'file' : 'clip')}<span>${esc(f.name)}</span></button>`).join('')}</div>` : ''}`}</div>
       <div class="rm-meta"><span>${esc(timeOf(m.at))}</span>${R.canDeleteMessage(m, store.me) ? `<button type="button" class="link rm-del" data-del="${esc(m.id)}">ลบ</button>` : ''}</div>
     </div>`;
   }).join('');
+}
+
+const isImg = (f) => /^image\//.test(f.mime || '') || /\.(jpe?g|png|gif|webp)$/i.test(f.name || '');
+/** ภาพย่อของรูปในข้อความ (ดึงผ่านระบบ มีแคช) */
+function fillThumbs(root) {
+  root.querySelectorAll('img[data-thumb]:not([src])').forEach(async (img) => {
+    const rec = store.data.files.find((f) => f.id === img.dataset.thumb);
+    if (!rec) return;
+    const url = await store.photoSrc(rec, { max: 480, thumb: true }).catch(() => '');
+    if (url && img.isConnected) { img.src = url; img.closest('.rm-img')?.classList.add('is-in'); }
+  });
 }
 
 /** สร้างห้องใน el — opts: { key, channel, pid, refId, meeting, compact } */
@@ -43,13 +57,15 @@ export function mountRoom(el, opts) {
   const p = pid ? store.project(pid) : null;
   const meeting = channel === 'meeting' ? store.meeting(refId) : null;
   const canPost = R.canPostChannel(channel, p, store.me, meeting);
-  const canAttach = canPost && !!p;
+  // 1.0.29 ห้องแผนกแนบไฟล์และรูปได้ (Google Drive 1.0.29 ขึ้นไป · โหมดทดลอง)
+  const canAttach = canPost && (!!p || (channel === 'dept' && store.deptFilesOn));
   el.innerHTML = `<div class="room ${opts.compact ? 'is-compact' : ''}">
     <div class="rm-list" aria-live="polite">${messagesHTML(key, p)}</div>
     ${canPost ? `<form class="rm-compose">
       <div class="rm-picked" hidden></div>
       <div class="rm-row">
-        ${canAttach ? `<label class="icon-btn rm-attach" title="แนบไฟล์" aria-label="แนบไฟล์">${icon('clip')}<input type="file" multiple hidden></label>` : ''}
+        ${canAttach ? `<label class="icon-btn rm-attach" title="แนบไฟล์หรือรูป" aria-label="แนบไฟล์หรือรูป">${icon('clip')}<input type="file" multiple hidden></label>
+        <label class="icon-btn rm-attach" title="แนบรูป (ถ่ายรูปบนมือถือได้)" aria-label="แนบรูป">${icon('image')}<input type="file" accept="image/*" multiple hidden></label>` : ''}
         <textarea rows="1" maxlength="${R.MAX_MSG}" placeholder="พิมพ์ข้อความ…" title="Enter = ส่ง · Shift+Enter = ขึ้นบรรทัดใหม่" aria-label="ข้อความ"></textarea>
         <button class="btn btn-primary rm-send" type="submit" aria-label="ส่ง">${icon('send')}</button>
       </div>
@@ -60,9 +76,11 @@ export function mountRoom(el, opts) {
   const draw = () => {
     const atEnd = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
     list.innerHTML = messagesHTML(key, p);
+    fillThumbs(list);
     if (atEnd) scrollEnd();
     store.markRead(key);
   };
+  fillThumbs(list);
   scrollEnd();
   store.markRead(key);
   list.addEventListener('click', async (e) => {
@@ -92,14 +110,15 @@ export function mountRoom(el, opts) {
         try { const f2 = await window.PTAnnotate.annotateFile(files[i]); if (f2 !== files[i]) { files[i] = f2; showPicked(); } } catch (ex) { toast(ex.message || 'เปิดรูปนี้ไม่ได้', 'bad'); }
       }
     });
-    form.querySelector('input[type="file"]')?.addEventListener('change', (e) => {
+    form.querySelectorAll('input[type="file"]').forEach((inp) => inp.addEventListener('change', (e) => {
       for (const f of e.target.files) {
         if (f.size > store.maxUploadBytes()) { toast(`ไฟล์ "${f.name}" ใหญ่เกินกำหนด`, 'bad'); continue; }
+        if (files.length >= 10) { toast('แนบได้ครั้งละไม่เกิน 10 ไฟล์', 'bad'); break; }
         files.push(f);
       }
       e.target.value = '';
       showPicked();
-    });
+    }));
     const grow = () => { ta.style.height = 'auto'; ta.style.height = `${Math.min(160, ta.scrollHeight)}px`; };
     ta.addEventListener('input', grow);
     ta.addEventListener('keydown', (e) => {

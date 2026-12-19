@@ -24,6 +24,7 @@ export function renderWeekly(el, ctx, sub = '') {
       <span class="muted small" id="wk-range"></span>
       <span class="wk-acts">
         <button type="button" class="btn btn-primary" data-act="print" disabled>${icon('print')}พิมพ์ / บันทึก PDF</button>
+        ${R.canUseStaffForms(store.me, p) ? `<button type="button" class="btn" data-act="f03" title="บันทึกรายงานประจำสัปดาห์ (จาก/เรียน/เรื่อง/วันที่) ตาราง % งาน ลงนาม แผ่น S-Curve แนวนอน และรูปดำเนินงาน — กรอก/แก้ได้ก่อนพิมพ์">${icon('edit')}แบบบันทึก PT-F03</button>` : ''}
         ${store.canSendReport('weekly', p.id) ? `<button type="button" class="btn" data-act="mail">${icon('mail')}ส่งอีเมล…</button>` : ''}
         ${store.canTestReport('weekly', p.id) ? `<button type="button" class="btn btn-ghost" data-act="test" title="ส่งอีเมลฉบับนี้ถึงอีเมลของคุณคนเดียว">${icon('send')}ส่งทดสอบถึงฉัน</button>` : ''}
       </span>
@@ -61,6 +62,8 @@ export function renderWeekly(el, ctx, sub = '') {
   });
   printBtn.addEventListener('click', () => { if (cur) printHtml(cur.html, cur.subject); });
   el.querySelector('[data-act="mail"]')?.addEventListener('click', () => openReportDialog('weekly', { projectId: p.id, date: to }));
+  // 1.0.29 แบบบันทึก PT-F03 ของสัปดาห์ที่สิ้นสุดวันที่เลือก
+  el.querySelector('[data-act="f03"]')?.addEventListener('click', () => import('../forms.js').then((F) => F.openForm('weekly', { p, to, today: store.thaiNow().date })));
   el.querySelector('[data-act="test"]')?.addEventListener('click', async (e) => {
     const b = e.currentTarget;
     setBusy(b, true, 'กำลังส่ง…');

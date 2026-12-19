@@ -22,6 +22,9 @@ const STARTER = [
 ];
 
 export function libItemHTML(it, { admin = false, compact = false } = {}) {
+  // 1.0.29 คนในแผนกแก้/ลบเอกสารที่ตนเพิ่มในห้องเอกสารแผนกได้
+  const manage = !compact && !store.legacy && (admin || R.canManageLibrary(it, store.me));
+  const aud = R.libAudience(it);
   const uses = (it.uses || ['all']).filter((u) => u !== 'all').map((u) => `<span class="tag tag-ghost">${esc(R.LIB_USE[u] || u)}</span>`).join('');
   const meta = [
     it.version ? `ฉบับ ${esc(it.version)}` : '',
@@ -33,17 +36,27 @@ export function libItemHTML(it, { admin = false, compact = false } = {}) {
   return `<li class="lib-item ${it.active === false ? 'is-off' : ''}" data-id="${esc(it.id)}">
     ${compact ? `<span class="lib-ic">${icon(KIND_IC[it.kind] || 'file')}</span>` : badge}
     <button class="f-name" data-open="${esc(it.id)}"><b>${esc(it.title)}</b>${!compact && (meta || it.note) ? `<small>${meta}${meta && it.note ? '<br>' : ''}${esc(it.note || '')}</small>` : ''}</button>
-    ${!compact ? `<span class="lib-tags"><span class="tag">${esc(R.LIB_KINDS[it.kind] || it.kind)}</span>${uses}${it.audience === 'internal' ? `<span class="tag tag-ghost" title="ผู้รับจ้างไม่เห็นรายการนี้">${icon('lock')}เฉพาะเจ้าหน้าที่</span>` : ''}${it.active === false ? '<span class="tag tag-ghost">ปิดใช้</span>' : ''}</span>` : ''}
+    ${!compact ? `<span class="lib-tags"><span class="tag">${esc(R.LIB_KINDS[it.kind] || it.kind)}</span>${uses}${aud === 'internal' ? `<span class="tag tag-ghost" title="ผู้รับจ้างไม่เห็นรายการนี้">${icon('lock')}เฉพาะเจ้าหน้าที่</span>` : aud === 'dept' ? `<span class="tag tag-warn" title="คนนอกแผนก (รวมผู้รับจ้าง) ไม่เห็นรายการนี้">${icon('lock')}เฉพาะคนในแผนก</span>` : ''}${it.active === false ? '<span class="tag tag-ghost">ปิดใช้</span>' : ''}</span>` : ''}
     <span class="row-tools">
       <button class="icon-btn" data-open="${esc(it.id)}" title="${it.file ? 'เปิดดู' : 'เปิดลิงก์'}" aria-label="เปิด">${icon(it.file ? 'eye' : 'external')}</button>
-      ${admin ? `<button class="icon-btn" data-edit="${esc(it.id)}" title="แก้ไข" aria-label="แก้ไข">${icon('edit')}</button>
+      ${manage ? `<button class="icon-btn" data-edit="${esc(it.id)}" title="แก้ไข" aria-label="แก้ไข">${icon('edit')}</button>
       <button class="icon-btn danger" data-del="${esc(it.id)}" title="ลบ" aria-label="ลบ">${icon('trash')}</button>` : ''}
     </span>
   </li>`;
 }
 
-export function openLibItem(it) {
+export async function openLibItem(it) {
   if (!it) return;
+  // 1.0.29 เอกสารที่ไม่ได้แชร์ลิงก์ (ห้องเอกสารแผนก/ระเบียบ) — ดึงผ่านระบบ ตรวจสิทธิ์ก่อน
+  if (store.mode === 'gas' && it.file?.private && it.file.driveId) {
+    toast('กำลังเปิดเอกสาร…', 'info', 2500);
+    try {
+      const u = await store.libraryUrls(it);
+      if (!u) throw new Error('เปิดเอกสารไม่ได้');
+      preview({ ...it.file, id: it.file.id || it.id, note: it.note || '' }, u);
+    } catch (ex) { toast(ex.message, 'bad', 6000); }
+    return;
+  }
   if (it.file && (it.file.driveId || it.file.localBlob)) preview({ ...it.file, id: it.file.id || it.id, note: it.note || '' });
   else if (/^https?:\/\//i.test(it.url || '')) window.open(it.url, '_blank', 'noopener');
 }
@@ -76,7 +89,13 @@ export function bindLibraryBox(root, forms = []) {
 export function renderLibrary(el) {
   const me = store.me;
   const admin = me.isAdmin && !store.legacy;
-  const all = store.libraryItems();
+  // 1.0.29 ห้องเอกสารแผนก: ระเบียบและเอกสารเฉพาะคนในแผนก (คนนอกแผนก รวมผู้รับจ้าง ไม่เห็น) · คนในแผนกเพิ่มไฟล์ PDF ได้
+  const deptRoom = !store.legacy && R.canReadChannel('dept', null, me);
+  const canAddDept = deptRoom && R.canManageLibrary(null, me);
+  const items0 = store.libraryItems();
+  const deptItems = items0.filter((x) => R.libAudience(x) === 'dept');
+  const all = items0.filter((x) => R.libAudience(x) !== 'dept');
+  const staffForms = (k, f) => !f.staff || R.canUseStaffForms(me, null) || store.visibleProjects().some((p) => R.canUseStaffForms(me, p));
   const works = [...new Set([...(store.settings.projectTypes || []), ...all.map((x) => x.workType).filter(Boolean)])];
   const projects = store.visibleProjects().filter((p) => p.status !== 'cancelled');
   const upgrade = store.mode === 'sharepoint' && (store.meta.upgrade || []).includes('library');
@@ -93,7 +112,7 @@ export function renderLibrary(el) {
         <label class="field field-inline lib-day"><span>ข้อมูล ณ วันที่</span><input type="date" id="lb-d" value="${esc(store.thaiNow().date)}"></label>
       </div>
     </div>
-    <div class="lib-forms">${Object.entries(FORMS).filter(([, f]) => !f.internal).map(([k, f]) => `
+    <div class="lib-forms">${Object.entries(FORMS).filter(([k, f]) => !f.internal && staffForms(k, f)).map(([k, f]) => `
       <button type="button" class="lib-form" data-print="${k}" title="เปิด ${esc(f.code)} ${esc(f.title)} — กรอกบนเว็บแล้วบันทึก PDF">
         <span class="lf-head"><span class="lib-code ${f.official ? 'is-official' : ''}" title="${esc(f.code)}">${esc(f.short || f.code)}</span><b>${esc(f.title)}</b></span>
         <span class="lf-use">${esc(f.use)}</span>
@@ -102,6 +121,13 @@ export function renderLibrary(el) {
     <div class="lib-orig"><span class="lo-head">${icon('file')}ต้นฉบับ กฟผ. (PDF ไม่มีตรา CONTROLLED)</span>${EGAT_ORIGINALS.map((o) => `<a class="lo-link" href="${esc(o.href)}" target="_blank" rel="noopener" title="${esc(o.title)}">${icon('download')}<b>${esc(o.label)}</b><small>${esc(o.title)}</small></a>`).join('')}</div>
     <p class="hint">ทุกแบบกรอกบนเว็บได้เลย — คลิกช่องเพื่อพิมพ์ วันที่ตั้งเป็นวันนี้และคลิกเปลี่ยนได้ แล้วกด "บันทึก PDF / พิมพ์" · ระบบจำที่กรอกไว้ในเครื่องนี้ · แบบฟอร์มเหล่านี้เปิดได้จากจุดที่ใช้งานด้วย เช่น หน้าเรื่องขออนุมัติ (พิมพ์พร้อมผลการพิจารณา) รายงานประจำวัน และหน้าการประชุม</p>
   </section>
+  ${deptRoom ? `<section class="panel lib-dept" id="lib-dept">
+    <div class="panel-head"><h2>${icon('lock')}ห้องเอกสารแผนก</h2>${canAddDept ? `<button class="btn btn-sm" data-act="add-dept">${icon('upload')}เพิ่มไฟล์ PDF</button>` : ''}</div>
+    <p class="hint">${icon('shield')}เฉพาะคนในแผนก ผู้บริหาร และผู้ดูแลระบบ — คนนอกแผนก (รวมผู้รับจ้าง) มองไม่เห็นห้องนี้ · ระเบียบทุกฉบับอยู่ในห้องนี้ · ไฟล์ไม่แชร์ลิงก์ เปิดผ่านระบบเท่านั้น${canAddDept && !me.isAdmin ? ' · คุณแก้/ลบได้เฉพาะไฟล์ที่คุณเพิ่ม' : ''}</p>
+    <div id="lb-dept">${deptItems.length ? Object.keys(R.LIB_KINDS).filter((k) => deptItems.some((x) => x.kind === k)).map((k) => `<h3 class="lib-group">${icon(KIND_IC[k])}${esc(R.LIB_KINDS[k])}</h3>
+      <ul class="flist lib-list">${deptItems.filter((x) => x.kind === k).map((it) => libItemHTML(it, { admin })).join('')}</ul>`).join('')
+      : emptyState({ ic: 'lock', title: 'ยังไม่มีเอกสารในห้องแผนก', text: canAddDept ? 'เพิ่มไฟล์ระเบียบ คู่มือ หรือหนังสือเวียนที่ใช้ทำงาน (PDF) — เห็นเฉพาะคนในแผนก' : '' })}</div>
+  </section>` : ''}
   <section class="panel">
     <div class="toolbar">
       <div class="chips" role="tablist">${[['', 'ทั้งหมด'], ...Object.entries(R.LIB_KINDS)].map(([k, l]) => `<button class="chip-btn ${st.kind === k ? 'is-on' : ''}" data-kind="${k}">${esc(l)} <em>${all.filter((x) => !k || x.kind === k).length}</em></button>`).join('')}</div>
@@ -154,6 +180,18 @@ export function renderLibrary(el) {
   }
   draw();
   bindAdd();
+  // ห้องเอกสารแผนก: เปิด/แก้/ลบ/เพิ่ม
+  const dbox = el.querySelector('#lb-dept');
+  if (dbox) {
+    dbox.querySelectorAll('[data-open]').forEach((b) => b.addEventListener('click', () => openLibItem(deptItems.find((x) => x.id === b.dataset.open))));
+    dbox.querySelectorAll('[data-edit]').forEach((b) => b.addEventListener('click', () => openLibraryForm(deptItems.find((x) => x.id === b.dataset.edit), () => renderLibrary(el))));
+    dbox.querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', async () => {
+      const it = deptItems.find((x) => x.id === b.dataset.del);
+      if (!(await confirmBox({ title: 'ลบเอกสารออกจากห้องแผนก', message: `ลบ "${esc(it.title)}"? ${it.file ? 'ไฟล์ที่อัปโหลดจะถูกลบด้วย' : ''}`, ok: 'ลบ', danger: true }))) return;
+      try { await store.deleteLibrary(it.id); toast('ลบแล้ว'); renderLibrary(el); } catch (ex) { toast(ex.message, 'bad'); }
+    }));
+  }
+  el.querySelector('[data-act="add-dept"]')?.addEventListener('click', () => openLibraryForm(null, () => renderLibrary(el), { dept: true }));
   el.querySelectorAll('[data-kind]').forEach((b) => b.addEventListener('click', () => { st.kind = b.dataset.kind; el.querySelectorAll('[data-kind]').forEach((x) => x.classList.toggle('is-on', x === b)); draw(); }));
   el.querySelector('#lb-q').addEventListener('input', (e) => { st.q = e.target.value; draw(); });
   el.querySelector('#lb-w')?.addEventListener('change', (e) => { st.work = e.target.value; draw(); });
@@ -161,6 +199,8 @@ export function renderLibrary(el) {
     const p = store.project(el.querySelector('#lb-p').value) || null;
     const k = b.dataset.print;
     const day = el.querySelector('#lb-d')?.value || store.thaiNow().date;
+    // 1.0.29 แบบฟอร์มที่ผู้ควบคุมงานออก: คนในแผนก หรือเจ้าของโครงการ/ผู้ควบคุมงานของโครงการที่เลือก
+    if (FORMS[k]?.staff && !R.canUseStaffForms(me, p)) { toast(p ? 'แบบฟอร์มนี้ใช้ได้เฉพาะคนในแผนก และเจ้าของโครงการ/ผู้ควบคุมงานของโครงการนี้' : 'เลือกโครงการที่คุณเป็นผู้ควบคุมงานก่อน (แบบเปล่าใช้ได้เฉพาะคนในแผนก)', 'bad', 6000); return; }
     // 1.0.16 รายงานประจำวันของโครงการ: ฉบับเดียวกับในโครงการ หรือสำเนาใช้ภายนอก — ให้ผู้ใช้เลือก
     if (p && (k === 'daily' || k === 'cdaily')) { chooseDailySource(p, k, day); return; }
     // 1.0.17 ป้ายโครงการ: หน้าต่างทำป้าย (ข้อมูลจากโครงการ)
@@ -200,26 +240,31 @@ export function chooseDailySource(p, k, day) {
 }
 
 /** ฟอร์มเพิ่ม/แก้ไขเอกสารในคลัง (ผู้ดูแลระบบ) */
-export function openLibraryForm(it, done) {
+export function openLibraryForm(it, done, { dept = false } = {}) {
+  // 1.0.29 คนในแผนก (ไม่ใช่ผู้ดูแลระบบ) เพิ่มได้เฉพาะห้องเอกสารแผนก เป็นไฟล์ PDF
+  const deptOnly = !store.me.isAdmin;
+  dept = dept || deptOnly || (it && R.libAudience(it) === 'dept');
   const cats = [...new Set((store.visibleProjects().flatMap((p) => R.workflows(p).map((w) => w.name))).concat(R.DEFAULT_WORKFLOWS.map((w) => w.name)))];
   const works = store.settings.projectTypes || [];
   const uses = it?.uses || ['all'];
   const m = openModal({
-    title: it ? 'แก้ไขเอกสารในคลัง' : 'เพิ่มเอกสารในคลังแบบฟอร์มและระเบียบ', size: 'lg',
+    title: it ? 'แก้ไขเอกสารในคลัง' : dept ? 'เพิ่มไฟล์ในห้องเอกสารแผนก' : 'เพิ่มเอกสารในคลังแบบฟอร์มและระเบียบ', size: 'lg',
     body: `<form class="form" id="lf"><div class="form-grid">
       <label class="field span-2"><span>ชื่อเอกสาร</span><input name="title" value="${esc(it?.title || '')}" required maxlength="200" placeholder="เช่น แบบฟอร์มขออนุมัติวัสดุ (ฉบับ กฟผ.)"></label>
-      <label class="field"><span>ประเภท</span><select name="kind">${Object.entries(R.LIB_KINDS).map(([k, l]) => `<option value="${k}" ${it?.kind === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
+      <label class="field"><span>ประเภท</span><select name="kind">${Object.entries(R.LIB_KINDS).map(([k, l]) => `<option value="${k}" ${(it?.kind || (dept ? 'regulation' : '')) === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
       <label class="field"><span>ประเภทงาน <small class="muted">(เว้นว่าง = ทุกประเภท)</small></span><select name="workType"><option value="">ทุกประเภทงาน</option>${works.map((w) => `<option ${it?.workType === w ? 'selected' : ''}>${esc(w)}</option>`).join('')}</select></label>
       <div class="field span-2"><span>ใช้กับงาน <small class="muted">— แสดงเป็นลิงก์ในหน้าที่เกี่ยวข้องของทุกโครงการ</small></span>
         <div class="checks">${Object.entries(R.LIB_USE).map(([k, l]) => `<label class="check"><input type="checkbox" name="uses" value="${k}" ${uses.includes(k) ? 'checked' : ''}>${esc(l)}</label>`).join('')}</div></div>
       <label class="field"><span>หมวดเรื่องขออนุมัติ <small class="muted">(เฉพาะเมื่อใช้กับเรื่องขออนุมัติ)</small></span><select name="category"><option value="">ทุกหมวด</option>${cats.map((c) => `<option ${it?.category === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
-      <label class="field"><span>ผู้เห็นเอกสาร</span><select name="audience"><option value="all">ทุกคนในระบบ (รวมผู้รับจ้าง)</option><option value="internal" ${it?.audience === 'internal' ? 'selected' : ''}>เฉพาะเจ้าหน้าที่ (ไม่แสดงต่อผู้รับจ้าง)</option></select></label>
+      <label class="field"><span>ผู้เห็นเอกสาร</span>${deptOnly ? `<input type="hidden" name="audience" value="dept"><span class="tag tag-warn">${icon('lock')}เฉพาะคนในแผนก</span>`
+        : `<select name="audience">${Object.entries(R.LIB_AUDIENCE).map(([k, l]) => `<option value="${k}" ${(it ? R.libAudience(it) : dept ? 'dept' : 'all') === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`}
+        <small class="muted">ระเบียบอยู่ในห้องเอกสารแผนกเสมอ (คนนอกแผนกไม่เห็น)</small></label>
       <label class="field"><span>ฉบับ/ครั้งที่แก้ไข</span><input name="version" value="${esc(it?.version || '')}" maxlength="40" placeholder="เช่น Rev.2 / 2568"></label>
       <label class="field"><span>วันที่มีผลบังคับใช้</span><input type="date" name="effective" value="${esc(it?.effective || '')}"></label>
       <label class="field span-2"><span>หมายเหตุ</span><textarea name="note" rows="2" maxlength="1000" placeholder="เช่น ใช้แทนฉบับเดิม / ข้อที่เกี่ยวข้อง">${esc(it?.note || '')}</textarea></label>
       <div class="field span-2"><span>ไฟล์หรือลิงก์</span>
         ${it?.file ? `<p class="small">ไฟล์ปัจจุบัน: <b>${esc(it.file.name)}</b> (${fmt.size(it.file.size)}) — เลือกไฟล์ใหม่เพื่อแทนที่</p>` : ''}
-        <label class="drop drop-sm" id="lf-drop">${icon('upload')}<b id="lf-fn">เลือกไฟล์ (Word, Excel, PDF …)</b><input type="file" hidden name="file"></label>
+        <label class="drop drop-sm" id="lf-drop">${icon('upload')}<b id="lf-fn">${deptOnly ? 'เลือกไฟล์ PDF' : 'เลือกไฟล์ (Word, Excel, PDF …)'}</b><input type="file" hidden name="file"${deptOnly ? ' accept="application/pdf,.pdf"' : ''}></label>
         <input name="url" value="${esc(it?.url || '')}" placeholder="หรือวางลิงก์ https://… (เช่น ไฟล์ใน SharePoint/Google Drive ของหน่วยงาน)" style="margin-top:8px">
       </div>
       <label class="check span-2"><input type="checkbox" name="active" ${it?.active === false ? '' : 'checked'}>เปิดใช้งาน (ปิดเพื่อเก็บฉบับเก่าไว้แต่ไม่แสดงต่อผู้ใช้)</label>

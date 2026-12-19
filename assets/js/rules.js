@@ -1583,8 +1583,25 @@
   /** รายงานของผู้ควบคุมงานเท่านั้น (รายงานทางอีเมล/สรุปประจำสัปดาห์) */
   function supDaily(list) { return (Array.isArray(list) ? list : []).filter(function (d) { return dailyKind(d) === ''; }); }
   /** รายการในคลังแบบฟอร์ม/ระเบียบ (ผู้ดูแลระบบจัดการ) */
+  // 1.0.29 ผู้เห็นเอกสารในคลัง: ทุกคน · เฉพาะเจ้าหน้าที่ กฟผ. · เฉพาะคนในแผนก (ห้องเอกสารแผนก — ระเบียบทุกฉบับอยู่ระดับนี้เสมอ)
+  var LIB_AUDIENCE = { all: 'ทุกคนในระบบ (รวมผู้รับจ้าง)', internal: 'เฉพาะเจ้าหน้าที่ กฟผ. (ไม่แสดงต่อผู้รับจ้าง)', dept: 'เฉพาะคนในแผนก (ห้องเอกสารแผนก)' };
+  function libAudience(it) {
+    if (!it) return 'all';
+    if (it.audience === 'dept' || it.kind === 'regulation') return 'dept';
+    return it.audience === 'internal' ? 'internal' : 'all';
+  }
+  /** จัดการรายการในคลังได้: ผู้ดูแลระบบทุกรายการ · คนในแผนก/ผู้บริหาร เพิ่มเอกสารในห้องเอกสารแผนก และแก้/ลบรายการที่ตนเพิ่ม */
+  function canManageLibrary(item, user) {
+    if (!user || !user.email) return false;
+    if (user.isAdmin) return true;
+    if (!deptAccess(user)) return false;
+    if (!item) return true;
+    return libAudience(item) === 'dept' && !!item.createdByEmail && norm(item.createdByEmail) === norm(user.email);
+  }
   function cleanLibrary(input, actor, nowIso, existing) {
-    if (!actor || !actor.isAdmin) throw fail('เฉพาะผู้ดูแลระบบเท่านั้นที่จัดการคลังแบบฟอร์มได้', 'forbidden');
+    if (!actor || !(actor.isAdmin || deptAccess(actor))) throw fail('เฉพาะผู้ดูแลระบบและคนในแผนกเท่านั้นที่เพิ่มเอกสารในคลังได้', 'forbidden');
+    if (!canManageLibrary(existing || null, actor)) throw fail('แก้ไข/ลบได้เฉพาะเอกสารที่คุณเพิ่มในห้องเอกสารแผนก (ผู้ดูแลระบบแก้ได้ทุกรายการ)', 'forbidden');
+    var deptOnly = !actor.isAdmin;
     input = input || {};
     var title = cut(input.title, 200);
     if (!title) throw fail('กรุณาระบุชื่อเอกสาร', 'invalid');
@@ -1593,7 +1610,7 @@
     var file = input.file && typeof input.file === 'object' ? {
       name: cut(input.file.name, 200), mime: cut(input.file.mime, 100), size: +input.file.size || 0,
       driveId: cut(input.file.driveId, 200), spDrive: cut(input.file.spDrive, 200), url: /^https?:\/\//i.test(input.file.url || '') ? cut(input.file.url, 1000) : '',
-      localBlob: !!input.file.localBlob, id: cut(input.file.id, 80),
+      localBlob: !!input.file.localBlob, id: cut(input.file.id, 80), private: !!input.file.private,
     } : null;
     if (!url && !(file && (file.driveId || file.url || file.localBlob))) throw fail('กรุณาแนบไฟล์หรือใส่ลิงก์', 'invalid');
     var uses = (Array.isArray(input.uses) ? input.uses : []).filter(function (u) { return ownKey(LIB_USE, u); });
@@ -1602,8 +1619,10 @@
       workType: cut(input.workType, 120), category: cut(input.category, 120), uses: uses.length ? uses : ['all'],
       version: cut(input.version, 40), effective: /^\d{4}-\d{2}-\d{2}$/.test(String(input.effective || '')) ? input.effective : '',
       note: cut(input.note, 1000), url: url, file: file, active: input.active !== false, order: +input.order || 0,
-      audience: input.audience === 'internal' ? 'internal' : 'all',
+      // คนในแผนกเพิ่มได้เฉพาะห้องเอกสารแผนก · ระเบียบอยู่ในห้องเอกสารแผนกเสมอ (คนนอกแผนกไม่เห็น)
+      audience: deptOnly || input.kind === 'regulation' ? 'dept' : ownKey(LIB_AUDIENCE, input.audience) ? input.audience : 'all',
       updatedBy: actor.name || norm(actor.email), updatedAt: nowIso, createdAt: existing ? existing.createdAt : nowIso,
+      createdByEmail: existing ? (existing.createdByEmail || '') : norm(actor.email),
     };
   }
   /** รายการในคลังที่เกี่ยวกับงานนี้ — use: sub | daily | weekly | ... ; category = หมวดเรื่อง (ถ้ามี) */
@@ -2005,14 +2024,49 @@
     if (!canView(p, user) || !d) return false;
     return dailyKind(d) === 'contractor' || roleOf(p, user && user.email) !== 'contractor';
   }
-  /** เอกสาร "เฉพาะเจ้าหน้าที่" ไม่แสดงต่อผู้ที่เป็นผู้รับจ้างอย่างเดียว */
+  /** เอกสาร "เฉพาะเจ้าหน้าที่" ไม่แสดงต่อผู้ที่เป็นผู้รับจ้างอย่างเดียว · 1.0.29 ระเบียบและห้องเอกสารแผนก: เฉพาะคนในแผนก ผู้บริหาร ผู้ดูแลระบบ */
   function canSeeLibrary(item, user, projects) {
     if (!item || !user) return false;
     if (user.isAdmin) return true;
     if (item.active === false) return false;
-    if (item.audience !== 'internal') return true;
+    var a = libAudience(item);
+    if (a === 'dept') return deptAccess(user);
+    if (a === 'all') return true;
     if (user.isExec || user.isDept) return true;
     return (projects || []).some(function (p) { return insider(p, user); });
+  }
+  /**
+   * 1.0.29 แบบฟอร์มที่ผู้ควบคุมงานออก (บันทึกควบคุมงาน ผลตรวจวัสดุ รายงานประจำสัปดาห์ บันทึกการประชุม ใบสั่งการ หนังสือเร่งรัด ฯลฯ)
+   * เปิดได้: คนในแผนก ผู้บริหาร ผู้ดูแลระบบ และเจ้าของโครงการ/ผู้ควบคุมงานของโครงการนั้น — คนนอกแผนก (รวมผู้รับจ้าง) เปิดไม่ได้
+   */
+  function canUseStaffForms(user, p) {
+    if (!user || !user.email) return false;
+    if (deptAccess(user)) return true;
+    if (!p) return false;
+    if (isOwner(p, user)) return true;
+    return roleOf(p, user.email) === 'supervisor';
+  }
+  var DEPT_FILE_CATEGORY = 'ห้องแผนก';
+  /**
+   * 1.0.29 ไฟล์ที่ผู้ใช้เห็นได้ — refs = { daily: {id: รายงาน}, chat: {fileId: ห้อง} }
+   * ไฟล์ห้องแผนก (ไม่มีโครงการ): คนในแผนก ผู้บริหาร ผู้ดูแลระบบ
+   * ผู้รับจ้าง: ไม่เห็นเอกสารที่ผู้ควบคุมงานออก — PDF รายงานประจำวัน/สัปดาห์/ใบสั่งการที่บันทึกเข้าเอกสาร ไฟล์แนบรายงานของผู้ควบคุมงาน และไฟล์ในห้องสนทนาภายใน
+   */
+  function canSeeFileRec(f, p, user, refs) {
+    if (!f || !user || !user.email) return false;
+    if (!f.projectId) return f.category === DEPT_FILE_CATEGORY && deptAccess(user);
+    if (!p || !canView(p, user)) return false;
+    if (user.isAdmin || user.isDept || user.isExec || isOwner(p, user) || roleOf(p, user.email) !== 'contractor') return true;
+    if (f.uploadedByEmail && norm(f.uploadedByEmail) === norm(user.email)) return true; // ไฟล์ที่ตนอัปโหลดเอง
+    refs = refs || {};
+    var d = f.updateId && refs.daily ? refs.daily[f.updateId] : null;
+    if (d) return canSeeDailyRec(p, user, d);
+    if (f.category === DAILY_DOC_CATEGORY) return false;
+    if (f.category === 'ไฟล์จากห้องสนทนา') {
+      var ch = refs.chat ? refs.chat[f.id] : '';
+      return !!ch && ch !== 'internal' && ch !== 'dept';
+    }
+    return true;
   }
   function projectActive(p, today) {
     if (!p || ['done', 'cancelled', 'paused', 'planning'].indexOf(p.status) >= 0) return false;
@@ -2941,6 +2995,7 @@
     statusOf: statusOf, dailyReportEmail: dailyReportEmail, weeklyReportEmail: weeklyReportEmail, weeklyPhotos: weeklyPhotos, dropInline: dropInline, inlineToSrc: inlineToSrc, WEEKLY_PHOTOS: WEEKLY_PHOTOS, monthlyReportEmail: monthlyReportEmail, reportRecipients: reportRecipients,
     canSeeDaily: canSeeDaily, canSeeDailyRec: canSeeDailyRec, canSeeLibrary: canSeeLibrary, projectActive: projectActive, WEEKDAYS: WEEKDAYS, jobSettings: jobSettings, dueJobs: dueJobs,
     sheetGeom: sheetGeom, sheetHtml: sheetHtml,
+    LIB_AUDIENCE: LIB_AUDIENCE, libAudience: libAudience, canManageLibrary: canManageLibrary, canUseStaffForms: canUseStaffForms, DEPT_FILE_CATEGORY: DEPT_FILE_CATEGORY, canSeeFileRec: canSeeFileRec,
     PROFILE_PHOTO_MAX: PROFILE_PHOTO_MAX, validProfilePhoto: validProfilePhoto, cleanProfile: cleanProfile, canEditProfile: canEditProfile, profileScope: profileScope, inProfileScope: inProfileScope,
     TEAM_FILE_CATEGORY: TEAM_FILE_CATEGORY, TEAM_ROLES: TEAM_ROLES, TEAM_TIERS: TEAM_TIERS, TEAM_MAX: TEAM_MAX, teamOf: teamOf, supervisorsOf: supervisorsOf, teamRights: teamRights,
     canEditTeam: canEditTeam, cleanTeam: cleanTeam, teamDiffAllowed: teamDiffAllowed, teamRaw: teamRaw,

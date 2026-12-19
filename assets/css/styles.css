@@ -1298,6 +1298,13 @@ button.sk:hover { border-color: var(--ink-3); }
 .rm-files { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
 .rm-file { display: inline-flex; gap: 4px; align-items: center; font: inherit; font-size: 13px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); border-radius: 4px; padding: 3px 8px; cursor: pointer; max-width: 240px; }
 .rm-file span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 1.0.29 รูปในข้อความแสดงเป็นภาพย่อ */
+.rm-imgs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.rm-img { display: block; padding: 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--surface-2, #EEF1F5); width: 148px; height: 112px; cursor: zoom-in; }
+.rm-img img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.rm-img:not(.is-in) img { visibility: hidden; }
+.rm-img:focus-visible { outline: 2px solid var(--accent, #1D4F91); outline-offset: 2px; }
+@media (max-width: 520px) { .rm-img { width: 120px; height: 92px; } }
 .rm-meta { font-size: 11.5px; color: var(--ink-3); display: flex; gap: 8px; margin-top: 2px; }
 .rm-del { font-size: 11.5px; background: none; border: 0; padding: 0; cursor: pointer; color: var(--ink-3); }
 .rm-compose { border-top: 1px solid var(--line); padding: 10px 12px; display: grid; gap: 6px; }
@@ -3011,6 +3018,8 @@ option.is-fin { color: var(--ok); }
 .ac-login { font-size: 13px; }
 .ac-roles { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; min-width: 0; }
 .ac-proj { font-size: 12.5px; color: var(--ink-2); }
+.ac-sec { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line); }
+.ac-sec h3 { display: flex; gap: 6px; align-items: center; font-size: 15px; margin: 0 0 4px; }
 .tm-acc { margin: 0; color: var(--ink-2); display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 @media (max-width: 760px) {
   .ac-row { grid-template-columns: 44px minmax(0, 1fr) auto; }

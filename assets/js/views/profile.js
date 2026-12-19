@@ -34,7 +34,25 @@ export async function avatarFromFile(file) {
 /** วงกลมรูปของบัญชี (โหลดรูปภายหลังด้วย fillAvatars) */
 export function avatarHTML(email, name, size = 48) {
   const pf = store.profileOf(email);
-  return `<span class="tm-face" style="--sz:${size}px" aria-hidden="true">${pf?.v ? `<img alt="" data-avatar="${esc(R.norm(email))}">` : ''}<b>${esc(initials(name || pf?.name || email))}</b></span>`;
+  return `<span class="tm-face" style="--sz:${size}px" data-pf="${esc(R.norm(email))}" aria-hidden="true">${pf?.v ? `<img alt="" data-avatar="${esc(R.norm(email))}">` : ''}<b>${esc(initials(name || pf?.name || email))}</b></span>`;
+}
+/**
+ * 1.0.29 เปลี่ยนรูปของบัญชีนี้ทุกจุดที่แสดงอยู่ทันที (แผนผังทีมงานหลังหน้าต่าง รายการบัญชี สรุปผู้บริหาร ฯลฯ)
+ * url ว่าง = เอารูปออก (แสดงอักษรย่อ) · รูปทีมงานเดิมของโครงการ (data-face) ไม่ถูกแทนเมื่อเอารูปบัญชีออก
+ */
+export function pushFace(email, url) {
+  const e = R.norm(email);
+  document.querySelectorAll('.tm-face[data-pf]').forEach((face) => {
+    if (face.dataset.pf !== e) return;
+    let img = face.querySelector('img');
+    if (url) {
+      if (!img) { img = document.createElement('img'); img.alt = ''; face.prepend(img); }
+      img.removeAttribute('data-face');
+      img.dataset.avatar = e;
+      img.src = url;
+      face.classList.add('has-img');
+    } else if (img && img.dataset.avatar) { img.remove(); face.classList.remove('has-img'); }
+  });
 }
 export function fillAvatars(root) {
   root.querySelectorAll('img[data-avatar]').forEach(async (img) => {
@@ -95,7 +113,10 @@ export function openProfileEditor(email, { name = '', onDone } = {}) {
       await store.saveProfile({ email: e, title: m.el.querySelector('#pf-title').value, org: m.el.querySelector('#pf-org').value, phone: m.el.querySelector('#pf-phone').value, ...(photo !== undefined ? { photo } : {}) });
       toast('บันทึกรูปและข้อมูลแล้ว');
       m.close();
+      // 1.0.29 เห็นรูปใหม่ทันทีทุกจุด แล้วให้หน้าที่เปิดอยู่วาดใหม่ (ตำแหน่ง/หน่วยงาน)
+      pushFace(e, photo !== undefined ? photo : await store.avatarSrc(e).catch(() => ''));
       onDone?.();
+      window.dispatchEvent(new CustomEvent('pt:profile', { detail: { email: e } }));
     } catch (ex) { toast(ex.message, 'bad', 7000); setBusy(btn, false); }
   });
 }
@@ -137,6 +158,9 @@ export function accountsSectionHTML() {
       <label class="field field-inline"><span>แสดง</span><select id="ac-f"><option value="">ทั้งหมด</option><option value="nophoto">ยังไม่มีรูป</option><option value="internal">ภายใน (ไม่รวมผู้รับจ้าง)</option><option value="contractor">ผู้รับจ้าง</option><option value="never">ยังไม่เคยเข้าสู่ระบบ</option></select></label>
       <span class="muted small" id="ac-n"></span></div>
     <div id="ac-list" class="ac-list"><p class="muted">กำลังโหลดรายชื่อบัญชี…</p></div>
+    ${store.mode === 'gas' && !store.serverOutdated('1.0.29') ? `<div class="ac-sec"><h3>${icon('shield')}ไฟล์ของโครงการกับผู้รับจ้าง</h3>
+      <p class="muted small">ตั้งแต่ 1.0.29 ระบบแชร์โฟลเดอร์ Google Drive ของโครงการให้เฉพาะเจ้าหน้าที่ — ผู้รับจ้างเปิดไฟล์ผ่านระบบเท่านั้น และไม่เห็นเอกสารที่ผู้ควบคุมงานออก (รายงานประจำวัน/สัปดาห์ ใบสั่งการ ไฟล์ห้องภายใน) · กดปุ่มนี้ครั้งเดียวเพื่อถอนสิทธิ์ดูโฟลเดอร์ที่เคยแชร์ให้ผู้รับจ้างไว้ก่อนหน้า</p>
+      <button type="button" class="btn btn-sm" data-act="revoke-con">${icon('lock')}ถอนสิทธิ์ดูโฟลเดอร์ Drive ของผู้รับจ้าง (ทุกโครงการ)</button></div>` : ''}
   </section>`;
 }
 export function bindAccounts(el) {
@@ -174,6 +198,15 @@ export function bindAccounts(el) {
       draw();
     } catch (ex) { listEl.innerHTML = `<p class="notice notice-bad">${icon('alert')}<span>${esc(ex.message)}</span></p>`; }
   };
+  sec.querySelector('[data-act="revoke-con"]')?.addEventListener('click', async (ev) => {
+    const btn = ev.currentTarget;
+    setBusy(btn, true, 'กำลังถอนสิทธิ์…');
+    try {
+      const r = await store.backend.revokeContractorDrive();
+      toast(`ถอนสิทธิ์ผู้รับจ้างแล้ว ${r.removed} รายการ จาก ${r.projects} โครงการ${r.errors ? ` · ไม่สำเร็จ ${r.errors} (ตรวจใน Drive)` : ''}`, r.errors ? 'bad' : 'ok', 8000);
+    } catch (ex) { toast(ex.message, 'bad', 7000); }
+    setBusy(btn, false);
+  });
   sec.querySelector('#ac-q').addEventListener('input', draw);
   sec.querySelector('#ac-f').addEventListener('change', draw);
   listEl.addEventListener('click', (ev) => {

@@ -684,6 +684,8 @@
       if (at) { if (resetBtn) resetBtn.hidden = false; recalc(); }
       say(out.msg || ((weekSel.getAttribute('data-pt') === 'inst' ? 'เปลี่ยนเป็นงวดที่ ' : 'เปลี่ยนเป็นสัปดาห์ที่ ') + weekSel.value + ' แล้ว'));
       drawSigChip();
+      // 1.0.29 ให้หน้าที่เปิดแบบฟอร์มใส่รูปของสัปดาห์ใหม่
+      win.dispatchEvent(new CustomEvent('pt-form-reset'));
     });
   }
 

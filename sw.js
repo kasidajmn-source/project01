@@ -7,7 +7,7 @@
  */
 'use strict';
 // SW BEGIN
-const VERSION = '1.0.28';
+const VERSION = '1.0.30';
 const FILES = [
   'assets/brand/brand.json',
   'assets/css/styles.css',
@@ -44,6 +44,7 @@ const FILES = [
   'assets/js/outbox.js',
   'assets/js/pdf-grid.js',
   'assets/js/pdf-import.js',
+  'assets/js/pdf-ocr.js',
   'assets/js/pdf-table.js',
   'assets/js/pdf.js',
   'assets/js/printhtml.js',

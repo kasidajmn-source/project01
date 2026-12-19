@@ -259,7 +259,7 @@ function renderDetail(el, id) {
             { href: links.outlook, icon: 'external', label: 'Outlook บนเว็บ', attrs: 'target="_blank" rel="noopener noreferrer"' },
           ] })}
           ${menu({ items: [
-            { act: 'f04', icon: 'print', label: 'พิมพ์บันทึกการประชุม PT-F04' },
+            globalThis.PTRules.canUseStaffForms(store.me, p) && { act: 'f04', icon: 'print', label: 'พิมพ์บันทึกการประชุม PT-F04' },
             canEdit && { sep: true },
             canEdit && { act: 'edit', icon: 'edit', label: 'แก้ไขนัด' },
             canEdit && m.status === 'scheduled' && { act: 'done', icon: 'check', label: 'บันทึกว่าประชุมแล้ว' },
@@ -297,7 +297,7 @@ function renderDetail(el, id) {
     try { await navigator.clipboard.writeText(m.link); toast('คัดลอกลิงก์เข้าร่วมแล้ว'); } catch { toast(m.link, 'info', 8000); }
   });
   el.querySelector('[data-act="ics"]').addEventListener('click', () => download(`${m.title.replace(/[\\/:*?"<>|]/g, '-')}.ics`, icsOf(m), 'text/calendar'));
-  el.querySelector('[data-act="f04"]').addEventListener('click', () => openForm('meeting', { p, m: { ...m, minutes: el.querySelector('#mt-minutes')?.value ?? m.minutes } }));
+  el.querySelector('[data-act="f04"]')?.addEventListener('click', () => openForm('meeting', { p, m: { ...m, minutes: el.querySelector('#mt-minutes')?.value ?? m.minutes } }));
   bindLibraryBox(el);
   el.querySelector('[data-act="edit"]')?.addEventListener('click', () => openMeetingForm({ existing: m }));
   const rerender = () => renderDetail(el, id);

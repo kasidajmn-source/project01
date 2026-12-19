@@ -44,6 +44,22 @@ async function api(action, payload = {}, { url = conf.url, key = conf.key, timeo
   }
 }
 
+/**
+ * 1.0.29 เนื้อไฟล์ที่ได้จากระบบ (base64) → ลิงก์ในเครื่อง — PDF/รูปเปิดดูได้ · ชนิดอื่นดาวน์โหลด (ไม่เปิดเป็นหน้าเว็บ)
+ */
+function blobUrls(r, rec) {
+  if (!r?.base64) return null;
+  const bin = atob(r.base64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const name = String(r.name || rec?.name || '');
+  const mime = String(r.mime || rec?.mime || '');
+  const type = /pdf/i.test(mime) || /\.pdf$/i.test(name) ? 'application/pdf' : /^image\/(png|jpe?g|gif|webp)$/i.test(mime) ? mime : /^video\/(mp4|webm)$/i.test(mime) ? mime : 'application/octet-stream';
+  const blob = new Blob([bytes], { type });
+  const url = URL.createObjectURL(blob);
+  return { preview: url, download: url, blob, local: true };
+}
+
 export const gasBackend = {
   id: 'gas',
   label: 'Google Drive',
@@ -143,11 +159,14 @@ export const gasBackend = {
   kIndexFetch: (months, overwrite = false) => api('kIndexFetch', { months, overwrite }),
   kTpsoProbe: () => api('kTpsoProbe', {}),
   deleteDaily: (id) => api('deleteDaily', { id }),
-  async uploadLibraryFile(file) {
+  async uploadLibraryFile(file, onProgress, { private: priv = false } = {}) {
     const base64 = await readAsBase64(file);
-    return api('uploadLibraryFile', { name: file.name, mime: file.type || 'application/octet-stream', base64 }, { timeout: 300000 });
+    return api('uploadLibraryFile', { name: file.name, mime: file.type || 'application/octet-stream', base64, ...(priv ? { private: true } : {}) }, { timeout: 300000 });
   },
   saveLibrary: (item) => api('saveLibrary', { item }),
+  revokeContractorDrive: () => api('revokeContractorDrive', {}, { timeout: 300000 }),
+  /** 1.0.29 เอกสารในคลังที่ไม่ได้แชร์ลิงก์ (ห้องเอกสารแผนก/ระเบียบ) */
+  libraryFileUrls: async (it) => blobUrls(await api('libraryFile', { id: it.id }, { timeout: 180000 }), it.file || {}),
   deleteLibrary: (id) => api('deleteLibrary', { id }),
   /** kind: reminders | daily | weekly | monthly — send = false ดูตัวอย่าง */
   report: (kind, { projectId = '', date = '', month = '', send = false } = {}) => api('report', { kind, projectId, date, month, send }, { timeout: 300000 }),
@@ -159,8 +178,12 @@ export const gasBackend = {
   actSubmission: ({ action: op, ...rest }) => api('actSubmission', { op, ...rest }, { timeout: 120000 }),
   saveRequired: (pid, items) => api('saveRequired', { projectId: pid, items }),
 
-  async fileUrls(rec) {
+  async fileUrls(rec, { viaApi = false } = {}) {
     if (!rec.driveId) return { open: rec.url, preview: rec.url, download: rec.url };
+    // 1.0.29 ผู้รับจ้าง: เปิดไฟล์ผ่านระบบ (ไม่ได้รับสิทธิ์โฟลเดอร์ Drive ของโครงการ)
+    if (viaApi) return blobUrls(await api('fileData', { id: rec.id, raw: true }, { timeout: 180000 }), rec);
+    // 1.0.29 ไฟล์ที่ไม่ได้แชร์ลิงก์ (ห้องแผนก) — ดึงผ่านระบบ (ตรวจสิทธิ์รายไฟล์) แล้วเปิดในเครื่อง
+    if (!rec.projectId && rec.category === 'ห้องแผนก') return blobUrls(await api('fileData', { id: rec.id, raw: true }, { timeout: 180000 }), rec);
     return {
       preview: `https://drive.google.com/file/d/${rec.driveId}/preview`,
       download: `https://drive.google.com/uc?export=download&id=${rec.driveId}`,

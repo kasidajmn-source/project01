@@ -219,7 +219,14 @@ export function badChars(rows) {
   for (const r of rows) for (const c of r) n += (String(c).match(/[\u0000-\u0008\u000B-\u001F\uFFFD]/g) || []).length;
   return n;
 }
-export function stripBad(rows) { return rows.map((r) => r.map((c) => String(c).replace(/[\u0000-\u0008\u000B-\u001F\uFFFD]/g, ''))); }
+export function stripBad(rows) {
+  return rows.map((r) => {
+    const o = r.map((c) => String(c).replace(/[\u0000-\u0008\u000B-\u001F\uFFFD]/g, ''));
+    // 1.0.30 ค่าที่อ่านซ้ำของช่องตัวเลข (OCR) ติดไปกับแถว
+    if (r.alt) o.alt = r.alt;
+    return o;
+  });
+}
 
 /** หลายหน้า: บรรทัดของทุกหน้าต่อกัน (หัวตารางที่ซ้ำในหน้าถัดไปถูกตัดภายหลังโดยตัวนำเข้า) */
 export function pagesToRows(pages) {
@@ -245,6 +252,7 @@ export function cellValue(s) {
 // ---------- 1.0.27 รวมหลายหน้า: เลือกเฉพาะหน้าที่เป็นตารางรายการ (ไฟล์ราคากลางมักมี ปร.6 ปร.5 และหน้าสรุปของ ปร.4 ปนอยู่) ----------
 const POS = (c) => { const v = cellValue(c); return typeof v === 'number' && v > 0; };
 const LETTER = /[A-Za-zก-ฮ]/;
+const GRAND = /รวม\s*ทั้ง|ทั้งสิ้น|grand\s*total/i;
 /** แถวรวม: แถบสีเทา หรือขึ้นต้นด้วย "รวม/ยอดรวม/total" */
 export function isTotalRow(r) {
   return !!r.shaded || r.some((c) => /^\s*(รวม|ยอดรวม|ยอดยก|ยกมา|ยกไป|total|sum\b)/i.test(String(c ?? '')));
@@ -270,7 +278,7 @@ export function combinePages(pages) {
   for (const p of cands) weight.set(p.width, (weight.get(p.width) || 0) + p.data);
   const width = [...weight.entries()].sort((a, b) => b[1] - a[1])[0][0];
   const used = cands.filter((p) => p.width === width);
-  const pad = (r) => { const o = [...r]; while (o.length < width) o.push(''); o.shaded = r.shaded; return o; };
+  const pad = (r) => { const o = [...r]; while (o.length < width) o.push(''); o.shaded = r.shaded; if (r.alt) o.alt = r.alt; return o; };
   const out = [], totals = [];
   used.forEach((p, k) => {
     // หัวตาราง: แถวแรก ๆ ที่มีคำหัวตาราง ≥ 2 คำและไม่มีตัวเลข (+ แถวหัวตารางย่อยถัดไป)
@@ -280,12 +288,18 @@ export function combinePages(pages) {
     while (hs >= 0 && he + 1 < p.rows.length && he - hs < 2 && !p.rows[he + 1].some(POS) && p.rows[he + 1].some((c) => HEAD.test(c)) && !isDataRow(p.rows[he + 1])) he++;
     if (k === 0 && hs >= 0) out.push(...p.rows.slice(hs, he + 1).map(pad));
     const body = p.rows.slice(he + 1);
-    let total = null;
+    let total = null, end = false;
     body.forEach((r, i) => {
       const nums = r.map(cellValue).filter((v) => typeof v === 'number' && v > 0);
       // แถวรวมที่ไม่มีคำว่า "รวม" (ช่องข้อความว่าง มีแต่ยอดเงิน) ที่ท้ายหน้า
       const bare = i === body.length - 1 && nums.length === 1 && !r.some((c) => LETTER.test(String(c ?? '')));
-      if (isTotalRow(r) || bare) { if (nums.length) total = Math.max(...nums); return; }
+      if (isTotalRow(r) || bare) {
+        if (nums.length) total = Math.max(...nums);
+        // 1.0.30 หลังแถว "รวมทั้งสิ้น" เป็นช่องลงนาม/หมายเหตุ — เก็บต่อเฉพาะแถวที่เป็นรายการจริง
+        if (r.some((c) => GRAND.test(String(c ?? '')))) end = true;
+        return;
+      }
+      if (end && !isDataRow(r)) return;
       out.push(pad(r));
     });
     totals.push({ page: p.no, value: total });

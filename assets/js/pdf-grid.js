@@ -39,6 +39,115 @@ export function skewAngle(g, W, H) {
   for (let d = best - 0.1; d <= best + 0.1001; d += 0.02) { const v = score(d); if (v > bestV) { bestV = v; best = d; } }
   return Math.abs(best) < 0.05 ? 0 : Math.round(best * 100) / 100;
 }
+/** 1.0.30 หมุนภาพทีละ 90° ตามเข็มนาฬิกา (q = 1, 2, 3) → { g, W, H } — หน้าสแกนที่วางตารางแนวนอนบนกระดาษแนวตั้ง */
+export function rotateQuarter(g, W, H, q) {
+  q = ((q % 4) + 4) % 4;
+  if (!q) return { g, W, H };
+  const n = W * H;
+  const o = new Uint8Array(n);
+  if (q === 2) { for (let i = 0; i < n; i++) o[i] = g[n - 1 - i]; return { g: o, W, H }; }
+  if (q === 1) { for (let y = 0; y < H; y++) { const r = y * W, c = H - 1 - y; for (let x = 0; x < W; x++) o[x * H + c] = g[r + x]; } }
+  else { for (let y = 0; y < H; y++) { const r = y * W; for (let x = 0; x < W; x++) o[(W - 1 - x) * H + y] = g[r + x]; } }
+  return { g: o, W: H, H: W };
+}
+/**
+ * 1.0.30 แนวของบรรทัดข้อความในหน้าสแกน: 'h' = แนวนอน (ตั้งตรงหรือกลับหัว) · 'v' = แนวตั้ง (หน้าถูกหมุน 90°) · '' = บอกไม่ได้
+ * ลบเส้นยาว (เส้นตาราง) แล้วเชื่อมช่องว่างสั้น ๆ ระหว่างตัวอักษร — บรรทัดข้อความจะกลายเป็นแถบยาวตามแนวของบรรทัด
+ * เทียบความยาวเฉลี่ยของแถบแนวนอนกับแนวตั้ง (หน้าปกติ ~2.5–5 เท่า · หน้าหมุน ~0.2 เท่า)
+ */
+export function textOrientation(g, W, H) {
+  const s = Math.max(1, Math.round(Math.max(W, H) / 1650));
+  const w = Math.floor(W / s), h = Math.floor(H / s);
+  const d = new Uint8Array(w * h);
+  let dark = 0;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (g[y * s * W + x * s] < 150) { d[y * w + x] = 1; dark++; }
+  if (dark < 500) return { dir: '', ratio: 0 };
+  const L = Math.round(Math.max(w, h) * 0.03);
+  const line = new Uint8Array(w * h);
+  // เส้นยาว (เส้นตาราง/ขีดเส้นใต้) ไม่นับเป็นข้อความ
+  for (let y = 0; y < h; y++) { let a = -1; for (let x = 0; x <= w; x++) { const v = x < w && d[y * w + x]; if (v && a < 0) a = x; else if (!v && a >= 0) { if (x - a > L) for (let k = a; k < x; k++) line[y * w + k] = 1; a = -1; } } }
+  for (let x = 0; x < w; x++) { let a = -1; for (let y = 0; y <= h; y++) { const v = y < h && d[y * w + x]; if (v && a < 0) a = y; else if (!v && a >= 0) { if (y - a > L) for (let k = a; k < y; k++) line[k * w + x] = 1; a = -1; } } }
+  for (let i = 0; i < d.length; i++) if (line[i]) d[i] = 0;
+  const GAP = 8;
+  // ความยาวเฉลี่ยของแถบหลังเชื่อมช่องว่าง ≤ GAP จุด
+  const mean = (len, cnt, at) => {
+    let tot = 0, n = 0;
+    for (let i = 0; i < cnt; i++) {
+      let start = -1, last = -1;
+      for (let j = 0; j < len; j++) {
+        if (!at(i, j)) continue;
+        if (start < 0) start = j;
+        else if (j - last > GAP + 1) { tot += last - start + 1; n++; start = j; }
+        last = j;
+      }
+      if (start >= 0) { tot += last - start + 1; n++; }
+    }
+    return n ? tot / n : 0;
+  };
+  const hm = mean(w, h, (y, x) => d[y * w + x]);
+  const vm = mean(h, w, (x, y) => d[y * w + x]);
+  const ratio = vm ? hm / vm : 0;
+  return { dir: ratio >= 1.6 ? 'h' : ratio > 0 && ratio <= 0.62 ? 'v' : '', ratio: Math.round(ratio * 100) / 100 };
+}
+/**
+ * 1.0.30 ตัดส่วนกลางของหน้า (ความละเอียดเดิม ไม่ย่อ — ตัวอักษรเล็กยังอ่านได้) ขนาดไม่เกิน maxW × maxH จุด
+ * ใช้ OCR ทดลองเลือกทิศทางของหน้าอย่างรวดเร็ว · กึ่งกลางพอดี จึงเทียบหน้าที่หมุน 90° กับ 270° ได้จากบริเวณเดียวกัน → { g, W, H }
+ */
+export function sampleCrop(g, W, H, maxW = 1800, maxH = 900) {
+  const w = Math.min(W, maxW), h = Math.min(H, maxH);
+  const x0 = Math.floor((W - w) / 2), y0 = Math.floor((H - h) / 2);
+  const o = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) o.set(g.subarray((y0 + y) * W + x0, (y0 + y) * W + x0 + w), y * w);
+  return { g: o, W: w, H: h };
+}
+
+const ocrLines = (data) => {
+  const out = [];
+  for (const b of data?.blocks || []) for (const p of b.paragraphs || []) for (const l of p.lines || []) out.push(l);
+  return out;
+};
+/**
+ * 1.0.30 คุณภาพผล OCR: จำนวนอักษรของคำที่มั่นใจ (≥ 75%) และสัดส่วนต่ออักษรทั้งหมด
+ * หน้าที่หมุนผิดทิศ OCR จะอ่านเป็นอักษรมั่ว ๆ ที่ความมั่นใจต่ำ → { good, total, ratio, nums }
+ */
+export function ocrQuality(data) {
+  let good = 0, total = 0, nums = 0;
+  const hs = [];
+  for (const l of ocrLines(data)) for (const w of l.words || []) {
+    const t = String(w.text || '').trim();
+    if (!t) continue;
+    total += t.length;
+    if (w.confidence >= 75) good += t.length;
+    if (/^\d{1,3}(,\d{3})*\.\d{2}$/.test(t)) { nums++; if (w.confidence >= 60) hs.push(w.bbox.y1 - w.bbox.y0); }
+  }
+  hs.sort((a, b) => a - b);
+  // numH = ความสูงตัวเลขกลางของหน้า (จุด) — ใช้ตัดสินว่าตัวอักษรเล็กเกินไปจนควรวาดหน้าละเอียดขึ้น
+  return { good, total, ratio: total ? good / total : 0, nums, numH: hs.length >= 5 ? hs[Math.floor(hs.length / 2)] : 0 };
+}
+/**
+ * 1.0.30 ผล OCR (Tesseract blocks) → คำพร้อมตำแหน่ง { s, x, y, w, h, ln }
+ * ทิ้งบรรทัดขยะ: ทุกคำสั้น (≤ 3 อักษร) และ ความมั่นใจเฉลี่ยต่ำ หรือเป็นแถบเตี้ย (เศษเส้นตาราง/จุดไข่ปลา/รอยปากกา)
+ * ซึ่งเดิมถูกรวมเข้ากับข้อความในช่องเดียวกัน เช่น "a 2.1 งาน…" "zz รวมทั้งสิ้น"
+ */
+export function ocrWords(data, tag = '') {
+  const lines = ocrLines(data);
+  const hs = lines.filter((l) => (l.words || []).some((w) => String(w.text || '').trim().length >= 2 && w.confidence >= 75))
+    .map((l) => l.bbox.y1 - l.bbox.y0).sort((a, b) => a - b);
+  const med = hs.length ? hs[Math.floor(hs.length / 2)] : 0;
+  const words = [];
+  let li = 0;
+  for (const l of lines) {
+    li++;
+    const ws = (l.words || []).filter((w) => w.confidence > 10 && String(w.text || '').trim());
+    if (!ws.length) continue;
+    const short = ws.every((w) => String(w.text).trim().length <= 3);
+    const conf = ws.reduce((a, w) => a + w.confidence, 0) / ws.length;
+    if (short && (conf < 55 || (med && l.bbox.y1 - l.bbox.y0 < med * 0.6 && conf < 85))) continue;
+    for (const w of ws) words.push({ s: w.text, x: w.bbox.x0, y: w.bbox.y0, w: w.bbox.x1 - w.bbox.x0, h: w.bbox.y1 - w.bbox.y0, ln: `${tag}.${li}` });
+  }
+  return words;
+}
+
 /** หมุนภาพรอบจุดกึ่งกลาง (แก้ความเอียง) — ขอบที่ว่างเป็นสีขาว */
 export function rotateGray(g, W, H, deg) {
   if (!deg) return g;
@@ -215,18 +324,45 @@ function cleanScan(g, W, H) {
   for (let i = 0; i < dark.length; i++) dark[i] = g[i] < 175 ? 1 : 0;
   const mask = new Uint8Array(W * H);
   const minH = Math.max(40, Math.floor(W / 50)), minV = Math.max(40, Math.floor(H / 50)), GAP = 3;
-  const scan = (len, n, at, min) => {
+  // 1.0.30 ความหนาในแนวตั้งฉากของจุดมืดแต่ละจุด — เส้นตารางบาง (≤ T จุด) · ตัวอักษรที่ชิดกันจนเป็นแถบยาว (ฐานตัวอักษรมีเชิง/ตัวหนา)
+  // มีก้านตัวอักษรสูงตัดผ่าน จึงไม่ถูกลบเป็นเส้น (เดิมลบไปทั้งแถบ เช่น "Membrane" "4,984,060.00" จางหายจน OCR อ่านไม่ได้)
+  const T = Math.max(8, Math.round(Math.min(W, H) / 250));
+  const across = (len, n, at) => {
+    const o = new Uint16Array(W * H);
+    for (let a = 0; a < n; a++) {
+      let b = 0;
+      while (b < len) {
+        if (!dark[at(a, b)]) { b++; continue; }
+        let e = b; while (e < len && dark[at(a, e)]) e++;
+        const v = Math.min(65535, e - b);
+        for (let k = b; k < e; k++) o[at(a, k)] = v;
+        b = e;
+      }
+    }
+    return o;
+  };
+  const vlen = across(H, W, (x, y) => y * W + x), hlen = across(W, H, (y, x) => y * W + x);
+  const scan = (len, n, at, min, thick) => {
     for (let a = 0; a < n; a++) {
       let s = -1, last = -1;
       for (let b = 0; b <= len; b++) {
         const on = b < len && dark[at(a, b)];
         if (on) { if (s < 0) s = b; last = b; continue; }
-        if (s >= 0 && (b - last > GAP || b === len)) { if (last - s + 1 >= min) for (let k = s; k <= last; k++) mask[at(a, k)] = 1; s = -1; }
+        if (s >= 0 && (b - last > GAP || b === len)) {
+          const L = last - s + 1;
+          if (L >= min) {
+            let d = 0, thin = 0;
+            for (let k = s; k <= last; k++) { const i = at(a, k); if (dark[i]) { d++; if (thick[i] <= T) thin++; } }
+            // เส้นจริง: บางเกือบตลอดแนว · แถบทึบยาวมาก (แถบสีเทาในหน้าสแกน) ลบเหมือนเดิม
+            if (thin >= d * 0.85 || (d >= L * 0.97 && L >= len * 0.3 && thin < d * 0.3)) for (let k = s; k <= last; k++) mask[at(a, k)] = 1;
+          }
+          s = -1;
+        }
       }
     }
   };
-  scan(W, H, (y, x) => y * W + x, minH);
-  scan(H, W, (x, y) => y * W + x, minV);
+  scan(W, H, (y, x) => y * W + x, minH, vlen);
+  scan(H, W, (x, y) => y * W + x, minV, hlen);
   // ขยายบริเวณเส้น 2 จุด (ตารางผลรวมสะสมของ mask) แล้วทำเป็นสีขาว
   const M = new Uint32Array((W + 1) * (H + 1));
   for (let y = 0; y < H; y++) { let row = 0; for (let x = 0; x < W; x++) { row += mask[y * W + x]; M[(y + 1) * (W + 1) + x + 1] = M[y * (W + 1) + x + 1] + row; } }
@@ -313,14 +449,26 @@ export function explodeColumns(c, W, H, grid, gap = 48) {
 
 /** หน่วยที่ OCR/PDF อ่านมาแบบมีช่องว่าง/จุดเกิน ("ตร ม . ." "ลบม" "กก") → รูปแบบมาตรฐาน */
 const UNITS = { 'ตรม': 'ตร.ม.', 'ลบม': 'ลบ.ม.', 'ตรว': 'ตร.ว.', 'ตรซม': 'ตร.ซม.', 'กก': 'กก.', 'ม': 'ม.', 'มม': 'มม.', 'ซม': 'ซม.', 'กม': 'กม.', 'ลบซม': 'ลบ.ซม.',
-  'nn': 'กก.', 'AA': 'กก.', 'an': 'กก.', 'fin': 'กก.' }; // OCR อ่าน "กก." เป็นอักษรอังกฤษ
-const WORD_UNITS = /^(ชุด|ต้น|จุด|แผ่น|ท่อน|เส้น|ตัว|บาน|ชิ้น|อัน|งาน|เหมา|เหมารวม|ลิตร|ตัน|ถุง|ก้อน|คู่|หลุม|ป้าย|ม้วน|วง|โคม|เครื่อง|ระบบ|แห่ง|หลัง|ลูก|กล่อง|ถัง|LS|L\.S\.|lot|set|ea|pcs)$/i;
+  'nn': 'กก.', 'AA': 'กก.', 'an': 'กก.', 'fin': 'กก.', // OCR อ่าน "กก." เป็นอักษรอังกฤษ
+  'ป': 'ม.', 'บ': 'ม.', 'I': 'ม.', 'u': 'ม.', 'J': 'ม.' }; // 1.0.30 "ม." ตัวเล็กในหน้าสแกน
+const WORD_UNITS = /^(ชุด|ต้น|จุด|แผ่น|ท่อน|เส้น|ตัว|บาน|ชิ้น|อัน|งาน|เหมา|เหมารวม|ลิตร|ตัน|ถุง|ก้อน|คู่|หลุม|ป้าย|ม้วน|วง|โคม|เครื่อง|ระบบ|แห่ง|หลัง|ลูก|กล่อง|ถัง|ชม|ชั่วโมง|วัน|เดือน|คน|ครั้ง|เที่ยว|รอบ|เมตร|ตารางเมตร|ลูกบาศก์เมตร|กิโลกรัม|แผง|ตู้|ท่อ|ชั้น|กระสอบ|ขวด|แกลลอน|กระป๋อง|ห่อ|มัด|ด้าน|ช่อง|ต่อ|หัว|ใบ|ก้าน|LS|L\.S\.|lot|set|ea|pcs)$/i;
+/** 1.0.30 หน่วยที่รู้จัก (หลังทำให้เป็นรูปแบบมาตรฐาน) — ใช้หาคอลัมน์หน่วยและช่องหน่วยที่ OCR อ่านเพี้ยน */
+const UNIT_VALUES = new Set(Object.values(UNITS));
+export function knownUnit(v) {
+  const u = normUnit(v);
+  return !!u && (UNIT_VALUES.has(u) || WORD_UNITS.test(u.replace(/[\s.]/g, '')) || /^(m|m2|m3|kg|ton|set|ea|pcs|lot|ls|l\.s\.|job|unit|pair|no|nos)\.?$/i.test(u));
+}
 export function normUnit(v) {
   const t = String(v ?? '').replace(/[|“”"'`~_©]/g, '').trim();
   if (!t) return '';
   const k = t.replace(/[\s.:;,\-]/g, '');
   if (UNITS[k]) return UNITS[k];
   if (WORD_UNITS.test(k)) return k;
+  // 1.0.30 สระ/วรรณยุกต์ลอยที่ OCR เติมเข้ามา ("ตรูม" → ตร.ม.)
+  const k2 = k.replace(/[\u0E31\u0E34-\u0E3A\u0E47-\u0E4E]/g, '');
+  if (k2 !== k && UNITS[k2]) return UNITS[k2];
+  // อักษรเกินหนึ่งตัวหน้าหน่วยย่อ ("คตรม" → ตร.ม.)
+  if (k2.length >= 4 && UNITS[k2.slice(1)] && k2.slice(1).length >= 3) return UNITS[k2.slice(1)];
   return t.replace(/\s*\.\s*/g, '.').replace(/[\s:;,\-]+$/, '').replace(/\s+/g, ' ').trim();
 }
 /** เศษจาก OCR ในช่อง: เส้นแนวตั้ง "|" เครื่องหมายลอย ๆ ที่ต้น/ท้ายข้อความ */

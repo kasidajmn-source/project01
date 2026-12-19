@@ -265,6 +265,7 @@ function renderView(el, ctx, d, kind) {
     kind === '' && { act: 'cdaily', icon: 'print', label: 'Daily Report and Daily Request PT-F07' },
     kind === '' && d.materials && { act: 'mat', icon: 'print', label: 'ผลการตรวจวัสดุ FM-001' },
     kind === '' && d.instructions && { act: 'instr', icon: 'print', label: 'ใบสั่งการ PT-F06' },
+    kind === '' && globalThis.PTRules.canUseStaffForms(store.me, p) && { act: 'accel', icon: 'print', label: 'หนังสือแจ้งเร่งรัดงาน PT-F10' },
     kind === '' && store.canSendReport('daily', p.id) && { act: 'mail', icon: 'mail', label: 'ส่งรายงานนี้ทางอีเมล' },
     canW && { sep: true },
     canW && { act: 'pdf', icon: 'file', label: 'สร้างไฟล์ PDF เก็บในแท็บเอกสาร' },
@@ -335,6 +336,7 @@ function renderView(el, ctx, d, kind) {
   el.querySelector('[data-act="pv-open"]').addEventListener('click', () => openDailyForm(p, K.form, { rec: d }));
   el.querySelector('[data-act="print"]').addEventListener('click', () => openDailyForm(p, K.form, { rec: d }));
   el.querySelector('[data-act="instr"]')?.addEventListener('click', () => openForm('instruction', { p, daily: d }));
+  el.querySelector('[data-act="accel"]')?.addEventListener('click', () => openForm('accel', { p, date: d.date }));
   el.querySelector('[data-act="cdaily"]')?.addEventListener('click', () => {
     // มี Daily Report ของผู้รับจ้าง = ฉบับของโครงการ · ยังไม่มี = สำเนาจากรายงานนี้ (ใช้ภายนอก)
     const c = store.dailyAt(p.id, d.date, 'contractor');

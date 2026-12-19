@@ -56,11 +56,13 @@ var CONFIG = {
   MAIL_RESERVE: 15,
 };
 
-var VERSION = '1.0.28';
+var VERSION = '1.0.30';
 var LIBRARY_FOLDER = 'คลังแบบฟอร์มและระเบียบ';
 var DAILY_FILE_CATEGORY = 'รูปถ่ายความคืบหน้า';
 var SUB_FILE_CATEGORY = 'เอกสารแนบเรื่องขออนุมัติ';
 var CHAT_FILE_CATEGORY = 'ไฟล์จากห้องสนทนา';
+// 1.0.29 ไฟล์ห้องแผนก (ไม่ผูกโครงการ) และเอกสารห้องเอกสารแผนก — โฟลเดอร์ไม่แชร์ลิงก์ เปิดผ่านระบบเท่านั้น
+var DEPT_FOLDER = 'ห้องแผนก (เฉพาะคนในแผนก)';
 
 var SCHEMA = {
   Projects: ['id', 'code', 'name', 'type', 'tags', 'status', 'owner', 'manager', 'contractor', 'contractNo', 'location',
@@ -91,7 +93,7 @@ var SCHEMA = {
   Daily: ['id', 'projectId', 'date', 'weather', 'workHours', 'manpower', 'equipment', 'work', 'materials', 'stoppage', 'safety', 'instructions',
     'files', 'createdBy', 'createdByEmail', 'createdAt', 'updatedAt', 'captions', 'request', 'kind', 'rows'],
   Library: ['id', 'title', 'kind', 'workType', 'category', 'uses', 'version', 'effective', 'note', 'url', 'file', 'active', 'order', 'audience',
-    'updatedBy', 'updatedAt', 'createdAt'],
+    'updatedBy', 'updatedAt', 'createdAt', 'createdByEmail'],
   // 1.0.18 ค่า K (ข้อมูลภายใน: เฉพาะเจ้าของโครงการ ผู้ควบคุมงาน คณะกรรมการตรวจรับ) · ดัชนีราคากระทรวงพาณิชย์ใช้ร่วมทุกโครงการ
   KCalc: ['id', 'projectId', 'data', 'rev', 'updatedAt', 'updatedBy', 'updatedByEmail', 'log'],
   KIndex: ['month', 'values', 'updatedAt', 'updatedBy', 'updatedByEmail', 'prev'],
@@ -121,7 +123,7 @@ var KEY_FIELD = { Settings: 'key', Users: 'email', KIndex: 'month', Profiles: 'e
 
 // คำสั่งที่เรียกได้โดยยังไม่เข้าสู่ระบบ และคำสั่งที่ไม่ต้องล็อก
 var PUBLIC_ACTIONS = ['ping', 'requestOtp', 'verifyOtp', 'requestAccess', 'accessInfo', 'decideAccess'];
-var READ_ONLY = ['ping', 'getAll', 'requestOtp', 'fileData', 'kGet', 'accessOptions', 'avatars', 'accounts'];
+var READ_ONLY = ['ping', 'getAll', 'requestOtp', 'fileData', 'kGet', 'accessOptions', 'avatars', 'accounts', 'libraryFile'];
 // ฟิลด์ที่เฉพาะเจ้าของโครงการเปลี่ยนได้
 var OWNER_FIELDS = ['ownerRole', 'ownerSeat', 'members', 'rolePerms', 'workflow', 'slaWarnDays', 'slaLateDays'];
 
@@ -535,6 +537,10 @@ var ACTIONS = {
     projects.forEach(function (p) { ids[p.id] = true; byId[p.id] = p; });
     var pick = function (t) { return readTable_(t).filter(function (r) { return ids[r.projectId]; }); };
     var allDaily = pick('Daily');
+    var allMsgs = readTable_('Messages');
+    // 1.0.29 ไฟล์ที่ผู้ใช้เห็นได้: ผู้รับจ้างไม่เห็นเอกสารที่ผู้ควบคุมงานออก · ไฟล์ห้องแผนกเฉพาะคนในแผนก
+    var refs = fileRefs_(allDaily, allMsgs);
+    var files = readTable_('Files').filter(function (f) { return f.projectId ? ids[f.projectId] && R.canSeeFileRec(f, byId[f.projectId], me, refs) : R.canSeeFileRec(f, null, me, refs); });
     // 1.0.27 ค่าตั้งอีเมลของโครงการ (อีเมลผู้รับภายใน) ไม่ส่งให้ผู้ที่เป็นผู้รับจ้างของโครงการนั้น
     var shown = projects.map(function (p) {
       if (!p.mailRules || me.isAdmin || me.isDept || me.isExec || R.roleOf(p, me.email) !== 'contractor') return p;
@@ -544,10 +550,10 @@ var ACTIONS = {
       projects: shown,
       boq: pick('BOQ'),
       updates: pick('Updates'),
-      files: pick('Files'),
+      files: files,
       subs: pick('Submissions'),
       reqs: pick('Required'),
-      msgs: chatFor_(me, readTable_('Messages'), null),
+      msgs: chatFor_(me, allMsgs, null),
       meetings: meetingsFor_(me),
       daily: allDaily.filter(function (d) { var p = byId[d.projectId]; return p && R.canSeeDailyRec(p, me, d); }),
       // 1.0.15 วันที่มีคนเข้างาน (ทุกชนิดรายงาน) — ใช้คิดค่าที่พัก/ค่าเดินทางตามการเข้างาน แม้ผู้ใช้จะไม่เห็นรายงานของผู้ควบคุมงาน
@@ -732,6 +738,7 @@ var ACTIONS = {
   uploadFile: function (b, ctx) {
     var R = R_();
     var me = ctx.me;
+    if (b.chat === 'dept' && !b.projectId) return deptUpload_(b, me);
     var p = requireProject_(b.projectId);
     if (b.dailyId) {
       // รูปถ่าย/ไฟล์แนบของรายงานประจำวัน: ใช้สิทธิ์บันทึกความคืบหน้า
@@ -860,10 +867,20 @@ var ACTIONS = {
 
   /** 1.0.15 เนื้อไฟล์รูปภาพ (base64) — ใช้ใส่รูปในไฟล์ PDF รายงานประจำวัน · เฉพาะผู้ที่เห็นโครงการ รูปภาพไม่เกิน 10 MB */
   fileData: function (b, ctx) {
+    var R = R_();
     var rec = findById_('Files', b.id);
     if (!rec || !rec.driveId) fail_('ไม่พบไฟล์', 'notfound');
-    var p = requireProject_(rec.projectId);
-    if (!R_().canView(p, ctx.me)) forbid_();
+    // 1.0.29 ตรวจสิทธิ์รายไฟล์ (ไฟล์ห้องแผนก · เอกสารที่ผู้ควบคุมงานออกไม่ส่งให้ผู้รับจ้าง)
+    var p = rec.projectId ? requireProject_(rec.projectId) : null;
+    var me = ctx.me;
+    var con = p && !(me.isAdmin || me.isDept || me.isExec || R.isOwner(p, me)) && R.roleOf(p, me.email) === 'contractor';
+    if (!R.canSeeFileRec(rec, p, me, con ? fileRefs_(readTable_('Daily').filter(function (d) { return d.projectId === p.id; }), readTable_('Messages')) : {})) forbid_();
+    // raw: ไฟล์ทุกชนิด (ไฟล์ที่ไม่ได้แชร์ลิงก์ เช่น ไฟล์ห้องแผนก) ≤ 20 MB · ปกติดึงได้เฉพาะรูป ≤ 10 MB
+    if (b.raw) {
+      if ((+rec.size || 0) > 20 * 1048576) fail_('ไฟล์ใหญ่เกิน 20 MB — เปิดจาก Google Drive แทน', 'invalid');
+      var rb = DriveApp.getFileById(rec.driveId).getBlob();
+      return { id: rec.id, name: rec.name, mime: String(rb.getContentType() || rec.mime || 'application/octet-stream'), base64: Utilities.base64Encode(rb.getBytes()) };
+    }
     if (!/^image\//.test(String(rec.mime || ''))) fail_('ดึงได้เฉพาะไฟล์รูปภาพ', 'invalid');
     if ((+rec.size || 0) > 10 * 1048576) fail_('รูปใหญ่เกิน 10 MB', 'invalid');
     var file = DriveApp.getFileById(rec.driveId);
@@ -959,7 +976,7 @@ var ACTIONS = {
     if (m.channel === 'meeting' && !meeting) fail_('ไม่พบการประชุมนี้');
     var pid = m.channel === 'dept' ? '' : (meeting ? meeting.projectId : m.projectId);
     var p = pid ? requireProject_(pid) : null;
-    var files = p ? ownFiles_(m.files, p.id, '') : [];
+    var files = p ? ownFiles_(m.files, p.id, '') : deptFiles_(m.files, me);
     var id = m.id && R_().safeId(m.id) && !findById_('Messages', m.id) ? m.id : newId_('M');
     var msg = R.newMessage({ id: id, channel: m.channel, text: m.text, files: files }, p, me, nowIso_(), meeting);
     appendRows_('Messages', [msg]);
@@ -977,8 +994,24 @@ var ACTIONS = {
   /** ข้อความและการประชุมที่เปลี่ยนตั้งแต่ since (ใช้ดึงข้อความใหม่เป็นระยะ) */
   chatSince: function (b, ctx) {
     var since = String(b.since || '');
-    var msgs = readTable_('Messages').filter(function (m) { return !since || String(m.at) > since || String(m.editedAt || '') > since; });
-    return { msgs: chatFor_(ctx.me, msgs, null), meetings: meetingsFor_(ctx.me), at: nowIso_() };
+    var all = readTable_('Messages');
+    var msgs = chatFor_(ctx.me, all.filter(function (m) { return !since || String(m.at) > since || String(m.editedAt || '') > since; }), null);
+    // 1.0.29 ไฟล์ที่แนบกับข้อความใหม่ (รูป/ไฟล์ในห้องแผนกและห้องโครงการ) ส่งไปด้วย — เฉพาะไฟล์ที่ผู้ใช้เห็นได้
+    var want = Object.create(null);
+    msgs.forEach(function (m) { (Array.isArray(m.files) ? m.files : []).forEach(function (id) { want[id] = true; }); });
+    var files = [];
+    if (Object.keys(want).length) {
+      var R = R_();
+      var refs = fileRefs_([], all);
+      var pmap = Object.create(null);
+      projects_().forEach(function (x) { pmap[x.id] = x; });
+      readTable_('Files').forEach(function (f) {
+        if (!want[f.id]) return;
+        var p = f.projectId ? pmap[f.projectId] || null : null;
+        if (R.canSeeFileRec(f, p, ctx.me, refs)) files.push(f);
+      });
+    }
+    return { msgs: msgs, files: files, meetings: meetingsFor_(ctx.me), at: nowIso_() };
   },
   saveMeeting: function (b, ctx) {
     var R = R_();
@@ -1151,17 +1184,20 @@ var ACTIONS = {
 
   // ---------- คลังแบบฟอร์มและระเบียบ (ผู้ดูแลระบบ) ----------
   uploadLibraryFile: function (b, ctx) {
-    if (!ctx.me.isAdmin) forbid_('เฉพาะผู้ดูแลระบบเท่านั้นที่จัดการคลังแบบฟอร์มได้');
+    var R = R_();
+    var me = ctx.me;
+    if (!R.canManageLibrary(null, me)) forbid_('เฉพาะผู้ดูแลระบบและคนในแผนกเท่านั้นที่เพิ่มเอกสารในคลังได้');
     if (!b.base64) fail_('ไม่มีข้อมูลไฟล์');
     var bytes = Utilities.base64Decode(b.base64);
     if (bytes.length > CONFIG.MAX_UPLOAD_MB * 1048576) fail_('ไฟล์ใหญ่เกิน ' + CONFIG.MAX_UPLOAD_MB + ' MB');
-    var root = rootFolder_();
-    var it = root.getFoldersByName(LIBRARY_FOLDER);
-    var folder = it.hasNext() ? it.next() : root.createFolder(LIBRARY_FOLDER);
+    // 1.0.29 ห้องเอกสารแผนก/ระเบียบ (คนในแผนกเพิ่ม หรือผู้ดูแลเลือกเฉพาะคนในแผนก): เก็บในโฟลเดอร์ที่ไม่แชร์ เปิดผ่านระบบเท่านั้น
+    if (!me.isAdmin && !(/pdf/i.test(String(b.mime || '')) || /\.pdf$/i.test(String(b.name || '')))) fail_('ห้องเอกสารแผนกรับไฟล์ PDF', 'invalid');
+    var priv = !me.isAdmin || !!b.private;
+    var folder = priv ? deptFolder_() : libraryFolder_();
     var file = folder.createFile(Utilities.newBlob(bytes, b.mime || 'application/octet-stream', b.name || 'ไฟล์'));
-    // แบบฟอร์มกลางต้องเปิดได้ทุกคนในระบบ (รวมผู้รับจ้าง) จึงแชร์แบบมีลิงก์ดูได้ — ถ้าโดเมนไม่อนุญาต ผู้ดูแลแชร์โฟลเดอร์เองได้
-    try { file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW); } catch (e) { /* โดเมนอาจไม่อนุญาต */ }
-    return { name: file.getName(), mime: file.getMimeType(), size: file.getSize(), driveId: file.getId(), url: file.getUrl() };
+    // แบบฟอร์มกลางสำหรับทุกคน (รวมผู้รับจ้าง) แชร์แบบมีลิงก์ดูได้ — ถ้าโดเมนไม่อนุญาต ผู้ดูแลแชร์โฟลเดอร์เองได้
+    if (!priv) { try { file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW); } catch (e) { /* โดเมนอาจไม่อนุญาต */ } }
+    return { name: file.getName(), mime: file.getMimeType(), size: file.getSize(), driveId: file.getId(), url: priv ? '' : file.getUrl(), private: priv };
   },
   saveLibrary: function (b, ctx) {
     var R = R_();
@@ -1169,12 +1205,27 @@ var ACTIONS = {
     var old = input.id ? findById_('Library', input.id) : null;
     if (!old) input.id = newId_('L');
     var rec = R.cleanLibrary(input, ctx.me, nowIso_(), old);
+    // 1.0.29 เอกสารเฉพาะคนในแผนก (รวมระเบียบทุกฉบับ): ปิดลิงก์สาธารณะของไฟล์เดิม แล้วเปิดผ่านระบบแทน
+    if (R.libAudience(rec) === 'dept' && rec.file && rec.file.driveId && !rec.file.private) {
+      try { DriveApp.getFileById(rec.file.driveId).setSharing(DriveApp.Access.PRIVATE, DriveApp.Permission.NONE); rec.file.private = true; rec.file.url = ''; } catch (e) { /* ไฟล์ของบัญชีอื่น — ผู้ดูแลปิดแชร์เองใน Drive */ }
+    }
     upsert_('Library', rec);
     return rec;
   },
-  deleteLibrary: function (b, ctx) {
-    if (!ctx.me.isAdmin) forbid_('เฉพาะผู้ดูแลระบบเท่านั้นที่จัดการคลังแบบฟอร์มได้');
+  /** 1.0.29 เนื้อไฟล์ในคลัง (เอกสารที่ไม่ได้แชร์ลิงก์ เช่น ห้องเอกสารแผนก) — เฉพาะผู้ที่เห็นรายการนั้น ≤ 20 MB */
+  libraryFile: function (b, ctx) {
+    var R = R_();
     var it = findById_('Library', b.id);
+    if (!it || !it.file || !it.file.driveId) fail_('ไม่พบไฟล์', 'notfound');
+    var vis = projects_().filter(function (p) { return R.canView(p, ctx.me); });
+    if (!R.canSeeLibrary(it, ctx.me, vis)) forbid_();
+    if ((+it.file.size || 0) > 20 * 1048576) fail_('ไฟล์ใหญ่เกิน 20 MB', 'invalid');
+    var blob = DriveApp.getFileById(it.file.driveId).getBlob();
+    return { id: it.id, name: it.file.name, mime: String(blob.getContentType() || it.file.mime || 'application/octet-stream'), base64: Utilities.base64Encode(blob.getBytes()) };
+  },
+  deleteLibrary: function (b, ctx) {
+    var it = findById_('Library', b.id);
+    if (!R_().canManageLibrary(it || null, ctx.me)) forbid_('ลบได้เฉพาะเอกสารที่คุณเพิ่มในห้องเอกสารแผนก (ผู้ดูแลระบบลบได้ทุกรายการ)');
     if (it && it.file && it.file.driveId) { try { DriveApp.getFileById(it.file.driveId).setTrashed(true); } catch (e) { /* ignore */ } }
     deleteWhere_('Library', function (r) { return r.id === b.id; });
     return { id: b.id };
@@ -1259,6 +1310,26 @@ var ACTIONS = {
     p.updatedAt = nowIso_();
     upsert_('Projects', p);
     return { team: next, updatedAt: p.updatedAt };
+  },
+  /** 1.0.29 ถอนสิทธิ์ดูโฟลเดอร์ Drive ของผู้รับจ้างที่เคยแชร์ไว้ (ทุกโครงการ) — ผู้รับจ้างเปิดไฟล์ผ่านระบบแทน · ผู้ดูแลระบบ */
+  revokeContractorDrive: function (b, ctx) {
+    if (!ctx.me.isAdmin) forbid_('เฉพาะผู้ดูแลระบบ');
+    var R = R_();
+    var n = 0, projects = 0, errors = 0;
+    projects_().forEach(function (p) {
+      var cons = R.members(p).filter(function (m) { return m.role === 'contractor' && !R.isOwner(p, { email: m.email }); }).map(function (m) { return m.email; });
+      if (!cons.length) return;
+      var folder;
+      try { folder = projectFolder_(p); } catch (e) { return; }
+      projects++;
+      var viewers = Object.create(null);
+      try { folder.getViewers().forEach(function (u) { viewers[R.norm(u.getEmail())] = true; }); } catch (e) { /* อ่านรายชื่อไม่ได้ → ลองถอนทุกคน */ viewers = null; }
+      cons.forEach(function (e) {
+        if (viewers && !viewers[e]) return;
+        try { folder.removeViewer(e); n++; } catch (x) { errors++; }
+      });
+    });
+    return { removed: n, projects: projects, errors: errors };
   },
   // ---------- 1.0.28 รูปและข้อมูลของบัญชีผู้ใช้ ----------
   /** รูปของบัญชี (data URL) — เฉพาะบัญชีที่ผู้ใช้เห็นได้ · emails ไม่เกิน 80 */
@@ -1600,7 +1671,18 @@ function afterMembersChanged_(old, saved, me, b, ctx) {
   after.forEach(function (m) { nowSet[m.email] = true; });
   var added = after.filter(function (m) { return m.role !== 'owner' && !before[m.email]; });
   var removed = Object.keys(before).filter(function (e) { return !nowSet[e] && before[e].role !== 'owner'; });
-  shareFolder_(saved, added.map(function (m) { return m.email; }), removed);
+  // 1.0.29 แชร์โฟลเดอร์ Drive เฉพาะเจ้าหน้าที่ — ผู้รับจ้างเปิดไฟล์ผ่านระบบเท่านั้น (ไม่เห็นเอกสารภายในของโครงการใน Drive)
+  var isCon = function (m) { return m && m.role === 'contractor'; };
+  var share = added.filter(function (m) { return !isCon(m); }).map(function (m) { return m.email; });
+  var unshare = removed.slice();
+  after.forEach(function (m) {
+    var b0 = before[m.email];
+    if (!b0 || m.role === 'owner') return;
+    if (isCon(m) && !isCon(b0)) unshare.push(m.email);
+    if (!isCon(m) && isCon(b0)) share.push(m.email);
+  });
+  added.filter(isCon).forEach(function (m) { unshare.push(m.email); });
+  shareFolder_(saved, share, unshare);
   if (b.invite === false || !added.length) return null;
   var url = appUrl_(b, ctx.settings);
   return sendMails_(added.map(function (m) {
@@ -1632,6 +1714,49 @@ function dailyFileCheck_(p, me, dailyId) {
   if (d && (d.projectId !== p.id || !R.canSeeDailyRec(p, me, d) || !R.canWriteDaily(p, me, R.dailyKind(d)))) forbid_('คุณไม่มีสิทธิ์แนบไฟล์ในรายงานนี้');
   // รหัสนี้ใช้เป็นบันทึกความคืบหน้าอยู่แล้ว (ไม่ใช่รายงานประจำวัน) → ไม่ให้ผู้ที่ไม่มีสิทธิ์บันทึกความคืบหน้าแนบไฟล์
   if (!d && findById_('Updates', dailyId) && !R.can(p, me, 'recordProgress')) forbid_('คุณไม่มีสิทธิ์แนบไฟล์ในรายงานนี้');
+}
+
+/** 1.0.29 ข้อมูลประกอบการตรวจสิทธิ์ไฟล์: รายงานประจำวัน (ตามรหัส) และห้องสนทนาที่แนบไฟล์ */
+function fileRefs_(daily, msgs) {
+  var refs = { daily: Object.create(null), chat: Object.create(null) };
+  (daily || []).forEach(function (d) { refs.daily[d.id] = d; });
+  (msgs || []).forEach(function (m) { (Array.isArray(m.files) ? m.files : []).forEach(function (id) { refs.chat[id] = m.channel; }); });
+  return refs;
+}
+function libraryFolder_() {
+  var root = rootFolder_();
+  var it = root.getFoldersByName(LIBRARY_FOLDER);
+  return it.hasNext() ? it.next() : root.createFolder(LIBRARY_FOLDER);
+}
+/** โฟลเดอร์ห้องแผนก — ไม่แชร์ให้ใคร (เปิดไฟล์ผ่านระบบ) */
+function deptFolder_() {
+  var root = rootFolder_();
+  var it = root.getFoldersByName(DEPT_FOLDER);
+  return it.hasNext() ? it.next() : root.createFolder(DEPT_FOLDER);
+}
+/** 1.0.29 แนบไฟล์ในห้องแผนก: คนในแผนก ผู้บริหาร ผู้ดูแลระบบ */
+function deptUpload_(b, me) {
+  var R = R_();
+  if (!R.canPostChannel('dept', null, me, null)) forbid_('แนบไฟล์ในห้องแผนกได้เฉพาะคนในแผนก');
+  if (!b.base64) fail_('ไม่มีข้อมูลไฟล์');
+  var bytes = Utilities.base64Decode(b.base64);
+  if (bytes.length > CONFIG.MAX_UPLOAD_MB * 1048576) fail_('ไฟล์ใหญ่เกิน ' + CONFIG.MAX_UPLOAD_MB + ' MB');
+  var file = deptFolder_().createFile(Utilities.newBlob(bytes, b.mime || 'application/octet-stream', b.name || 'ไฟล์'));
+  var rec = {
+    id: newId_('F'), projectId: '', category: R.DEPT_FILE_CATEGORY, name: file.getName(), mime: file.getMimeType(),
+    size: file.getSize(), driveId: file.getId(), url: '', note: 'แนบในห้องแผนก', updateId: '', subId: '',
+    uploadedBy: me.name, uploadedByEmail: me.email, uploadedAt: nowIso_(),
+  };
+  upsert_('Files', rec);
+  return rec;
+}
+/** ไฟล์ที่แนบกับข้อความห้องแผนกได้: ไฟล์ห้องแผนกที่ผู้ส่งอัปโหลดเอง */
+function deptFiles_(ids, me) {
+  if (!Array.isArray(ids) || !ids.length) return [];
+  var R = R_();
+  var byId = Object.create(null);
+  readTable_('Files').forEach(function (f) { byId[f.id] = f; });
+  return ids.filter(function (id) { var f = byId[id]; return f && !f.projectId && f.category === R.DEPT_FILE_CATEGORY && R.norm(f.uploadedByEmail) === R.norm(me.email); }).slice(0, 10);
 }
 
 /** รับเฉพาะรหัสไฟล์ที่อยู่ในโครงการนี้ และแนบกับเรื่องนี้ */
@@ -5019,8 +5144,25 @@ return { METHODS: METHODS, PRICE_BASIS: PRICE_BASIS, PLAN_MODES: PLAN_MODES, STA
   /** รายงานของผู้ควบคุมงานเท่านั้น (รายงานทางอีเมล/สรุปประจำสัปดาห์) */
   function supDaily(list) { return (Array.isArray(list) ? list : []).filter(function (d) { return dailyKind(d) === ''; }); }
   /** รายการในคลังแบบฟอร์ม/ระเบียบ (ผู้ดูแลระบบจัดการ) */
+  // 1.0.29 ผู้เห็นเอกสารในคลัง: ทุกคน · เฉพาะเจ้าหน้าที่ กฟผ. · เฉพาะคนในแผนก (ห้องเอกสารแผนก — ระเบียบทุกฉบับอยู่ระดับนี้เสมอ)
+  var LIB_AUDIENCE = { all: 'ทุกคนในระบบ (รวมผู้รับจ้าง)', internal: 'เฉพาะเจ้าหน้าที่ กฟผ. (ไม่แสดงต่อผู้รับจ้าง)', dept: 'เฉพาะคนในแผนก (ห้องเอกสารแผนก)' };
+  function libAudience(it) {
+    if (!it) return 'all';
+    if (it.audience === 'dept' || it.kind === 'regulation') return 'dept';
+    return it.audience === 'internal' ? 'internal' : 'all';
+  }
+  /** จัดการรายการในคลังได้: ผู้ดูแลระบบทุกรายการ · คนในแผนก/ผู้บริหาร เพิ่มเอกสารในห้องเอกสารแผนก และแก้/ลบรายการที่ตนเพิ่ม */
+  function canManageLibrary(item, user) {
+    if (!user || !user.email) return false;
+    if (user.isAdmin) return true;
+    if (!deptAccess(user)) return false;
+    if (!item) return true;
+    return libAudience(item) === 'dept' && !!item.createdByEmail && norm(item.createdByEmail) === norm(user.email);
+  }
   function cleanLibrary(input, actor, nowIso, existing) {
-    if (!actor || !actor.isAdmin) throw fail('เฉพาะผู้ดูแลระบบเท่านั้นที่จัดการคลังแบบฟอร์มได้', 'forbidden');
+    if (!actor || !(actor.isAdmin || deptAccess(actor))) throw fail('เฉพาะผู้ดูแลระบบและคนในแผนกเท่านั้นที่เพิ่มเอกสารในคลังได้', 'forbidden');
+    if (!canManageLibrary(existing || null, actor)) throw fail('แก้ไข/ลบได้เฉพาะเอกสารที่คุณเพิ่มในห้องเอกสารแผนก (ผู้ดูแลระบบแก้ได้ทุกรายการ)', 'forbidden');
+    var deptOnly = !actor.isAdmin;
     input = input || {};
     var title = cut(input.title, 200);
     if (!title) throw fail('กรุณาระบุชื่อเอกสาร', 'invalid');
@@ -5029,7 +5171,7 @@ return { METHODS: METHODS, PRICE_BASIS: PRICE_BASIS, PLAN_MODES: PLAN_MODES, STA
     var file = input.file && typeof input.file === 'object' ? {
       name: cut(input.file.name, 200), mime: cut(input.file.mime, 100), size: +input.file.size || 0,
       driveId: cut(input.file.driveId, 200), spDrive: cut(input.file.spDrive, 200), url: /^https?:\/\//i.test(input.file.url || '') ? cut(input.file.url, 1000) : '',
-      localBlob: !!input.file.localBlob, id: cut(input.file.id, 80),
+      localBlob: !!input.file.localBlob, id: cut(input.file.id, 80), private: !!input.file.private,
     } : null;
     if (!url && !(file && (file.driveId || file.url || file.localBlob))) throw fail('กรุณาแนบไฟล์หรือใส่ลิงก์', 'invalid');
     var uses = (Array.isArray(input.uses) ? input.uses : []).filter(function (u) { return ownKey(LIB_USE, u); });
@@ -5038,8 +5180,10 @@ return { METHODS: METHODS, PRICE_BASIS: PRICE_BASIS, PLAN_MODES: PLAN_MODES, STA
       workType: cut(input.workType, 120), category: cut(input.category, 120), uses: uses.length ? uses : ['all'],
       version: cut(input.version, 40), effective: /^\d{4}-\d{2}-\d{2}$/.test(String(input.effective || '')) ? input.effective : '',
       note: cut(input.note, 1000), url: url, file: file, active: input.active !== false, order: +input.order || 0,
-      audience: input.audience === 'internal' ? 'internal' : 'all',
+      // คนในแผนกเพิ่มได้เฉพาะห้องเอกสารแผนก · ระเบียบอยู่ในห้องเอกสารแผนกเสมอ (คนนอกแผนกไม่เห็น)
+      audience: deptOnly || input.kind === 'regulation' ? 'dept' : ownKey(LIB_AUDIENCE, input.audience) ? input.audience : 'all',
       updatedBy: actor.name || norm(actor.email), updatedAt: nowIso, createdAt: existing ? existing.createdAt : nowIso,
+      createdByEmail: existing ? (existing.createdByEmail || '') : norm(actor.email),
     };
   }
   /** รายการในคลังที่เกี่ยวกับงานนี้ — use: sub | daily | weekly | ... ; category = หมวดเรื่อง (ถ้ามี) */
@@ -5441,14 +5585,49 @@ return { METHODS: METHODS, PRICE_BASIS: PRICE_BASIS, PLAN_MODES: PLAN_MODES, STA
     if (!canView(p, user) || !d) return false;
     return dailyKind(d) === 'contractor' || roleOf(p, user && user.email) !== 'contractor';
   }
-  /** เอกสาร "เฉพาะเจ้าหน้าที่" ไม่แสดงต่อผู้ที่เป็นผู้รับจ้างอย่างเดียว */
+  /** เอกสาร "เฉพาะเจ้าหน้าที่" ไม่แสดงต่อผู้ที่เป็นผู้รับจ้างอย่างเดียว · 1.0.29 ระเบียบและห้องเอกสารแผนก: เฉพาะคนในแผนก ผู้บริหาร ผู้ดูแลระบบ */
   function canSeeLibrary(item, user, projects) {
     if (!item || !user) return false;
     if (user.isAdmin) return true;
     if (item.active === false) return false;
-    if (item.audience !== 'internal') return true;
+    var a = libAudience(item);
+    if (a === 'dept') return deptAccess(user);
+    if (a === 'all') return true;
     if (user.isExec || user.isDept) return true;
     return (projects || []).some(function (p) { return insider(p, user); });
+  }
+  /**
+   * 1.0.29 แบบฟอร์มที่ผู้ควบคุมงานออก (บันทึกควบคุมงาน ผลตรวจวัสดุ รายงานประจำสัปดาห์ บันทึกการประชุม ใบสั่งการ หนังสือเร่งรัด ฯลฯ)
+   * เปิดได้: คนในแผนก ผู้บริหาร ผู้ดูแลระบบ และเจ้าของโครงการ/ผู้ควบคุมงานของโครงการนั้น — คนนอกแผนก (รวมผู้รับจ้าง) เปิดไม่ได้
+   */
+  function canUseStaffForms(user, p) {
+    if (!user || !user.email) return false;
+    if (deptAccess(user)) return true;
+    if (!p) return false;
+    if (isOwner(p, user)) return true;
+    return roleOf(p, user.email) === 'supervisor';
+  }
+  var DEPT_FILE_CATEGORY = 'ห้องแผนก';
+  /**
+   * 1.0.29 ไฟล์ที่ผู้ใช้เห็นได้ — refs = { daily: {id: รายงาน}, chat: {fileId: ห้อง} }
+   * ไฟล์ห้องแผนก (ไม่มีโครงการ): คนในแผนก ผู้บริหาร ผู้ดูแลระบบ
+   * ผู้รับจ้าง: ไม่เห็นเอกสารที่ผู้ควบคุมงานออก — PDF รายงานประจำวัน/สัปดาห์/ใบสั่งการที่บันทึกเข้าเอกสาร ไฟล์แนบรายงานของผู้ควบคุมงาน และไฟล์ในห้องสนทนาภายใน
+   */
+  function canSeeFileRec(f, p, user, refs) {
+    if (!f || !user || !user.email) return false;
+    if (!f.projectId) return f.category === DEPT_FILE_CATEGORY && deptAccess(user);
+    if (!p || !canView(p, user)) return false;
+    if (user.isAdmin || user.isDept || user.isExec || isOwner(p, user) || roleOf(p, user.email) !== 'contractor') return true;
+    if (f.uploadedByEmail && norm(f.uploadedByEmail) === norm(user.email)) return true; // ไฟล์ที่ตนอัปโหลดเอง
+    refs = refs || {};
+    var d = f.updateId && refs.daily ? refs.daily[f.updateId] : null;
+    if (d) return canSeeDailyRec(p, user, d);
+    if (f.category === DAILY_DOC_CATEGORY) return false;
+    if (f.category === 'ไฟล์จากห้องสนทนา') {
+      var ch = refs.chat ? refs.chat[f.id] : '';
+      return !!ch && ch !== 'internal' && ch !== 'dept';
+    }
+    return true;
   }
   function projectActive(p, today) {
     if (!p || ['done', 'cancelled', 'paused', 'planning'].indexOf(p.status) >= 0) return false;
@@ -6377,6 +6556,7 @@ return { METHODS: METHODS, PRICE_BASIS: PRICE_BASIS, PLAN_MODES: PLAN_MODES, STA
     statusOf: statusOf, dailyReportEmail: dailyReportEmail, weeklyReportEmail: weeklyReportEmail, weeklyPhotos: weeklyPhotos, dropInline: dropInline, inlineToSrc: inlineToSrc, WEEKLY_PHOTOS: WEEKLY_PHOTOS, monthlyReportEmail: monthlyReportEmail, reportRecipients: reportRecipients,
     canSeeDaily: canSeeDaily, canSeeDailyRec: canSeeDailyRec, canSeeLibrary: canSeeLibrary, projectActive: projectActive, WEEKDAYS: WEEKDAYS, jobSettings: jobSettings, dueJobs: dueJobs,
     sheetGeom: sheetGeom, sheetHtml: sheetHtml,
+    LIB_AUDIENCE: LIB_AUDIENCE, libAudience: libAudience, canManageLibrary: canManageLibrary, canUseStaffForms: canUseStaffForms, DEPT_FILE_CATEGORY: DEPT_FILE_CATEGORY, canSeeFileRec: canSeeFileRec,
     PROFILE_PHOTO_MAX: PROFILE_PHOTO_MAX, validProfilePhoto: validProfilePhoto, cleanProfile: cleanProfile, canEditProfile: canEditProfile, profileScope: profileScope, inProfileScope: inProfileScope,
     TEAM_FILE_CATEGORY: TEAM_FILE_CATEGORY, TEAM_ROLES: TEAM_ROLES, TEAM_TIERS: TEAM_TIERS, TEAM_MAX: TEAM_MAX, teamOf: teamOf, supervisorsOf: supervisorsOf, teamRights: teamRights,
     canEditTeam: canEditTeam, cleanTeam: cleanTeam, teamDiffAllowed: teamDiffAllowed, teamRaw: teamRaw,

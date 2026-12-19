@@ -1,13 +1,16 @@
 // อ่านตาราง BOQ จากไฟล์ PDF ในเครื่องผู้ใช้ (ไม่ส่งไฟล์ออกไปที่ใด)
 // 1.0.27 ทำทีละหน้า: หาตารางจากเส้นกรอบ (pdf-grid.js) แล้ววางคำลงช่อง — เลือกเฉพาะหน้าที่เป็นตารางรายการ
 // · PDF ที่มีข้อความ (บันทึกจาก Excel/Word) → ข้อความพร้อมตำแหน่งจาก pdf.js
-// · PDF ที่ตัวอักษรเป็นเส้นวาด/สแกน → แก้ความเอียง ลบเส้นตาราง แยกคอลัมน์ออกจากกัน แล้วอ่านด้วย OCR (Tesseract ภาษาไทย+อังกฤษ)
+// · PDF ที่ตัวอักษรเป็นเส้นวาด/สแกน → หาทิศทางของหน้า (1.0.30 หน้าที่วางตารางแนวนอนบนกระดาษแนวตั้ง/กลับหัว) แก้ความเอียง
+//   ลบเส้นตาราง แยกคอลัมน์ออกจากกัน แล้วอ่านด้วย OCR (Tesseract ภาษาไทย+อังกฤษ) — ขั้นตอนอยู่ใน pdf-ocr.js
 // ไลบรารีเก็บในเว็บเอง (assets/vendor) — โหลดเฉพาะตอนนำเข้า PDF
 import { pagesToRows, mergeHeader, splitQtyUnit, badChars, stripBad, combinePages } from './pdf-table.js';
-import { toGray, toRgba, skewAngle, rotateGray, findGrid, cleanForOcr, explodeColumns, gridRows, isScanLike } from './pdf-grid.js';
+import { toGray, toRgba, findGrid, gridRows } from './pdf-grid.js';
+import { ocrPage } from './pdf-ocr.js';
 
 const MAX_BYTES = 30 * 1024 * 1024;
 const MAX_PAGES = 30;
+const OCR_BASE = { tessedit_pageseg_mode: '6', tessedit_char_whitelist: '' };
 const vendor = (p) => new URL(`../vendor/${p}`, import.meta.url).href;
 
 let pdfjsP = null;
@@ -43,18 +46,21 @@ async function pageWords(pdfjs, page) {
     const t = pdfjs.Util.transform(vp.transform, it.transform);
     const h = Math.hypot(t[2], t[3]) || it.height || 0;
     if (!h) continue;
-    words.push({ s: it.str, x: t[4], y: t[5] - h, w: it.width, h });
+    // 1.0.30 ข้อความที่วางหมุน (ตารางแนวนอนบนหน้าแนวตั้ง) — ทิศของบรรทัดจากเมทริกซ์ของข้อความ
+    words.push({ s: it.str, x: t[4], y: t[5] - h, w: it.width, h, rot: Math.abs(t[1]) > Math.abs(t[0]) });
   }
   return words;
 }
 /** หน้าไหนต้อง OCR: แทบไม่มีข้อความ (ตัวอักษรเป็นเส้นวาดหรือภาพสแกน) หรืออักขระที่ถอดไม่ได้มากเกิน 3% */
 function needsOcr(words) {
   if (words.length < 8) return true;
+  // ข้อความส่วนใหญ่วางหมุน 90° — ตำแหน่งคำใช้จัดตารางไม่ได้ ให้วาดเป็นภาพแล้วใช้ OCR (หมุนหน้าให้อัตโนมัติ)
+  if (words.filter((w) => w.rot).length > words.length * 0.5) return true;
   const txt = words.map((w) => w.s).join('');
   const bad = (txt.match(/[\u0000-\u0008\u000B-\u001F�]/g) || []).length;
   return bad / Math.max(1, txt.length) > 0.03;
 }
-/** วาดหน้าเป็นภาพสีเทา (ไม่เกิน ~4,000 จุดด้านยาว) */
+/** วาดหน้าเป็นภาพสีเทา */
 async function renderGray(page, scale) {
   const vp = page.getViewport({ scale });
   const cv = document.createElement('canvas');
@@ -114,9 +120,10 @@ export async function readPdfTable(file, { onProgress = () => {}, signal } = {})
         langPath: vendor('tesseract/lang'), gzip: true,
         logger: (m) => { if (m.status === 'recognizing text' && cur) onProgress(`OCR หน้า ${cur.no}/${n} (${Math.round(m.progress * 100)}%)`, 0.15 + 0.83 * ((cur.k + m.progress) / ocrPages.length)); },
       });
-      await worker.setParameters({ tessedit_pageseg_mode: '6', preserve_interword_spaces: '1' });
+      await worker.setParameters({ ...OCR_BASE, preserve_interword_spaces: '1' });
     }
     let k = 0;
+    const turned = [];
     for (const pg of pages) {
       stop();
       const vp1 = pg.page.getViewport({ scale: 1 });
@@ -131,35 +138,30 @@ export async function readPdfTable(file, { onProgress = () => {}, signal } = {})
           : splitQtyUnit(mergeHeader(pagesToRows([pg.words])));
         continue;
       }
-      cur = { no: pg.no, k };
       onProgress(`OCR หน้า ${pg.no}/${n}`, 0.15 + 0.83 * (k / ocrPages.length));
       // 300 dpi (ไม่เกิน ~4,000 จุดด้านยาว) — ตัวอักษรไทยขนาด 10–14pt สูงราว 30–40 จุด ซึ่ง OCR อ่านได้ดี
       const scale = Math.min(300 / 72, 4000 / Math.max(vp1.width, vp1.height));
-      let { g, W, H } = await renderGray(pg.page, scale);
-      const ang = skewAngle(g, W, H);
-      if (ang) g = rotateGray(g, W, H, ang);
-      const grid = findGrid(g, W, H);
-      const clean = cleanForOcr(g, W, H, grid, { scan: isScanLike(g) });
-      g = null;
-      const read = async (img, w, h) => {
-        const cv = grayCanvas(img, w, h);
-        const r = await worker.recognize(cv, {}, { blocks: true });
-        cv.width = cv.height = 0;
-        const words = [];
-        let li = 0;
-        for (const b of r.data.blocks || []) for (const p of b.paragraphs || []) for (const l of p.lines || []) {
-          li++;
-          for (const w of l.words || []) if (w.confidence > 10) words.push({ s: w.text, x: w.bbox.x0, y: w.bbox.y0, w: w.bbox.x1 - w.bbox.x0, h: w.bbox.y1 - w.bbox.y0, ln: `${pg.no}.${li}` });
-        }
-        return words;
+      const { g, W, H } = await renderGray(pg.page, scale);
+      // 1.0.30 หน้าที่ตัวอักษรเล็ก: วาดละเอียดขึ้น (ไม่เกิน 4,800 จุดด้านยาว และ 16 ล้านจุด — เพดาน canvas ของมือถือ)
+      const hires = async (f) => {
+        const s2 = Math.min(scale * f, 4800 / Math.max(vp1.width, vp1.height), Math.sqrt(16e6 / (vp1.width * vp1.height)));
+        return s2 > scale * 1.1 ? renderGray(pg.page, s2) : null;
       };
-      if (grid) {
-        // แยกคอลัมน์ออกจากกันก่อน OCR — ตัวเลขที่ชิดหน่วย (เช่น "85ตร.ม.") ไม่ถูกอ่านรวมเป็นคำเดียว
-        const ex = explodeColumns(clean, W, H, grid);
-        pg.rows = gridRows(grid, ex.back(await read(ex.img, ex.W, ex.H)));
-      } else {
-        pg.rows = splitQtyUnit(mergeHeader(pagesToRows([await read(clean, W, H)])));
-      }
+      // ภาพตัวอย่างที่ใช้หาทิศทางของหน้าไม่นับในแถบความคืบหน้า
+      // o.params = ค่าตั้ง OCR ชั่วคราว (อ่านช่องเดียวด้วยอักษรไทยเท่านั้น) แล้วคืนค่าเดิม
+      const recognize = async (img, w, h, o = {}) => {
+        cur = o.sample || o.params ? null : { no: pg.no, k };
+        const cv = grayCanvas(img, w, h);
+        if (o.params) await worker.setParameters(o.params);
+        try { return (await worker.recognize(cv, {}, { blocks: true })).data; } finally {
+          cv.width = cv.height = 0; cur = null;
+          if (o.params) await worker.setParameters(OCR_BASE);
+          stop();
+        }
+      };
+      const res = await ocrPage(g, W, H, recognize, { tag: String(pg.no), hires, onStep: (t) => onProgress(`หน้า ${pg.no}/${n}: ${t}`, 0.15 + 0.83 * (k / ocrPages.length)) });
+      pg.rows = res.rows;
+      if (res.turn) turned.push(pg.no);
       k++;
     }
     onProgress('กำลังจัดเป็นตาราง…', 0.99);
@@ -170,7 +172,7 @@ export async function readPdfTable(file, { onProgress = () => {}, signal } = {})
     const vals = comb.totals.map((t) => t.value).filter((v) => v > 0);
     const cands = vals.length ? [...new Set([vals.reduce((a, b) => a + b, 0), vals[vals.length - 1], Math.max(...vals)].map((v) => Math.round(v * 100) / 100))] : [];
     const rows = stripBad(comb.rows);
-    return { rows, pages: n, ocrPages, used: comb.used, skipped: comb.skipped, totals: comb.totals, cands, sheets: vals.length, bad, truncated: doc.numPages > MAX_PAGES ? doc.numPages : 0 };
+    return { rows, pages: n, ocrPages, turned, used: comb.used, skipped: comb.skipped, totals: comb.totals, cands, sheets: vals.length, bad, truncated: doc.numPages > MAX_PAGES ? doc.numPages : 0 };
   } finally {
     if (worker) await worker.terminate().catch(() => {});
     try { await task.destroy(); } catch { /* ปิดเอกสารไม่ได้ก็ไม่เป็นไร */ }

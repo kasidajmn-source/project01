@@ -15,9 +15,10 @@ const initials = (n) => String(n || '?').trim().replace(/^(นาย|นาง�
 const hasAvatar = (x) => !!(x?.email && store.profilesOn && store.profileOf(x.email)?.v);
 /** รูปหน้า (โหลดภายหลังด้วย fillFaces) — รูปของบัญชีผู้ใช้ก่อน · ไม่มี = รูปทีมงานของโครงการ (1.0.27) · size = px */
 export function faceHTML(x, size = 64) {
-  if (hasAvatar(x)) return `<span class="tm-face" style="--sz:${size}px" aria-hidden="true"><img alt="" data-avatar="${esc(R.norm(x.email))}"><b>${esc(initials(x.name))}</b></span>`;
+  const pf = x?.email && R.validEmail(R.norm(x.email)) ? ` data-pf="${esc(R.norm(x.email))}"` : ''; // 1.0.29 ให้เปลี่ยนรูปได้ทันทีเมื่อบัญชีตั้งรูปใหม่
+  if (hasAvatar(x)) return `<span class="tm-face" style="--sz:${size}px"${pf} aria-hidden="true"><img alt="" data-avatar="${esc(R.norm(x.email))}"><b>${esc(initials(x.name))}</b></span>`;
   const rec = store.teamFile(x.photo);
-  return `<span class="tm-face" style="--sz:${size}px" aria-hidden="true">${rec ? `<img alt="" data-face="${esc(rec.id)}">` : ''}<b>${esc(initials(x.name))}</b></span>`;
+  return `<span class="tm-face" style="--sz:${size}px"${pf} aria-hidden="true">${rec ? `<img alt="" data-face="${esc(rec.id)}">` : ''}<b>${esc(initials(x.name))}</b></span>`;
 }
 /**
  * 1.0.28 ทีมงานที่แสดง: ตำแหน่ง/หน่วยงาน/โทรศัพท์จากบัญชีผู้ใช้ (ถ้ามี) ก่อนค่าที่ใส่ในโครงการ
@@ -128,7 +129,11 @@ export function openTeamEditor(p, { onDone, focus = '' } = {}) {
       <div class="tm-add">${rights.full || rights.helpers ? `<button type="button" class="btn btn-sm" data-add="helper">${icon('plus')}เพิ่มผู้ช่วยงานจากแผนก</button>` : ''}
         ${rights.full ? `<button type="button" class="btn btn-sm btn-ghost" data-add="staff">${icon('plus')}เพิ่มบุคลากรอื่น (เช่น วิศวกร/โฟร์แมนผู้รับจ้าง)</button>` : ''}</div>`,
     footer: '<button class="btn" data-close>ยกเลิก</button><button class="btn btn-primary" data-act="tm-save">บันทึกทีมงาน</button>',
+    // 1.0.29 ตั้งรูปบัญชีจากหน้านี้แล้วปิดโดยไม่บันทึกทีมงาน → หน้าที่อยู่ข้างหลังวาดใหม่ให้เห็นรูป/ตำแหน่งทันที
+    onClose: () => { if (profChanged && !saved) onDone?.(); },
   });
+  let profChanged = false;
+  let saved = false;
   const list = m.el.querySelector('#tm-edit');
   const draw = () => {
     list.innerHTML = rows.map((x, i) => {
@@ -175,7 +180,7 @@ export function openTeamEditor(p, { onDone, focus = '' } = {}) {
       } catch (ex) { toast(ex.message, 'bad', 6000); lab.classList.remove('is-busy'); }
     }));
     list.querySelectorAll('[data-nophoto]').forEach((b) => b.addEventListener('click', () => { rows[+b.dataset.nophoto].photo = ''; draw(); }));
-    list.querySelectorAll('[data-acc]').forEach((b) => b.addEventListener('click', () => { const x = rows[+b.dataset.acc]; openProfileEditor(x.email, { name: x.name, onDone: draw }); }));
+    list.querySelectorAll('[data-acc]').forEach((b) => b.addEventListener('click', () => { const x = rows[+b.dataset.acc]; openProfileEditor(x.email, { name: x.name, onDone: () => { profChanged = true; draw(); } }); }));
     list.querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', async () => {
       const x = rows[+b.dataset.del];
       if (x.name && !(await confirmBox({ title: 'เอาออกจากทีมงาน', message: `เอา "${esc(x.name)}" ออกจากทีมงานของโครงการนี้?`, ok: 'เอาออก', danger: true }))) return;
@@ -211,6 +216,7 @@ export function openTeamEditor(p, { onDone, focus = '' } = {}) {
     try {
       await store.saveTeam(p.id, out);
       toast('บันทึกทีมงานแล้ว');
+      saved = true;
       m.close();
       onDone?.();
     } catch (ex) { toast(ex.message, 'bad', 7000); setBusy(btn, false); }

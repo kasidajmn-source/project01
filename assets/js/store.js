@@ -338,9 +338,22 @@ export const store = {
   },
   updatesOf(pid) { return sortUpdates(this.data.updates.filter((u) => u.projectId === pid)); },
   filesOf(pid) {
-    return this.data.files.filter((f) => f.projectId === pid)
+    // 1.0.29 ผู้รับจ้างไม่เห็นเอกสารที่ผู้ควบคุมงานออก (Google: เซิร์ฟเวอร์กรองให้แล้ว · ระบบอื่นกรองในเครื่อง)
+    const p = this.project(pid);
+    const see = this.mode === 'gas' || this.legacy || !p ? null : this._fileRefs();
+    return this.data.files.filter((f) => f.projectId === pid && (!see || R.canSeeFileRec(f, p, this.me, see)))
       .sort((a, b) => String(b.uploadedAt || '').localeCompare(String(a.uploadedAt || '')));
   },
+  _fileRefs() {
+    if (this._frV === version && this._fr) return this._fr;
+    const refs = { daily: Object.create(null), chat: Object.create(null) };
+    for (const d of this.data.daily || []) refs.daily[d.id] = d;
+    for (const m of this.data.msgs || []) for (const id of m.files || []) refs.chat[id] = m.channel;
+    this._fr = refs; this._frV = version;
+    return refs;
+  },
+  /** 1.0.29 แนบไฟล์ในห้องแผนกได้: Google Drive (Code.gs 1.0.29) และโหมดทดลอง */
+  get deptFilesOn() { return !this.legacy && (this.mode === 'local' || (this.mode === 'gas' && !this.serverOutdated('1.0.29'))); },
   /** 1.0.27 ไฟล์ในคลังเอกสาร (ไม่รวมรูปทีมงาน — แสดงในแผงทีมงาน) */
   docsOf(pid) { return this.filesOf(pid).filter((f) => f.category !== R.TEAM_FILE_CATEGORY); },
   subsOf(pid) {
@@ -1080,6 +1093,12 @@ export const store = {
     } else if (chat) {
       if (!R.canPostChannel(chat, this.project(pid), this.me, chat === 'meeting' ? this.meeting(refId) : null)) throw permError('คุณไม่มีสิทธิ์แนบไฟล์ในห้องนี้');
       category = CHAT_FILE_CATEGORY;
+      // 1.0.29 ห้องแผนก (ไม่ผูกโครงการ): เก็บในโฟลเดอร์ห้องแผนกที่ไม่แชร์ลิงก์
+      if (!pid) {
+        if (chat !== 'dept') throw new Error('ไม่ได้ระบุโครงการ');
+        if (!this.deptFilesOn) throw new Error(this.mode === 'gas' ? 'แนบไฟล์ในห้องแผนกได้หลังอัปเดต Code.gs เป็น 1.0.29' : 'ระบบ SharePoint/OneDrive ยังแนบไฟล์ในห้องแผนกไม่ได้ — วางลิงก์แทน');
+        category = R.DEPT_FILE_CATEGORY;
+      }
     } else if (dailyId) {
       if (!R.canWriteDaily(this.project(pid), this.me, 'contractor')) throw permError('คุณไม่มีสิทธิ์แนบไฟล์ในรายงานประจำวันของโครงการนี้');
       const dref = this.data.daily.find((x) => x.id === dailyId);
@@ -1170,6 +1189,8 @@ export const store = {
       const preview = isPdf && blob.type !== 'application/pdf' ? URL.createObjectURL(new Blob([blob], { type: 'application/pdf' })) : url;
       return { preview, download: url, blob, local: true };
     }
+    // 1.0.29 ผู้รับจ้างของโครงการ (Google): ดึงไฟล์ผ่านระบบ — ตรวจสิทธิ์รายไฟล์ ไม่ต้องมีสิทธิ์โฟลเดอร์ Drive
+    if (this.mode === 'gas' && rec.driveId && rec.projectId && !this.serverOutdated('1.0.29') && this.isContractorOf(rec.projectId) && !R.isOwner(this.project(rec.projectId), this.me)) return this.backend.fileUrls(rec, { viaApi: true });
     if (this.cloud && (rec.driveId || rec.mime !== 'link')) return this.backend.fileUrls(rec);
     // ลิงก์ที่ไม่ใช่ http(s) (เช่น javascript:) ไม่เปิดให้
     const u = /^https?:\/\//i.test(String(rec.url || '')) ? rec.url : '';
@@ -1331,7 +1352,7 @@ export const store = {
     const p = pid ? this.project(pid) : null;
     const id = uid('M');
     R.newMessage({ ...input, id, files: files.length ? ['x'] : [] }, p, me, nowIso(), meeting);
-    if (files.length && !p) throw new Error('แนบไฟล์ได้เฉพาะห้องของโครงการ — ห้องแผนกให้วางลิงก์แทน');
+    if (files.length && !p && !(input.channel === 'dept' && this.deptFilesOn)) throw new Error(input.channel === 'dept' ? 'ระบบนี้ยังแนบไฟล์ในห้องแผนกไม่ได้ — วางลิงก์แทน' : 'แนบไฟล์ได้เฉพาะห้องของโครงการ');
     const fileIds = [];
     let i = 0;
     for (const f of files) {
@@ -1419,6 +1440,8 @@ export const store = {
       const cur = this.data.msgs.find((x) => x.id === m.id);
       if (!cur || JSON.stringify(cur) !== JSON.stringify(m)) { this._upsert('msgs', m); changed++; }
     }
+    // 1.0.29 ไฟล์ที่แนบมากับข้อความใหม่ (เช่น รูปในห้องแผนก)
+    for (const f of r.files || []) if (f?.id && !this.data.files.some((x) => x.id === f.id)) { this._upsert('files', f); changed++; }
     if (r.meetings) {
       for (const m of r.meetings) {
         const cur = this.meeting(m.id);
@@ -1654,13 +1677,17 @@ export const store = {
   async saveLibrary(input, file = null, onProgress) {
     this._assertNew('library', 'คลังแบบฟอร์ม');
     const me = this.me;
-    if (!me.isAdmin) throw permError('เฉพาะผู้ดูแลระบบเท่านั้นที่จัดการคลังแบบฟอร์มได้');
     const old = input.id ? this.data.library.find((x) => x.id === input.id) : null;
-    R.cleanLibrary({ ...input, file: file ? { name: file.name, localBlob: true } : input.file }, me, nowIso(), old);
+    // 1.0.29 ผู้ดูแลระบบ: ทุกรายการ · คนในแผนก: เพิ่มในห้องเอกสารแผนก (PDF) และแก้/ลบรายการที่ตนเพิ่ม
+    if (!R.canManageLibrary(old, me)) throw permError(old ? 'แก้ไขได้เฉพาะเอกสารที่คุณเพิ่มในห้องเอกสารแผนก' : 'เฉพาะผู้ดูแลระบบและคนในแผนกเท่านั้นที่เพิ่มเอกสารในคลังได้');
+    if (!me.isAdmin && this.mode === 'gas' && this.serverOutdated('1.0.29')) throw new Error('คนในแผนกเพิ่มเอกสารได้หลังอัปเดต Code.gs เป็น 1.0.29');
+    if (!me.isAdmin && file && !(/pdf/i.test(file.type || '') || /\.pdf$/i.test(file.name || ''))) throw new Error('ห้องเอกสารแผนกรับไฟล์ PDF');
+    const saving = R.cleanLibrary({ ...input, file: file ? { name: file.name, localBlob: true } : input.file }, me, nowIso(), old);
+    const priv = R.libAudience(saving) === 'dept';
     let fileRec = input.file || null;
     if (file) {
       if (file.size > this.maxUploadBytes()) throw new Error(`ไฟล์ "${file.name}" ใหญ่เกิน ${Math.round(this.maxUploadBytes() / 1048576)} MB`);
-      if (this.cloud) fileRec = await this.backend.uploadLibraryFile(file, onProgress);
+      if (this.cloud) fileRec = await this.backend.uploadLibraryFile(file, onProgress, { private: priv });
       else {
         const fid = uid('LF');
         await idb.put(fid, file);
@@ -1680,9 +1707,9 @@ export const store = {
     return saved;
   },
   async deleteLibrary(id) {
-    if (!this.me.isAdmin) throw permError('เฉพาะผู้ดูแลระบบเท่านั้นที่จัดการคลังแบบฟอร์มได้');
     this._assertNew('library', 'คลังแบบฟอร์ม');
     const rec = this.data.library.find((x) => x.id === id);
+    if (!R.canManageLibrary(rec || null, this.me)) throw permError('ลบได้เฉพาะเอกสารที่คุณเพิ่มในห้องเอกสารแผนก (ผู้ดูแลระบบลบได้ทุกรายการ)');
     if (this.cloud) await this.backend.deleteLibrary(id, rec);
     else if (rec?.file?.localBlob) await idb.del(rec.file.id).catch(() => {});
     this.data.library = this.data.library.filter((x) => x.id !== id);
@@ -1690,6 +1717,8 @@ export const store = {
   },
   /** ลิงก์เปิด/ดาวน์โหลดเอกสารในคลัง */
   async libraryUrls(it) {
+    // 1.0.29 เอกสารที่ไม่ได้แชร์ลิงก์ (ห้องเอกสารแผนก/ระเบียบ) — ดึงผ่านระบบ ตรวจสิทธิ์ก่อนส่ง
+    if (this.mode === 'gas' && it.file?.private && it.file.driveId) return this.backend.libraryFileUrls(it);
     if (it.file && (it.file.driveId || it.file.localBlob)) return this.fileUrls({ ...it.file, id: it.file.id || it.id });
     const u = /^https?:\/\//i.test(String(it.url || '')) ? it.url : '';
     return { open: u, preview: u, download: u };
