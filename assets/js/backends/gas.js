@@ -112,6 +112,10 @@ export const gasBackend = {
   },
   /** 1.0.8: ผู้ดูแลระบบบังคับออกจากระบบ/ปลดล็อกอีเมลหนึ่ง */
   revokeSessions: (email) => api('revokeSessions', { email }),
+  // 1.0.33 ความปลอดภัย
+  securityReport: () => api('securityReport', {}, { timeout: 60000 }),
+  reactivateUser: (email) => api('reactivateUser', { email }),
+  auditFile: (id) => api('auditFile', { id }, { timeout: 20000 }),
 
   async getAll() {
     const d = await api('getAll');

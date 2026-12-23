@@ -238,6 +238,26 @@ if (typeof document !== 'undefined' && !window.__ptMenu) {
 }
 
 // ---------- toast ----------
+// 1.0.33 ลิงก์ "ข้ามไปยังเนื้อหา": โฟกัสเนื้อหาหลักโดยไม่เปลี่ยนหน้า (ระบบใช้ # เป็นที่อยู่หน้า)
+document.addEventListener('click', (e) => {
+  const a = e.target?.closest?.('.skip-link');
+  if (!a) return;
+  e.preventDefault();
+  const v = document.getElementById('view');
+  v?.focus();
+  v?.scrollIntoView({ block: 'start' });
+});
+
+// 1.0.33 ปุ่มเลือกไฟล์ที่เป็น <label> (ซ่อน input) กดด้วยแป้นพิมพ์ได้ — Enter/Space เปิดหน้าต่างเลือกไฟล์
+document.addEventListener('keydown', (e) => {
+  const lab = e.target?.closest?.('label[data-file-btn]');
+  if (!lab || (e.key !== 'Enter' && e.key !== ' ')) return;
+  const inp = lab.querySelector('input[type="file"]');
+  if (!inp || inp.disabled) return;
+  e.preventDefault();
+  inp.click();
+});
+
 export function toast(msg, tone = 'ok', ms = 3200) {
   const root = document.getElementById('toasts');
   const el = document.createElement('div');

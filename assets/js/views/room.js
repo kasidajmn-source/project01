@@ -64,8 +64,8 @@ export function mountRoom(el, opts) {
     ${canPost ? `<form class="rm-compose">
       <div class="rm-picked" hidden></div>
       <div class="rm-row">
-        ${canAttach ? `<label class="icon-btn rm-attach" title="แนบไฟล์หรือรูป" aria-label="แนบไฟล์หรือรูป">${icon('clip')}<input type="file" multiple hidden></label>
-        <label class="icon-btn rm-attach" title="แนบรูป (ถ่ายรูปบนมือถือได้)" aria-label="แนบรูป">${icon('image')}<input type="file" accept="image/*" multiple hidden></label>` : ''}
+        ${canAttach ? `<label class="icon-btn rm-attach" role="button" tabindex="0" data-file-btn title="แนบไฟล์หรือรูป" aria-label="แนบไฟล์หรือรูป">${icon('clip')}<input type="file" multiple hidden></label>
+        <label class="icon-btn rm-attach" role="button" tabindex="0" data-file-btn title="แนบรูป (ถ่ายรูปบนมือถือได้)" aria-label="แนบรูป">${icon('image')}<input type="file" accept="image/*" multiple hidden></label>` : ''}
         <textarea rows="1" maxlength="${R.MAX_MSG}" placeholder="พิมพ์ข้อความ…" title="Enter = ส่ง · Shift+Enter = ขึ้นบรรทัดใหม่" aria-label="ข้อความ"></textarea>
         <button class="btn btn-primary rm-send" type="submit" aria-label="ส่ง">${icon('send')}</button>
       </div>

@@ -305,7 +305,7 @@ export function openSignMaker(p) {
   const logoBox = m.el.querySelector('#sgm-logo');
   const drawLogoBox = () => {
     logoBox.innerHTML = `${logo ? `<span class="tag tag-ok">${icon('check')}ใส่ตราแล้ว${bl && logoSrc === bl.src ? ' (ตราหน่วยงานของระบบ)' : ''}</span>` : `<span class="tag tag-bad">${icon('alert')}ยังไม่มีตรา กฟผ.</span>`}
-      <label class="btn btn-sm">${icon('upload')}${logo ? 'เปลี่ยนไฟล์ตรา' : 'เลือกไฟล์ตราทางการ (PNG/JPG)'}<input type="file" accept="image/png,image/jpeg,image/webp" hidden id="sgm-lf"></label>
+      <label role="button" tabindex="0" data-file-btn class="btn btn-sm">${icon('upload')}${logo ? 'เปลี่ยนไฟล์ตรา' : 'เลือกไฟล์ตราทางการ (PNG/JPG)'}<input type="file" accept="image/png,image/jpeg,image/webp" hidden id="sgm-lf"></label>
       ${logo && !(bl && logoSrc === bl.src) ? '<button type="button" class="btn btn-sm btn-ghost" data-act="nologo">เอาตราออก</button>' : ''}
       <small class="muted">ใช้ไฟล์ตราที่ได้รับจากหน่วยงานเท่านั้น — ผู้ดูแลระบบใส่ตราประจำระบบได้ที่ assets/brand</small>`;
   };

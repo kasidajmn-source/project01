@@ -130,7 +130,7 @@ export function renderLibrary(el) {
   </section>` : ''}
   <section class="panel">
     <div class="toolbar">
-      <div class="chips" role="tablist">${[['', 'ทั้งหมด'], ...Object.entries(R.LIB_KINDS)].map(([k, l]) => `<button class="chip-btn ${st.kind === k ? 'is-on' : ''}" data-kind="${k}">${esc(l)} <em>${all.filter((x) => !k || x.kind === k).length}</em></button>`).join('')}</div>
+      <div class="chips" role="tablist">${[['', 'ทั้งหมด'], ...Object.entries(R.LIB_KINDS)].map(([k, l]) => `<button class="chip-btn ${st.kind === k ? 'is-on' : ''}" role="tab" aria-selected="${st.kind === k}" data-kind="${k}">${esc(l)} <em>${all.filter((x) => !k || x.kind === k).length}</em></button>`).join('')}</div>
       <label class="search">${icon('search')}<input type="search" id="lb-q" placeholder="ค้นหาชื่อหรือหมายเหตุ" value="${esc(st.q)}" aria-label="ค้นหาเอกสาร"></label>
       ${works.length ? `<select id="lb-w" aria-label="ประเภทงาน"><option value="">ทุกประเภทงาน</option>${works.map((w) => `<option ${st.work === w ? 'selected' : ''}>${esc(w)}</option>`).join('')}</select>` : ''}
     </div>

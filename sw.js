@@ -7,7 +7,7 @@
  */
 'use strict';
 // SW BEGIN
-const VERSION = '1.0.32';
+const VERSION = '1.0.33';
 const FILES = [
   'assets/brand/brand.json',
   'assets/css/styles.css',
@@ -76,6 +76,7 @@ const FILES = [
   'assets/js/views/projects.js',
   'assets/js/views/reports.js',
   'assets/js/views/room.js',
+  'assets/js/views/security.js',
   'assets/js/views/settings.js',
   'assets/js/views/summary.js',
   'assets/js/views/tab-boq.js',

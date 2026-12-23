@@ -27,7 +27,7 @@ export function bindVoteEditor(root, k) {
       <span class="vo-no">${String.fromCharCode(65 + i)}</span>
       <input data-vo="${i}|label" value="${esc(o.label)}" placeholder="ชื่อแบบ/สี เช่น เทาอ่อน รหัส 7021" maxlength="120" aria-label="ตัวเลือก ${i + 1}">
       <input data-vo="${i}|detail" value="${esc(o.detail)}" placeholder="รายละเอียด (ยี่ห้อ รุ่น ราคา)" maxlength="500" aria-label="รายละเอียดตัวเลือก ${i + 1}">
-      <label class="btn btn-sm vo-pic" title="แนบรูปตัวอย่าง">${icon(o.file ? 'check' : 'clip')}<span>${o.file ? esc(o.file.name.slice(0, 18)) : 'รูปตัวอย่าง'}</span><input type="file" accept="image/*,.pdf" hidden data-vf="${i}"></label>
+      <label role="button" tabindex="0" data-file-btn class="btn btn-sm vo-pic" title="แนบรูปตัวอย่าง">${icon(o.file ? 'check' : 'clip')}<span>${o.file ? esc(o.file.name.slice(0, 18)) : 'รูปตัวอย่าง'}</span><input type="file" accept="image/*,.pdf" hidden data-vf="${i}"></label>
       ${st.options.length > 2 ? `<button type="button" class="icon-btn" data-vrm="${i}" aria-label="ลบตัวเลือก">${icon('x')}</button>` : '<span></span>'}
     </div>`).join('');
     box.querySelector('[data-vadd]').hidden = st.options.length >= MAX_OPTS;

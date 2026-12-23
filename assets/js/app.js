@@ -9,6 +9,7 @@ import { renderSummary } from './views/summary.js';
 import { renderSettings, applyTheme } from './views/settings.js';
 import { renderInbox, inboxCount } from './views/inbox.js';
 import { renderHelp } from './views/help.js';
+import { renderSecurity } from './views/security.js';
 import { renderChat } from './views/chat.js';
 import { renderMeetings } from './views/meetings.js';
 import { renderActivity } from './views/activity.js';
@@ -109,6 +110,7 @@ const routes = [
   [/^#\/p\/([^/?]+)(?:\/([^/?]+))?(?:\/([^?]+))?/, (m) => renderProject(view, m[1], m[2], m[3]), 'projects'],
   [/^#\/summary\/?$/, () => renderSummary(view), 'summary'],
   [/^#\/settings\/?$/, () => renderSettings(view), 'settings'],
+  [/^#\/security\/?$/, () => renderSecurity(view), 'settings'], // 1.0.33 ตรวจความปลอดภัย (ผู้ดูแลระบบ)
   [/^#\/help\/?$/, () => renderHelp(view), 'help'],
   [/^#\/chat(?:\/([^?]+))?\/?$/, (m) => renderChat(view, m[1] || ''), 'chat'],
   [/^#\/meetings(?:\/([^/?]+))?\/?$/, (m) => renderMeetings(view, m[1] || ''), 'chat'],

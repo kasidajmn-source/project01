@@ -268,6 +268,7 @@
   }
   function canView(p, user) {
     if (!p || !user) return false;
+    if (closedLocked(p, user)) return false;
     return !!(user.isAdmin || user.isExec || user.isDept || roleOf(p, user.email) || isOwner(p, user));
   }
   /** user = { email, isAdmin, isExec } ; perm = คีย์ใน PERMS หรือ 'view' | 'manageMembers' | 'deleteProject' */
@@ -278,6 +279,7 @@
     if (perm === 'deleteProject') return isOwner(p, user) || isCreator(p, user) || !!user.isAdmin;
     if (perm === 'transferOwner') return isOwner(p, user) || !!user.isAdmin;
     if (perm === 'view') return canView(p, user);
+    if (closedLocked(p, user)) return false;
     if (isOwner(p, user)) return true;
     var role = roleOf(p, user.email);
     if (!role) return !!user.isAdmin && perm !== 'submit' && perm !== 'approve';
@@ -804,7 +806,46 @@
     if (o.slaWarnDays && o.slaLateDays && o.slaLateDays < o.slaWarnDays) throw fail('จำนวนวันของสีแดงต้องไม่น้อยกว่าสีเหลือง', 'invalid');
     if (o.accessApproval != null) o.accessApproval = String(o.accessApproval) === '1' ? '1' : '0';
     if (o.mailRules != null && o.mailRules !== '') o.mailRules = cleanMailRules(o.mailRules); // 1.0.26
+    // 1.0.33 นโยบายความปลอดภัย (0 = ปิด)
+    if (o.inactiveDays != null) o.inactiveDays = pickDays(o.inactiveDays, INACTIVE_OPTIONS);
+    if (o.closedGraceDays != null) o.closedGraceDays = pickDays(o.closedGraceDays, CLOSED_GRACE_OPTIONS);
     return o;
+  }
+  /** 1.0.33 ตัวเลือกนโยบาย: ระงับบัญชีที่ไม่ได้ใช้ (วัน) · ผู้รับจ้างดูโครงการที่ปิดแล้วได้อีก (วัน) */
+  var INACTIVE_OPTIONS = [0, 60, 90, 180, 365];
+  var CLOSED_GRACE_OPTIONS = [0, 7, 30, 60, 90];
+  function pickDays(v, opts) {
+    var n = Math.round(Number(v));
+    return opts.indexOf(n) >= 0 ? n : 0;
+  }
+  /** บทบาทของบุคคลภายนอก (ฝั่งผู้รับจ้าง) — ใช้กับนโยบายปิดสิทธิ์หลังปิดโครงการ */
+  var OUTSIDE_ROLES = ['contractor', 'staff'];
+  /** วันที่ปิดโครงการ (โครงการที่ปิดก่อน 1.0.33 ไม่มี closedAt → ใช้วันที่แก้ไขล่าสุด) */
+  function closedSince(p) {
+    if (!p || p.status !== 'closed') return '';
+    return String(p.closedAt || p.updatedAt || '');
+  }
+  /**
+   * 1.0.33 ผู้รับจ้าง/ทีมผู้รับจ้างหมดสิทธิ์เข้าโครงการที่ปิดครบ N วันแล้ว (user.closedGraceDays มาจากการตั้งค่ากลาง · 0 = ไม่จำกัด)
+   * ผู้ดูแลระบบ ผู้บริหาร คนในแผนก และเจ้าของโครงการไม่ถูกจำกัด
+   */
+  function closedLocked(p, user, nowMs) {
+    if (!p || !user || user.isAdmin || user.isExec || user.isDept) return false;
+    var days = +user.closedGraceDays || 0;
+    if (!days || p.status !== 'closed' || isOwner(p, user)) return false;
+    if (OUTSIDE_ROLES.indexOf(roleOf(p, user.email)) < 0) return false;
+    var t = Date.parse(closedSince(p));
+    if (!isFinite(t)) return false;
+    return (nowMs || Date.now()) - t > days * 864e5;
+  }
+  /** 1.0.33 บัญชีที่ไม่ได้ใช้งานเกินกำหนด (ใช้ตอนเข้าสู่ระบบ) — u = แถวใน Users · ผู้ใช้ใหม่ (ยังไม่เคยเข้า) ไม่ถูกระงับ */
+  function inactiveLocked(u, days, nowMs) {
+    days = +days || 0;
+    if (!days || !u) return false;
+    var last = 0;
+    ['lastSeenAt', 'lastLoginAt', 'enabledAt'].forEach(function (k) { var t = Date.parse(u[k] || ''); if (isFinite(t) && t > last) last = t; });
+    if (!last) return false;
+    return (nowMs || Date.now()) - last > days * 864e5;
   }
 
   function cleanVote(v, allowedFiles, actor, nowIso) {
@@ -2988,7 +3029,7 @@
     SUB_STATUS: SUB_STATUS, ACTIONS: ACTIONS,
     norm: norm, validEmail: validEmail, looksMistyped: looksMistyped, thaiKeysToEn: thaiKeysToEn,
     INSTALL_MAX: INSTALL_MAX, cleanInstallments: cleanInstallments, SIGN_KEYS: SIGN_KEYS, SIGN_SIZES: SIGN_SIZES, cleanSign: cleanSign, signSizeFor: signSizeFor, listHas: listHas, parseList: parseList, subNo: subNo,
-    members: members, roleOf: roleOf, memberName: memberName, permsOf: permsOf, isOwner: isOwner, isCreator: isCreator,
+    members: members, roleOf: roleOf, memberName: memberName, permsOf: permsOf, isOwner: isOwner, isCreator: isCreator, closedLocked: closedLocked, closedSince: closedSince, inactiveLocked: inactiveLocked, INACTIVE_OPTIONS: INACTIVE_OPTIONS, CLOSED_GRACE_OPTIONS: CLOSED_GRACE_OPTIONS, OUTSIDE_ROLES: OUTSIDE_ROLES,
     canView: canView, can: can, canCreateProject: canCreateProject,
     workflows: workflows, workflowFor: workflowFor, stepLabel: stepLabel, approversFor: approversFor, ownerActsAs: ownerActsAs,
     currentApprovers: currentApprovers, canDecide: canDecide, canComment: canComment, canResubmit: canResubmit, canCancel: canCancel,

@@ -77,7 +77,7 @@ export function mountGuide() {
   window.addEventListener('pt:mascot', () => { paintFab(); refreshFab(); });
   window.addEventListener('pt:mascot-pack', () => { paintFab(); refreshFab(); });
   document.body.appendChild(fab);
-  // 1.0.32 มือถือ: เลื่อนลงเพื่ออ่าน → ปุ่มไกด์หลบลง ไม่บังเนื้อหา · เลื่อนขึ้นหรือกลับบนสุด → กลับมา
+  // 1.0.32 เลื่อนลงเพื่ออ่าน → ปุ่มไกด์หลบลง ไม่บังเนื้อหา · เลื่อนขึ้นหรือกลับบนสุด → กลับมา (1.0.33 ทุกขนาดจอ)
   let lastY = window.scrollY;
   window.addEventListener('scroll', () => {
     const y = window.scrollY;

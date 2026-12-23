@@ -67,20 +67,20 @@ function renderHistory(el, ctx) {
   </div>
   <section class="panel panel-flush">
     <div class="table-wrap">
-      <table class="hist">
+      <table class="hist hist-cards">
         <thead><tr><th>สัปดาห์</th><th>วันที่</th><th class="r">ผลงานสะสม</th><th class="r">เพิ่มขึ้น</th><th class="r">แผน</th><th>ผลการดำเนินงาน / ปัญหา</th><th>ผู้บันทึก</th><th></th></tr></thead>
         <tbody>${rev.map((u, i) => {
           const v = trail.get(u.id) ?? 0;
           const prev = i + 1 < rev.length ? (trail.get(rev[i + 1].id) ?? 0) : 0;
           const pl = planAt(p, u.date, items);
           return `<tr>
-            <td><b class="num">${u.week || weekNo(p, u.date) || '–'}</b></td>
-            <td class="nowrap">${fmt.date(u.date)}</td>
-            <td class="r"><b class="num">${fmt.pct(v)}</b></td>
-            <td class="r num">${deltaHTML((v - prev) * 100)}</td>
-            <td class="r num muted">${fmt.pct(pl)}</td>
+            <td data-th="สัปดาห์"><b class="num">${u.week || weekNo(p, u.date) || '–'}</b></td>
+            <td class="nowrap" data-th="วันที่">${fmt.date(u.date)}</td>
+            <td class="r" data-th="ผลงานสะสม"><b class="num">${fmt.pct(v)}</b></td>
+            <td class="r num" data-th="เพิ่มขึ้น">${deltaHTML((v - prev) * 100)}</td>
+            <td class="r num muted" data-th="แผน">${fmt.pct(pl)}</td>
             <td class="c-note">${esc(u.note || '')}${u.issues ? `<span class="t-issue">${icon('alert')}${esc(u.issues)}</span>` : ''}${photoCount[u.id] ? `<a class="link small" href="#/p/${pid}/docs">${icon('image')}รูป ${photoCount[u.id]} รูป</a>` : ''}</td>
-            <td class="nowrap muted">${esc(u.createdBy || '')}</td>
+            <td class="nowrap muted c-by">${esc(u.createdBy || '')}</td>
             <td class="row-tools">${canRec ? `
               <a class="icon-btn" href="#/p/${pid}/updates/${encodeURIComponent(u.id)}" title="แก้ไข" aria-label="แก้ไข">${icon('edit')}</a>
               <button class="icon-btn danger" data-del="${esc(u.id)}" title="ลบ" aria-label="ลบ">${icon('trash')}</button>` : ''}

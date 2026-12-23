@@ -145,7 +145,7 @@ export function openTeamEditor(p, { onDone, focus = '' } = {}) {
       return `<div class="tm-erow${ed ? '' : ' is-ro'}" data-i="${i}">
         <div class="tm-ephoto">${faceHTML(x, 56)}
           ${acc ? `<small class="muted">${pf.v ? 'รูปจากบัญชี' : 'บัญชียังไม่มีรูป'}</small>${canAcc ? `<button type="button" class="link-btn" data-acc="${i}">${icon(pf.v ? 'edit' : 'upload')}${R.norm(x.email) === me ? 'ตั้งรูปของฉัน' : 'ตั้งรูปบัญชีนี้'}</button>` : ''}${x.photo && ed && !pf.v ? `<button type="button" class="link-btn" data-nophoto="${i}" title="รูปที่แนบในโครงการนี้ (รุ่น 1.0.27)">เอารูปเดิมออก</button>` : ''}`
-            : ed ? `<label class="link-btn">${icon('upload')}${x.photo ? 'เปลี่ยนรูป' : 'ใส่รูป'}<input type="file" accept="image/jpeg,image/png,image/webp" data-photo="${i}" hidden></label>${x.photo ? `<button type="button" class="link-btn" data-nophoto="${i}">เอารูปออก</button>` : ''}` : ''}</div>
+            : ed ? `<label role="button" tabindex="0" data-file-btn class="link-btn">${icon('upload')}${x.photo ? 'เปลี่ยนรูป' : 'ใส่รูป'}<input type="file" accept="image/jpeg,image/png,image/webp" data-photo="${i}" hidden></label>${x.photo ? `<button type="button" class="link-btn" data-nophoto="${i}">เอารูปออก</button>` : ''}` : ''}</div>
         <div class="tm-efields">
           ${x.member ? `<div class="tm-ename"><b>${esc(x.name)}</b> <span class="muted small">${esc(ROLE_LABEL(x))}${x.email ? ` · ${esc(x.email)}` : ''}</span></div>`
             : `<div class="tm-egrid2"><label class="field"><span>ชื่อ–สกุล</span><input data-f="name" value="${esc(x.name)}" maxlength="120" ${dis} required></label>

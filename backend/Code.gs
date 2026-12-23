@@ -58,7 +58,7 @@ var CONFIG = {
   MAIL_RESERVE: 15,
 };
 
-var VERSION = '1.0.32';
+var VERSION = '1.0.33';
 var LIBRARY_FOLDER = 'คลังแบบฟอร์มและระเบียบ';
 var DAILY_FILE_CATEGORY = 'รูปถ่ายความคืบหน้า';
 var SUB_FILE_CATEGORY = 'เอกสารแนบเรื่องขออนุมัติ';
@@ -78,7 +78,7 @@ var SCHEMA = {
     // 1.0.20 ถังขยะ: ลบแล้วผู้ใช้ไม่เห็น ผู้ดูแลระบบกู้คืนได้ภายใน 3 วัน (ลบถาวรอัตโนมัติ)
     'deletedAt', 'deletedBy',
     // 1.0.27 mailRules = ตั้งค่าอีเมลรายงานประจำวัน/สัปดาห์ของโครงการ (ว่าง = ใช้ค่าเริ่มต้นของระบบ) · team = ทีมงานโครงการ (รูป ชื่อ ตำแหน่ง ผู้ช่วยงาน)
-    'mailRules', 'team', 'createdByEmail'],
+    'mailRules', 'team', 'createdByEmail', 'closedAt'],
   BOQ: ['id', 'projectId', 'group', 'no', 'desc', 'unit', 'qty', 'mat', 'labor', 'weight', 'order', 'ps', 'pe', 'auto'],
   Updates: ['id', 'projectId', 'date', 'week', 'entries', 'manualPct', 'note', 'issues', 'createdBy', 'createdAt', 'updatedAt', 'createdByEmail'],
   Files: ['id', 'projectId', 'category', 'name', 'mime', 'size', 'driveId', 'url', 'note', 'updateId', 'uploadedBy', 'uploadedAt', 'subId', 'uploadedByEmail'],
@@ -101,7 +101,9 @@ var SCHEMA = {
   KCalc: ['id', 'projectId', 'data', 'rev', 'updatedAt', 'updatedBy', 'updatedByEmail', 'log'],
   KIndex: ['month', 'values', 'updatedAt', 'updatedBy', 'updatedByEmail', 'prev'],
   Settings: ['key', 'value'],
-  Users: ['email', 'name', 'lastLoginAt', 'createdAt'],
+  Users: ['email', 'name', 'lastLoginAt', 'createdAt', 'lastSeenAt', 'enabledAt'],
+  // 1.0.33 บันทึกความปลอดภัย: เข้าสู่ระบบ/ผิดรหัส · เปิดไฟล์ · ลบ/กู้คืนโครงการ · เปลี่ยนสมาชิก/ผู้ดูแล
+  Audit: ['at', 'email', 'action', 'projectId', 'target', 'detail'],
   // 1.0.28 รูปและข้อมูลของบัญชีผู้ใช้ (แยกจาก Users ไม่กระทบการเข้าสู่ระบบ) · v = รุ่นของรูป (ว่าง = ไม่มีรูป) · รูปเก็บแยกใน Avatars
   Profiles: ['email', 'title', 'org', 'phone', 'v', 'updatedAt', 'updatedBy'],
   Avatars: ['email', 'photo', 'v'],
@@ -126,7 +128,7 @@ var KEY_FIELD = { Settings: 'key', Users: 'email', KIndex: 'month', Profiles: 'e
 
 // คำสั่งที่เรียกได้โดยยังไม่เข้าสู่ระบบ และคำสั่งที่ไม่ต้องล็อก
 var PUBLIC_ACTIONS = ['ping', 'requestOtp', 'verifyOtp', 'requestAccess', 'accessInfo', 'decideAccess'];
-var READ_ONLY = ['ping', 'getAll', 'requestOtp', 'fileData', 'kGet', 'accessOptions', 'avatars', 'accounts', 'libraryFile'];
+var READ_ONLY = ['ping', 'getAll', 'requestOtp', 'fileData', 'kGet', 'accessOptions', 'avatars', 'accounts', 'libraryFile', 'auditFile', 'securityReport'];
 // ฟิลด์ที่เฉพาะเจ้าของโครงการเปลี่ยนได้
 var OWNER_FIELDS = ['ownerRole', 'ownerSeat', 'members', 'rolePerms', 'workflow', 'slaWarnDays', 'slaLateDays'];
 
@@ -168,6 +170,7 @@ function doPost(e) {
       if (!sess) return json_({ ok: false, code: 'login', error: 'กรุณาเข้าสู่ระบบด้วยอีเมลของคุณ' });
       ctx.settings = readSettings_();
       ctx.me = userCtx_(sess.email, sess.name, ctx.settings);
+      seen_(ctx.me.email);
       rememberAppUrl_(body.appUrl, ctx.me);
       rememberApiUrl_(body.api, ctx.me);
     }
@@ -273,6 +276,7 @@ var ACTIONS = {
     if (!raw) fail_('รหัสหมดอายุหรือยังไม่ได้ขอรหัส — กด "ส่งรหัสอีกครั้ง"', 'otp_expired');
     var o = JSON.parse(raw);
     if (o.h !== hash_(email + '|' + code)) {
+      audit_(email, 'login_fail', '', '', 'รหัสไม่ถูกต้อง');
       otpFailed_(cache, email);
       o.tries = (o.tries || 0) + 1;
       if (o.tries >= 5) { cache.remove(ck); fail_('ใส่รหัสผิดหลายครั้ง — กด "ส่งรหัสอีกครั้ง" เพื่อขอรหัสใหม่', 'otp_expired'); }
@@ -290,15 +294,22 @@ var ACTIONS = {
       return { register: true, ticket: ticket, email: email, requests: myAccess_(email), projects: [] };
     }
     var user = findUser_(email);
+    // 1.0.33 นโยบาย: บัญชีที่ไม่ได้ใช้งานเกินกำหนดต้องให้ผู้ดูแลระบบเปิดใช้อีกครั้ง (ผู้ดูแลระบบไม่ถูกระงับ)
+    var idays = +settings.inactiveDays || 0;
+    if (idays && !userCtx_(email, '', settings).isAdmin && R.inactiveLocked(user, idays)) {
+      audit_(email, 'login_blocked', '', '', 'ไม่ได้ใช้งานเกิน ' + idays + ' วัน');
+      fail_('บัญชีนี้ไม่ได้ใช้งานเกิน ' + idays + ' วัน จึงถูกระงับไว้เพื่อความปลอดภัย — ติดต่อผู้ดูแลระบบเพื่อเปิดใช้อีกครั้ง', 'inactive');
+    }
     var name = String(b.name || '').trim() || (user && user.name) || nameFromProjects_(email) || email.split('@')[0];
     var now = nowIso_();
-    upsertKey_('Users', 'email', { email: email, name: name, lastLoginAt: now, createdAt: user ? user.createdAt : now });
+    upsertKey_('Users', 'email', { email: email, name: name, lastLoginAt: now, createdAt: user ? user.createdAt : now, lastSeenAt: now, enabledAt: user ? user.enabledAt || '' : '' });
     var token = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '');
     var props = PropertiesService.getScriptProperties();
     var me = userCtx_(email, name, settings);
     var days = sessionDays_(me, settings);
     props.setProperty('sess_' + hash_(token), JSON.stringify({ email: email, name: name, exp: Date.now() + days * 864e5, days: days }));
     cleanSessions_();
+    audit_(email, 'login', '', '', 'เข้าสู่ระบบ ' + days + ' วัน');
     return { token: token, me: me, sessionDays: days };
   },
 
@@ -496,7 +507,9 @@ var ACTIONS = {
 
   /** ออกจากระบบทุกเครื่องของตัวเอง (เช่น ลืมออกจากระบบบนเครื่องสาธารณะ) */
   logoutAll: function (b, ctx) {
-    return { removed: revokeSessions_(ctx.me.email) };
+    var n = revokeSessions_(ctx.me.email);
+    audit_(ctx.me.email, 'logout_all', '', '', n + ' เครื่อง');
+    return { removed: n };
   },
 
   /** ผู้ดูแลระบบ: บังคับออกจากระบบทุกเครื่องของอีเมลหนึ่ง (เช่น ผู้รับจ้างที่พ้นสัญญา) */
@@ -508,6 +521,7 @@ var ACTIONS = {
     // ปลดล็อกการขอรหัสด้วย (ถ้าถูกระงับเพราะใส่รหัสผิด)
     var h = hash_(email).slice(0, 32);
     CacheService.getScriptCache().removeAll(['otplock_' + h, 'otpbad_' + h, 'otprl_' + h, 'otp6h_' + h]);
+    audit_(ctx.me.email, 'revoke', '', email, n + ' เครื่อง · ปลดล็อกการขอรหัส');
     return { removed: n };
   },
 
@@ -595,11 +609,14 @@ var ACTIONS = {
       // โฟลเดอร์ Drive: เฉพาะผู้ดูแลระบบเปลี่ยนไปใช้โฟลเดอร์อื่นได้ (กันการชี้ไปโฟลเดอร์ของโครงการอื่น/โฟลเดอร์ส่วนตัวของบัญชีที่ติดตั้ง)
       if (!me.isAdmin) { p.folderId = old.folderId; p.folderUrl = old.folderUrl; }
       p.createdBy = old.createdBy; p.createdAt = old.createdAt; p.createdByEmail = old.createdByEmail || '';
+      // 1.0.33 วันที่ปิดโครงการ (ใช้กับนโยบายปิดสิทธิ์ผู้รับจ้าง) — กำหนดโดยระบบเท่านั้น
+      p.closedAt = p.status === 'closed' ? (old.status === 'closed' ? (old.closedAt || old.updatedAt || nowIso_()) : nowIso_()) : '';
     } else {
       if (!me.canCreate) forbid_('บัญชีนี้ยังไม่ได้รับสิทธิ์สร้างโครงการ — ติดต่อผู้ดูแลระบบ');
       p.ownerEmail = me.email;
       p.ownerName = me.name;
       p.createdByEmail = R.norm(me.email); // 1.0.31 ผู้สร้างโครงการลบโครงการได้ (กู้คืนได้เฉพาะผู้ดูแลระบบ)
+      p.closedAt = p.status === 'closed' ? nowIso_() : '';
       if (!me.isAdmin) { p.folderId = ''; p.folderUrl = ''; }
       if (p.id && !R.safeId(p.id)) p.id = '';
     }
@@ -618,6 +635,7 @@ var ACTIONS = {
     p.team = old ? (old.team || []) : [];
     R.checkProject(p);
     var saved = saveProject_(p, me.name);
+    if (old) auditProjectChange_(old, saved, me);
     var mail = null;
     if (owner) mail = afterMembersChanged_(old, saved, me, b, ctx);
     if (mail) saved._mail = mail;
@@ -640,6 +658,7 @@ var ACTIONS = {
     p.ownerName = (target && target.name) || ((findUser_(e) || {}).name) || '';
     p.members = members;
     var saved = saveProject_(p, me.name);
+    audit_(me.email, 'transfer', saved.id, e, 'โอนความเป็นเจ้าของโครงการ ' + (saved.code || saved.name || ''));
     shareFolder_(saved, [e], []);
     var msg = R.inviteEmail(saved, { email: e, role: 'owner', name: saved.ownerName }, me, appUrl_(b, ctx.settings), 'gas');
     sendMails_([Object.assign({ to: [e], kind: 'invite', event: 'owner' }, msg)], { projectId: saved.id, replyTo: me.email });
@@ -653,6 +672,7 @@ var ACTIONS = {
     need_(p, ctx.me, 'deleteProject', 'เฉพาะเจ้าของโครงการ ผู้สร้างโครงการ หรือผู้ดูแลระบบเท่านั้นที่ลบโครงการได้');
     var rec = Object.assign({}, p, { deletedAt: nowIso_(), deletedBy: str_(ctx.me.name && ctx.me.name !== ctx.me.email ? ctx.me.name + ' (' + ctx.me.email + ')' : ctx.me.email, 200) });
     upsert_('Projects', rec);
+    audit_(ctx.me.email, 'project_delete', p.id, p.code || p.name || '', 'ย้ายเข้าถังขยะ');
     return { id: b.id, deletedAt: rec.deletedAt, purgeAt: R_().trashPurgeAt(rec.deletedAt) };
   },
 
@@ -663,6 +683,7 @@ var ACTIONS = {
     if (R_().trashExpired(p.deletedAt)) { hardDeleteProject_(p.id); fail_('เกิน 3 วันแล้ว — โครงการนี้ถูกลบถาวร'); }
     var rec = Object.assign({}, p, { deletedAt: '', deletedBy: '', updatedAt: nowIso_() });
     upsert_('Projects', rec);
+    audit_(ctx.me.email, 'project_restore', p.id, p.code || p.name || '', 'กู้คืนจากถังขยะ');
     return rec;
   },
 
@@ -671,6 +692,7 @@ var ACTIONS = {
     var p = b.id ? findById_('Projects', b.id) : null;
     if (!p || !p.deletedAt) fail_('ลบถาวรได้เฉพาะโครงการที่อยู่ในถังขยะ');
     hardDeleteProject_(p.id);
+    audit_(ctx.me.email, 'project_purge', p.id, p.code || p.name || '', 'ลบถาวร');
     return { id: p.id };
   },
 
@@ -881,6 +903,7 @@ var ACTIONS = {
     var me = ctx.me;
     var con = p && !(me.isAdmin || me.isDept || me.isExec || R.isOwner(p, me)) && R.roleOf(p, me.email) === 'contractor';
     if (!R.canSeeFileRec(rec, p, me, con ? fileRefs_(readTable_('Daily').filter(function (d) { return d.projectId === p.id; }), readTable_('Messages')) : {})) forbid_();
+    if (b.raw) auditFileOpen_(me, rec);
     // raw: ไฟล์ทุกชนิด (ไฟล์ที่ไม่ได้แชร์ลิงก์ เช่น ไฟล์ห้องแผนก) ≤ 20 MB · ปกติดึงได้เฉพาะรูป ≤ 10 MB
     if (b.raw) {
       if ((+rec.size || 0) > 20 * 1048576) fail_('ไฟล์ใหญ่เกิน 20 MB — เปิดจาก Google Drive แทน', 'invalid');
@@ -1372,6 +1395,32 @@ var ACTIONS = {
     if (!ctx.me.isAdmin) forbid_('ดูรายชื่อบัญชีทั้งหมดได้เฉพาะผู้ดูแลระบบ');
     return { list: accountsList_(ctx.settings) };
   },
+  // ---------- 1.0.33 ความปลอดภัย ----------
+  /** บันทึกการเปิดไฟล์ที่เปิดผ่านลิงก์ Drive (ไฟล์ที่ดึงผ่านระบบบันทึกใน fileData แล้ว) */
+  auditFile: function (b, ctx) {
+    var rec = b.id ? findById_('Files', b.id) : null;
+    if (!rec) return { ok: false };
+    var p = rec.projectId ? findById_('Projects', rec.projectId) : null;
+    if (p && !R_().canView(p, ctx.me)) forbid_();
+    if (!p && !(ctx.me.isAdmin || ctx.me.isDept || ctx.me.isExec)) forbid_();
+    auditFileOpen_(ctx.me, rec);
+    return { ok: true };
+  },
+  /** ผู้ดูแลระบบ: รายงานตรวจความปลอดภัย */
+  securityReport: function (b, ctx) {
+    if (!ctx.me.isAdmin) forbid_('เฉพาะผู้ดูแลระบบเท่านั้น');
+    return securityReport_(ctx.settings);
+  },
+  /** ผู้ดูแลระบบ: เปิดใช้บัญชีที่ถูกระงับเพราะไม่ได้ใช้งานนาน */
+  reactivateUser: function (b, ctx) {
+    if (!ctx.me.isAdmin) forbid_('เฉพาะผู้ดูแลระบบเท่านั้น');
+    var email = R_().norm(b.email);
+    var u = findUser_(email);
+    if (!u) fail_('ไม่พบบัญชีนี้', 'notfound');
+    upsertKey_('Users', 'email', Object.assign({}, u, { enabledAt: nowIso_() }));
+    audit_(ctx.me.email, 'reactivate', '', email, 'เปิดใช้บัญชีอีกครั้ง');
+    return { email: email, enabledAt: nowIso_() };
+  },
   /** ตัวตั้งเวลา: op = status | install (ผู้ดูแลระบบ) */
   jobs: function (b, ctx) {
     if (!ctx.me.isAdmin) forbid_('เฉพาะผู้ดูแลระบบเท่านั้น');
@@ -1405,8 +1454,10 @@ var ACTIONS = {
       var cur = ctx.settings || readSettings_();
       if (Object.prototype.hasOwnProperty.call(cur, 'accessApproval')) s.accessApproval = String(cur.accessApproval) === '1' ? '1' : '0';
     }
+    var before = ctx.settings || readSettings_();
     var rows = Object.keys(s).map(function (k) { return { key: k, value: s[k] }; });
     replaceWhere_('Settings', function () { return true; }, rows);
+    auditSettings_(before, s, ctx.me);
     return readSettings_();
   },
 
@@ -1535,6 +1586,7 @@ function userCtx_(email, name, settings) {
   var isAdmin = (!!owner && email === owner) || R.listHas(CONFIG.ADMIN_EMAILS, email) || R.listHas(settings.admins, email);
   var me = { email: email, name: name || email, isAdmin: !!isAdmin, isExec: R.listHas(settings.executives, email) };
   me.isDept = R.isDept(settings, me);
+  me.closedGraceDays = +settings.closedGraceDays || 0; // 1.0.33 ผู้รับจ้างหมดสิทธิ์โครงการที่ปิดครบกำหนด
   me.canCreate = R.canCreateProject(settings, me);
   return me;
 }
@@ -2225,6 +2277,7 @@ function hourlyJobs() {
   try {
     // จองงานก่อนส่ง (กันส่งซ้ำเมื่อมีตัวตั้งเวลาซ้อน) แล้วปล่อยล็อกให้ผู้ใช้บันทึกข้อมูลได้ระหว่างส่งอีเมล
     try { purgeTrash_(); } catch (e) { /* ลบถาวรรอบถัดไป */ } // 1.0.20 ถังขยะโครงการเกิน 3 วัน
+    trimAudit_(); // 1.0.33 เก็บบันทึกความปลอดภัยล่าสุด 6,000 รายการ
     var log = jobLog_();
     var plist = projects_();
     due = R.dueJobs(settings, local, log, plist);
@@ -2730,6 +2783,7 @@ function otpFailed_(cache, email) {
   if (n < OTP_FAIL_LIMIT) return;
   cache.put('otplock_' + h, '1', 21600);
   cache.remove('otp_' + h);
+  audit_(email, 'login_locked', '', '', 'ใส่รหัสผิด ' + OTP_FAIL_LIMIT + ' ครั้ง — ระงับ 6 ชั่วโมง');
   // แจ้งผู้ดูแลระบบ (ครั้งเดียวต่อการระงับ)
   try {
     var settings = readSettings_();
@@ -2747,6 +2801,159 @@ function otpFailed_(cache, email) {
     }
   } catch (e) { console.error(e); }
 }
+// =====================================================================
+// 1.0.33 บันทึกความปลอดภัย (แผ่นงาน Audit) และรายงานตรวจความปลอดภัย
+// =====================================================================
+var AUDIT_MAX = 6000;
+var AUDIT_LABELS = {
+  login: 'เข้าสู่ระบบ', login_fail: 'ใส่รหัสผิด', login_locked: 'ระงับการขอรหัสชั่วคราว', login_blocked: 'ถูกระงับ (ไม่ได้ใช้งานนาน)',
+  logout_all: 'ออกจากระบบทุกเครื่อง', revoke: 'ผู้ดูแลบังคับออกจากระบบ', reactivate: 'เปิดใช้บัญชีอีกครั้ง', file_open: 'เปิดไฟล์',
+  members: 'เปลี่ยนสมาชิก/สิทธิ์', transfer: 'โอนความเป็นเจ้าของ', project_close: 'ปิดโครงการ', project_open: 'เปิดโครงการอีกครั้ง',
+  project_delete: 'ลบโครงการ', project_restore: 'กู้คืนโครงการ', project_purge: 'ลบโครงการถาวร', settings: 'เปลี่ยนค่าความปลอดภัย',
+};
+/** เขียนบันทึก 1 แถว (appendRow ทำทีเดียวจบ ใช้ได้แม้คำสั่งที่ไม่ล็อก) — เขียนไม่ได้ก็ไม่ทำให้คำสั่งหลักล้ม */
+function audit_(email, action, projectId, target, detail) {
+  try {
+    var sh = sheet_('Audit');
+    sh.appendRow(toRow_('Audit', header_(sh), { at: nowIso_(), email: R_().norm(email || ''), action: String(action || ''), projectId: String(projectId || ''), target: str_(target, 200), detail: str_(detail, 500) }));
+  } catch (e) { console.error('audit', e); }
+}
+/** ตัดบันทึกเก่า (เรียกจากงานประจำวันที่ถือล็อกอยู่) — เก็บล่าสุด AUDIT_MAX แถว */
+function trimAudit_() {
+  try {
+    var sh = sheet_('Audit');
+    var last = sh.getLastRow();
+    if (last > AUDIT_MAX + 1) sh.deleteRows(2, last - 1 - AUDIT_MAX);
+  } catch (e) { /* รอบหน้า */ }
+}
+/** เปิดไฟล์: บันทึกครั้งเดียวต่อคนต่อไฟล์ใน 10 นาที */
+function auditFileOpen_(me, rec) {
+  try {
+    var cache = CacheService.getScriptCache();
+    var k = 'aud_' + hash_(me.email + '|' + rec.id).slice(0, 40);
+    if (cache.get(k)) return;
+    cache.put(k, '1', 600);
+    audit_(me.email, 'file_open', rec.projectId || '', rec.name || rec.id, rec.category || '');
+  } catch (e) { /* ignore */ }
+}
+/** ใช้งานล่าสุด (วันละครั้งต่อคน) — ใช้กับนโยบายระงับบัญชีที่ไม่ได้ใช้งาน */
+function seen_(email) {
+  try {
+    var cache = CacheService.getScriptCache();
+    var k = 'seen_' + hash_(email).slice(0, 32);
+    if (cache.get(k)) return;
+    cache.put(k, '1', 21600);
+    var u = findUser_(email);
+    if (!u) return;
+    var day = nowIso_().slice(0, 10);
+    if (String(u.lastSeenAt || '').slice(0, 10) === day) return;
+    upsertKey_('Users', 'email', Object.assign({}, u, { lastSeenAt: nowIso_() }));
+  } catch (e) { /* ignore */ }
+}
+/** สมาชิก/บทบาท/สถานะโครงการที่เปลี่ยน → บันทึก */
+function auditProjectChange_(old, p, me) {
+  var R = R_();
+  var a = {}, b = {};
+  R.members(old).forEach(function (m) { a[m.email] = m.role; });
+  R.members(p).forEach(function (m) { b[m.email] = m.role; });
+  var parts = [];
+  Object.keys(b).forEach(function (e) { if (!a[e]) parts.push('+' + e + ' (' + (R.ROLES[b[e]] || {}).label + ')'); else if (a[e] !== b[e]) parts.push(e + ': ' + ((R.ROLES[a[e]] || {}).label || a[e]) + ' → ' + ((R.ROLES[b[e]] || {}).label || b[e])); });
+  Object.keys(a).forEach(function (e) { if (!b[e]) parts.push('−' + e); });
+  if (parts.length) audit_(me.email, 'members', p.id, p.code || p.name || '', parts.join(' · '));
+  if (old.status !== 'closed' && p.status === 'closed') audit_(me.email, 'project_close', p.id, p.code || p.name || '', '');
+  if (old.status === 'closed' && p.status !== 'closed') audit_(me.email, 'project_open', p.id, p.code || p.name || '', '');
+}
+/** ค่ากลางด้านความปลอดภัยที่เปลี่ยน → บันทึก */
+function auditSettings_(before, after, me) {
+  var R = R_();
+  var parts = [];
+  ['admins', 'executives', 'projectCreators', 'deptMembers'].forEach(function (k) {
+    var x = R.parseList(before[k]), y = R.parseList(after[k]);
+    var add = y.filter(function (e) { return x.indexOf(e) < 0; }), del = x.filter(function (e) { return y.indexOf(e) < 0; });
+    if (add.length || del.length) parts.push(k + ': ' + add.map(function (e) { return '+' + e; }).concat(del.map(function (e) { return '−' + e; })).join(', '));
+  });
+  ['accessApproval', 'inactiveDays', 'closedGraceDays'].forEach(function (k) {
+    if (Object.prototype.hasOwnProperty.call(after, k) && String(before[k] == null ? '' : before[k]) !== String(after[k] == null ? '' : after[k])) parts.push(k + ': ' + (before[k] == null ? '' : before[k]) + ' → ' + after[k]);
+  });
+  if (parts.length) audit_(me.email, 'settings', '', '', parts.join(' · '));
+}
+/** การแชร์ของไฟล์/โฟลเดอร์ใน Drive: ANYONE / ANYONE_WITH_LINK = เปิดให้คนนอกเห็น */
+function sharingOf_(getter) {
+  try { var a = String(getter().getSharingAccess()); return a; } catch (e) { return ''; }
+}
+function securityReport_(settings) {
+  var R = R_();
+  var now = Date.now();
+  var accounts = accountsList_(settings);
+  var users = {};
+  readTable_('Users').forEach(function (u) { users[R.norm(u.email)] = u; });
+  var idays = +settings.inactiveDays || 0;
+  var plist = projects_();
+  // เซสชันที่ยังไม่หมดอายุ (นับต่ออีเมล)
+  var sess = {};
+  var props = PropertiesService.getScriptProperties().getProperties();
+  Object.keys(props).forEach(function (k) {
+    if (k.indexOf('sess_') !== 0) return;
+    try { var x = JSON.parse(props[k]); if (x.exp > now) { var e = R.norm(x.email); sess[e] = sess[e] || { n: 0, exp: 0 }; sess[e].n++; sess[e].exp = Math.max(sess[e].exp, x.exp); } } catch (e) { /* ignore */ }
+  });
+  var lastOf = function (e) { var u = users[e] || {}; var t = 0; ['lastSeenAt', 'lastLoginAt'].forEach(function (k) { var v = Date.parse(u[k] || ''); if (isFinite(v) && v > t) t = v; }); return t; };
+  var list = accounts.map(function (a) {
+    var u = users[a.email] || {};
+    var last = lastOf(a.email);
+    var outside = !orgEmail_(a.email, settings, plist) && !a.admin && !a.exec && !a.dept;
+    return {
+      email: a.email, name: a.name, admin: a.admin, exec: a.exec, dept: a.dept, creator: a.creator, outside: outside,
+      lastAt: last ? new Date(last).toISOString() : '', idleDays: last ? Math.floor((now - last) / 864e5) : null,
+      sessions: (sess[a.email] || {}).n || 0, sessionExp: (sess[a.email] || {}).exp ? new Date(sess[a.email].exp).toISOString() : '',
+      blocked: idays && !a.admin ? R.inactiveLocked(u, idays, now) : false,
+      projects: a.projects.map(function (x) { return { code: x.code, name: x.name, role: x.role }; }),
+    };
+  });
+  // ผู้รับจ้างที่ยังอยู่ในโครงการที่ปิดแล้ว
+  var closedOutside = [];
+  plist.forEach(function (p) {
+    if (p.status !== 'closed') return;
+    var since = R.closedSince(p);
+    R.members(p).forEach(function (m) {
+      if (R.OUTSIDE_ROLES.indexOf(m.role) < 0) return;
+      closedOutside.push({ email: m.email, name: m.name || '', projectId: p.id, code: p.code || '', project: p.name || '', role: m.role, closedAt: since,
+        locked: R.closedLocked(p, { email: m.email, closedGraceDays: +settings.closedGraceDays || 0 }, now) });
+    });
+  });
+  // บุคคลภายนอกที่มีบทบาทฝั่งผู้ว่าจ้าง (ผู้ควบคุมงาน/กรรมการ/ผู้ช่วย) — ควรตรวจว่าตั้งใจหรือไม่
+  var outsideStaff = [];
+  plist.forEach(function (p) {
+    R.members(p).forEach(function (m) {
+      if (R.OUTSIDE_ROLES.indexOf(m.role) >= 0 || m.role === 'viewer') return;
+      var d = String(m.email).split('@')[1] || '';
+      if (PUBLIC_MAIL_DOMAINS.indexOf(d) >= 0) outsideStaff.push({ email: m.email, code: p.code || '', project: p.name || '', role: m.role });
+    });
+  });
+  // การแชร์ Drive
+  var sharing = [];
+  try {
+    var ssId = prop_('SHEET_ID');
+    if (ssId) sharing.push({ what: 'ฐานข้อมูล (Google Sheet)', access: sharingOf_(function () { return DriveApp.getFileById(ssId); }) });
+    var root = extractId_(CONFIG.ROOT_FOLDER_ID) || prop_('ROOT_FOLDER_ID');
+    if (root) sharing.push({ what: 'โฟลเดอร์หลักของระบบ', access: sharingOf_(function () { return DriveApp.getFolderById(root); }) });
+  } catch (e) { /* ignore */ }
+  var audit = [];
+  try {
+    var rows = readTable_('Audit');
+    audit = rows.slice(Math.max(0, rows.length - 400)).reverse().map(function (r) { return { at: String(r.at || ''), email: r.email || '', action: r.action || '', label: AUDIT_LABELS[r.action] || r.action || '', projectId: r.projectId || '', target: r.target || '', detail: r.detail || '' }; });
+  } catch (e) { audit = []; }
+  var since30 = now - 30 * 864e5;
+  var fails = audit.filter(function (x) { return (x.action === 'login_fail' || x.action === 'login_locked' || x.action === 'login_blocked') && Date.parse(x.at) > since30; });
+  return {
+    at: new Date(now).toISOString(),
+    policy: { inactiveDays: idays, closedGraceDays: +settings.closedGraceDays || 0, sessionDays: CONFIG.SESSION_DAYS, sessionDaysOutside: CONFIG.SESSION_DAYS_OUTSIDE, approval: R.approvalOn(settings) },
+    admins: list.filter(function (x) { return x.admin; }).map(function (x) { return x.email; }),
+    execs: list.filter(function (x) { return x.exec; }).map(function (x) { return x.email; }),
+    accounts: list, closedOutside: closedOutside, outsideStaff: outsideStaff, sharing: sharing, audit: audit, failCount: fails.length,
+    keyOn: !!accessKey_(),
+  };
+}
+
 function revokeSessions_(email) {
   email = R_().norm(email);
   var props = PropertiesService.getScriptProperties();
@@ -3844,6 +4051,7 @@ return { METHODS: METHODS, PRICE_BASIS: PRICE_BASIS, PLAN_MODES: PLAN_MODES, STA
   }
   function canView(p, user) {
     if (!p || !user) return false;
+    if (closedLocked(p, user)) return false;
     return !!(user.isAdmin || user.isExec || user.isDept || roleOf(p, user.email) || isOwner(p, user));
   }
   /** user = { email, isAdmin, isExec } ; perm = คีย์ใน PERMS หรือ 'view' | 'manageMembers' | 'deleteProject' */
@@ -3854,6 +4062,7 @@ return { METHODS: METHODS, PRICE_BASIS: PRICE_BASIS, PLAN_MODES: PLAN_MODES, STA
     if (perm === 'deleteProject') return isOwner(p, user) || isCreator(p, user) || !!user.isAdmin;
     if (perm === 'transferOwner') return isOwner(p, user) || !!user.isAdmin;
     if (perm === 'view') return canView(p, user);
+    if (closedLocked(p, user)) return false;
     if (isOwner(p, user)) return true;
     var role = roleOf(p, user.email);
     if (!role) return !!user.isAdmin && perm !== 'submit' && perm !== 'approve';
@@ -4380,7 +4589,46 @@ return { METHODS: METHODS, PRICE_BASIS: PRICE_BASIS, PLAN_MODES: PLAN_MODES, STA
     if (o.slaWarnDays && o.slaLateDays && o.slaLateDays < o.slaWarnDays) throw fail('จำนวนวันของสีแดงต้องไม่น้อยกว่าสีเหลือง', 'invalid');
     if (o.accessApproval != null) o.accessApproval = String(o.accessApproval) === '1' ? '1' : '0';
     if (o.mailRules != null && o.mailRules !== '') o.mailRules = cleanMailRules(o.mailRules); // 1.0.26
+    // 1.0.33 นโยบายความปลอดภัย (0 = ปิด)
+    if (o.inactiveDays != null) o.inactiveDays = pickDays(o.inactiveDays, INACTIVE_OPTIONS);
+    if (o.closedGraceDays != null) o.closedGraceDays = pickDays(o.closedGraceDays, CLOSED_GRACE_OPTIONS);
     return o;
+  }
+  /** 1.0.33 ตัวเลือกนโยบาย: ระงับบัญชีที่ไม่ได้ใช้ (วัน) · ผู้รับจ้างดูโครงการที่ปิดแล้วได้อีก (วัน) */
+  var INACTIVE_OPTIONS = [0, 60, 90, 180, 365];
+  var CLOSED_GRACE_OPTIONS = [0, 7, 30, 60, 90];
+  function pickDays(v, opts) {
+    var n = Math.round(Number(v));
+    return opts.indexOf(n) >= 0 ? n : 0;
+  }
+  /** บทบาทของบุคคลภายนอก (ฝั่งผู้รับจ้าง) — ใช้กับนโยบายปิดสิทธิ์หลังปิดโครงการ */
+  var OUTSIDE_ROLES = ['contractor', 'staff'];
+  /** วันที่ปิดโครงการ (โครงการที่ปิดก่อน 1.0.33 ไม่มี closedAt → ใช้วันที่แก้ไขล่าสุด) */
+  function closedSince(p) {
+    if (!p || p.status !== 'closed') return '';
+    return String(p.closedAt || p.updatedAt || '');
+  }
+  /**
+   * 1.0.33 ผู้รับจ้าง/ทีมผู้รับจ้างหมดสิทธิ์เข้าโครงการที่ปิดครบ N วันแล้ว (user.closedGraceDays มาจากการตั้งค่ากลาง · 0 = ไม่จำกัด)
+   * ผู้ดูแลระบบ ผู้บริหาร คนในแผนก และเจ้าของโครงการไม่ถูกจำกัด
+   */
+  function closedLocked(p, user, nowMs) {
+    if (!p || !user || user.isAdmin || user.isExec || user.isDept) return false;
+    var days = +user.closedGraceDays || 0;
+    if (!days || p.status !== 'closed' || isOwner(p, user)) return false;
+    if (OUTSIDE_ROLES.indexOf(roleOf(p, user.email)) < 0) return false;
+    var t = Date.parse(closedSince(p));
+    if (!isFinite(t)) return false;
+    return (nowMs || Date.now()) - t > days * 864e5;
+  }
+  /** 1.0.33 บัญชีที่ไม่ได้ใช้งานเกินกำหนด (ใช้ตอนเข้าสู่ระบบ) — u = แถวใน Users · ผู้ใช้ใหม่ (ยังไม่เคยเข้า) ไม่ถูกระงับ */
+  function inactiveLocked(u, days, nowMs) {
+    days = +days || 0;
+    if (!days || !u) return false;
+    var last = 0;
+    ['lastSeenAt', 'lastLoginAt', 'enabledAt'].forEach(function (k) { var t = Date.parse(u[k] || ''); if (isFinite(t) && t > last) last = t; });
+    if (!last) return false;
+    return (nowMs || Date.now()) - last > days * 864e5;
   }
 
   function cleanVote(v, allowedFiles, actor, nowIso) {
@@ -6564,7 +6812,7 @@ return { METHODS: METHODS, PRICE_BASIS: PRICE_BASIS, PLAN_MODES: PLAN_MODES, STA
     SUB_STATUS: SUB_STATUS, ACTIONS: ACTIONS,
     norm: norm, validEmail: validEmail, looksMistyped: looksMistyped, thaiKeysToEn: thaiKeysToEn,
     INSTALL_MAX: INSTALL_MAX, cleanInstallments: cleanInstallments, SIGN_KEYS: SIGN_KEYS, SIGN_SIZES: SIGN_SIZES, cleanSign: cleanSign, signSizeFor: signSizeFor, listHas: listHas, parseList: parseList, subNo: subNo,
-    members: members, roleOf: roleOf, memberName: memberName, permsOf: permsOf, isOwner: isOwner, isCreator: isCreator,
+    members: members, roleOf: roleOf, memberName: memberName, permsOf: permsOf, isOwner: isOwner, isCreator: isCreator, closedLocked: closedLocked, closedSince: closedSince, inactiveLocked: inactiveLocked, INACTIVE_OPTIONS: INACTIVE_OPTIONS, CLOSED_GRACE_OPTIONS: CLOSED_GRACE_OPTIONS, OUTSIDE_ROLES: OUTSIDE_ROLES,
     canView: canView, can: can, canCreateProject: canCreateProject,
     workflows: workflows, workflowFor: workflowFor, stepLabel: stepLabel, approversFor: approversFor, ownerActsAs: ownerActsAs,
     currentApprovers: currentApprovers, canDecide: canDecide, canComment: canComment, canResubmit: canResubmit, canCancel: canCancel,

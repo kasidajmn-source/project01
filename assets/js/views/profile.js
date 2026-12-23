@@ -76,7 +76,7 @@ export function openProfileEditor(email, { name = '', onDone } = {}) {
     title: mine ? 'รูปและข้อมูลของฉัน' : `รูปและข้อมูลบัญชี — ${who}`, size: 'md',
     body: `<div class="pf-edit">
       <div class="pf-photo">${avatarHTML(e, who, 120)}
-        <div class="pf-btns"><label class="btn btn-sm">${icon('upload')}<span>${pf.v ? 'เปลี่ยนรูป' : 'เลือกรูป'}</span><input type="file" accept="image/*" id="pf-file" hidden></label>
+        <div class="pf-btns"><label role="button" tabindex="0" data-file-btn class="btn btn-sm">${icon('upload')}<span>${pf.v ? 'เปลี่ยนรูป' : 'เลือกรูป'}</span><input type="file" accept="image/*" id="pf-file" hidden></label>
         <button type="button" class="btn btn-sm btn-ghost" id="pf-rm"${pf.v ? '' : ' hidden'}>${icon('trash')}เอารูปออก</button></div>
         <small class="hint">ระบบครอปเป็นสี่เหลี่ยมจัตุรัสและย่อให้เอง · ใช้รูปหน้าตรงที่เห็นหน้าชัด</small></div>
       <div class="pf-fields">

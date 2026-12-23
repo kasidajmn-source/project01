@@ -1194,6 +1194,8 @@ export const store = {
     }
     // 1.0.29 ผู้รับจ้างของโครงการ (Google): ดึงไฟล์ผ่านระบบ — ตรวจสิทธิ์รายไฟล์ ไม่ต้องมีสิทธิ์โฟลเดอร์ Drive
     if (this.mode === 'gas' && rec.driveId && rec.projectId && !this.serverOutdated('1.0.29') && this.isContractorOf(rec.projectId) && !R.isOwner(this.project(rec.projectId), this.me)) return this.backend.fileUrls(rec, { viaApi: true });
+    // 1.0.33 บันทึกการเปิดไฟล์ (Google: ไฟล์ที่เปิดผ่านลิงก์ Drive) — ไม่รอผล ไม่ขวางการเปิดไฟล์
+    if (this.mode === 'gas' && rec.driveId && rec.id && !this.serverOutdated('1.0.33')) this.backend.auditFile?.(rec.id).catch(() => {});
     if (this.cloud && (rec.driveId || rec.mime !== 'link')) return this.backend.fileUrls(rec);
     // ลิงก์ที่ไม่ใช่ http(s) (เช่น javascript:) ไม่เปิดให้
     const u = /^https?:\/\//i.test(String(rec.url || '')) ? rec.url : '';

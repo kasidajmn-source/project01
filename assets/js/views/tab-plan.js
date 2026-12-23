@@ -151,7 +151,7 @@ function pvaPanel(p) {
       <button type="button" class="btn btn-sm" data-act="pva-weekly">${icon('list')}ในรายงานประจำสัปดาห์ (PT-F03)</button></span>` : ''}
     </div>
     <p class="hint">${x.scheduled ? 'แผนคิดจากตารางแผนงาน (วันเริ่ม–วันเสร็จของแต่ละรายการ ถ่วงตามมูลค่า) — ตรงกับเส้นแผนใน S-Curve ของโครงการ' : 'ยังไม่ได้กำหนดตารางแผนงาน — เส้นแผนเป็น S-Curve มาตรฐาน กด "กำหนดแผนงาน" ด้านบนเพื่อให้เทียบตามแผนจริง'} · ผลงานจริงจากบันทึกความคืบหน้าและรายงานประจำวัน · ตารางนี้อยู่ในรายงานประจำสัปดาห์ด้วย</p>
-    <div class="table-wrap pva-scroll">${pvaTable(x, { vertAt: 24, curve: true })}</div>
+    <div class="table-wrap pva-scroll" tabindex="0" role="region" aria-label="ตารางแผนงานเทียบผลงาน (เลื่อนดูด้านข้างได้)">${pvaTable(x, { vertAt: 24, curve: true })}</div>
   </section>`;
 }
 

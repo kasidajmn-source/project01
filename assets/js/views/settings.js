@@ -625,6 +625,11 @@ export function renderSettings(el) {
     toast('ล้างข้อมูลแล้ว');
     location.hash = '#/';
   });
+  // 1.0.33 มาจากหน้าตรวจความปลอดภัย "เปลี่ยนนโยบาย" → เลื่อนไปส่วนความปลอดภัย
+  try {
+    const jump = sessionStorage.getItem('pt-jump');
+    if (jump) { sessionStorage.removeItem('pt-jump'); setTimeout(() => el.querySelector(`#${CSS.escape(jump)}`)?.scrollIntoView({ block: 'start' }), 60); }
+  } catch { /* ignore */ }
   void fmt;
 }
 
@@ -797,6 +802,7 @@ function systemSection(me, S) {
     <label class="check check-block"><input type="checkbox" id="sy-approval" ${approval ? 'checked' : ''} ${dis}>
       <span>ผู้ใช้ใหม่ต้องลงทะเบียนและได้รับอนุมัติก่อน<small>ผู้ที่ยังไม่มีสิทธิ์ยืนยันอีเมลด้วยรหัส แล้วกรอกแบบขอสิทธิ์ — คนในแผนกและผู้บริหาร: ผู้ดูแลระบบอนุมัติ · ผู้ควบคุมงานนอกแผนก ผู้รับจ้าง คณะกรรมการ และตำแหน่งอื่นในโครงการ: ผู้ควบคุมงานที่สร้างโครงการอนุมัติ (ในอีเมลหรือหน้าสมาชิกของโครงการ) · ผู้ที่อยู่ในรายชื่อคนในแผนกไม่ต้องขอ</small></span></label>
     ${me.isAdmin ? accessQueueHTML(store.accessQueue('admin'), store.accessDone('admin')) || '<p class="muted small">ยังไม่มีคำขอเป็นคนในแผนก/ผู้บริหาร</p>' : ''}` : ''}
+    ${mode === 'gas' ? securityPolicyHTML(S, dis) : ''}
     <h3 class="sub-h">ระยะเวลาพิจารณาเรื่องขออนุมัติ (ค่าเริ่มต้นของทุกโครงการ)</h3>
     <div class="form-grid form-grid-3">
       <label class="field"><span><i class="dot dot-warn"></i>สีเหลืองเมื่อค้างเกิน (วัน)</span><input id="sy-warn" type="number" min="1" value="${esc(S.slaWarnDays)}" ${dis}></label>
@@ -870,6 +876,7 @@ function bindSystem(el) {
         ...lists, slaWarnDays: warn, slaLateDays: late, appUrl: url,
         ...(el.querySelector('#sy-approval') ? { accessApproval: el.querySelector('#sy-approval').checked ? '1' : '0' } : {}),
         ...(el.querySelector('#sy-spmail') ? { spMail: el.querySelector('#sy-spmail').checked } : {}),
+        ...(el.querySelector('#sy-inactive') ? { inactiveDays: +el.querySelector('#sy-inactive').value || 0, closedGraceDays: +el.querySelector('#sy-closed').value || 0 } : {}),
       });
       if (store.serverRules) await store.refresh();
       toast('บันทึกผู้ใช้และสิทธิ์แล้ว');
@@ -1103,4 +1110,17 @@ function openOdShare() {
       m.close();
     } catch (ex) { toast(ex.message, 'bad', 8000); setBusy(btn, false); }
   });
+}
+
+/** 1.0.33 นโยบายความปลอดภัย (Google) + ลิงก์ไปหน้าตรวจความปลอดภัย */
+function securityPolicyHTML(S, dis) {
+  const opt = (list, cur, fmtL) => list.map((n) => `<option value="${n}"${+cur === n ? ' selected' : ''}>${fmtL(n)}</option>`).join('');
+  return `<h3 class="sub-h" id="sys-security">ความปลอดภัย</h3>
+    <div class="form-grid">
+      <label class="field"><span>ระงับบัญชีที่ไม่ได้ใช้งานนาน <small class="muted">เข้าสู่ระบบไม่ได้จนกว่าผู้ดูแลระบบเปิดใช้อีกครั้ง · ไม่ใช้กับผู้ดูแลระบบและผู้ใช้ใหม่</small></span>
+        <select id="sy-inactive" ${dis}>${opt(R.INACTIVE_OPTIONS, S.inactiveDays || 0, (n) => (n ? `ไม่ได้ใช้งานเกิน ${n} วัน` : 'ไม่ระงับ (ค่าเริ่มต้น)'))}</select></label>
+      <label class="field"><span>ผู้รับจ้างดูโครงการที่ปิดแล้วได้อีก <small class="muted">ครบกำหนดแล้ว ผู้รับจ้างและทีมผู้รับจ้างเปิดโครงการ/ไฟล์ไม่ได้ · คนฝั่ง กฟผ. ไม่ถูกจำกัด</small></span>
+        <select id="sy-closed" ${dis}>${opt(R.CLOSED_GRACE_OPTIONS, S.closedGraceDays || 0, (n) => (n ? `${n} วันหลังปิดโครงการ` : 'ไม่จำกัด (ค่าเริ่มต้น)'))}</select></label>
+    </div>
+    <p class="hint">${icon('shield')}การเข้าสู่ระบบ: คนในองค์กรครั้งละ 30 วัน · ผู้รับจ้างและอีเมลนอกองค์กรครั้งละ 7 วัน · ${store.me.isAdmin ? `<a class="link" href="#/security">${icon('shield')}เปิดหน้าตรวจความปลอดภัย</a> — ดูบัญชีที่ไม่ได้ใช้ ผู้รับจ้างในโครงการที่ปิด การแชร์ไฟล์ และบันทึกการเข้าสู่ระบบ/เปิดไฟล์` : ''}</p>`;
 }
