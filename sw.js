@@ -7,7 +7,7 @@
  */
 'use strict';
 // SW BEGIN
-const VERSION = '1.0.31';
+const VERSION = '1.0.32';
 const FILES = [
   'assets/brand/brand.json',
   'assets/css/styles.css',

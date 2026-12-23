@@ -468,7 +468,23 @@ function registerSW() {
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') autoSync(); });
 
 // ---------- เริ่มต้น ----------
+/**
+ * 1.0.32 กันการฝังหน้าระบบในเว็บอื่น (clickjacking) — GitHub Pages ตั้ง header กันไม่ได้ จึงตรวจในหน้าเว็บ
+ * ฝังจากหน้าเว็บเดียวกัน (เช่น ตัวอย่างไฟล์) ใช้ได้ตามปกติ · ฝังจากเว็บอื่น → ไม่แสดงระบบ ให้กดเปิดในแท็บของตัวเอง
+ */
+function foreignFrame() {
+  if (window.top === window.self) return false;
+  try { return window.top.location.origin !== location.origin; } catch { return true; }
+}
+
 async function boot() {
+  if (foreignFrame()) {
+    document.body.innerHTML = `<main style="max-width:520px;margin:12vh auto;padding:24px;font:16px/1.6 system-ui,sans-serif;text-align:center">
+      <h1 style="font-size:20px">เปิดระบบติดตามโครงการในหน้าต่างของตัวเอง</h1>
+      <p>เพื่อความปลอดภัย ระบบไม่ทำงานเมื่อถูกฝังอยู่ในหน้าเว็บอื่น</p>
+      <p><a href="${esc(location.href)}" target="_blank" rel="noopener" style="display:inline-block;padding:10px 18px;background:#1D4F91;color:#fff;text-decoration:none;border-radius:3px">เปิดในแท็บใหม่</a></p></main>`;
+    return;
+  }
   registerSW();
   const outboxReady = loadOutbox().catch(() => {}); // รายงานที่รอส่ง (IndexedDB) — โหลดก่อนแสดงหน้าแรก
   applyTheme();

@@ -46,8 +46,10 @@ var CONFIG = {
   SEND_EMAIL: true,
   // แชร์โฟลเดอร์โครงการใน Google Drive ให้สมาชิก (ดูอย่างเดียว) เพื่อให้เปิดไฟล์ได้
   SHARE_DRIVE_WITH_MEMBERS: true,
-  // อายุการเข้าสู่ระบบ (วัน)
+  // อายุการเข้าสู่ระบบ (วัน) — ต่ออายุให้เองเมื่อใช้งานอยู่
   SESSION_DAYS: 30,
+  // 1.0.32 อายุการเข้าสู่ระบบของอีเมลนอกองค์กร (ผู้รับจ้าง อีเมลสาธารณะ) — สั้นกว่า ลดความเสี่ยงเมื่อลืมออกจากระบบ
+  SESSION_DAYS_OUTSIDE: 7,
   // ชื่อผู้ส่งในอีเมล
   MAIL_SENDER_NAME: 'ระบบติดตามโครงการ',
   // เวลาส่งอีเมลเตือนงานค้างรายวัน (ชั่วโมง 0–23) — ค่าเริ่มต้น ถ้าผู้ดูแลยังไม่ได้ตั้งในหน้า "ตั้งค่า"
@@ -56,7 +58,7 @@ var CONFIG = {
   MAIL_RESERVE: 15,
 };
 
-var VERSION = '1.0.31';
+var VERSION = '1.0.32';
 var LIBRARY_FOLDER = 'คลังแบบฟอร์มและระเบียบ';
 var DAILY_FILE_CATEGORY = 'รูปถ่ายความคืบหน้า';
 var SUB_FILE_CATEGORY = 'เอกสารแนบเรื่องขออนุมัติ';
@@ -293,9 +295,11 @@ var ACTIONS = {
     upsertKey_('Users', 'email', { email: email, name: name, lastLoginAt: now, createdAt: user ? user.createdAt : now });
     var token = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '');
     var props = PropertiesService.getScriptProperties();
-    props.setProperty('sess_' + hash_(token), JSON.stringify({ email: email, name: name, exp: Date.now() + CONFIG.SESSION_DAYS * 864e5 }));
+    var me = userCtx_(email, name, settings);
+    var days = sessionDays_(me, settings);
+    props.setProperty('sess_' + hash_(token), JSON.stringify({ email: email, name: name, exp: Date.now() + days * 864e5, days: days }));
     cleanSessions_();
-    return { token: token, me: userCtx_(email, name, settings) };
+    return { token: token, me: me, sessionDays: days };
   },
 
   // ---------- 1.0.15 ลงทะเบียนขอสิทธิ์ ----------
@@ -1475,12 +1479,21 @@ function session_(token) {
   var s;
   try { s = JSON.parse(raw); } catch (e) { return null; }
   if (!s.exp || s.exp < Date.now()) { props.deleteProperty(k); return null; }
-  // ต่ออายุเมื่อใช้งานเกินครึ่งอายุแล้ว
-  if (s.exp - Date.now() < CONFIG.SESSION_DAYS * 864e5 / 2) {
-    s.exp = Date.now() + CONFIG.SESSION_DAYS * 864e5;
+  // ต่ออายุเมื่อใช้งานเกินครึ่งอายุแล้ว (1.0.32 อายุตามที่กำหนดตอนเข้าสู่ระบบ: ในองค์กร 30 วัน · นอกองค์กร 7 วัน)
+  var days = +s.days > 0 ? Math.min(+s.days, CONFIG.SESSION_DAYS) : CONFIG.SESSION_DAYS;
+  if (s.exp - Date.now() < days * 864e5 / 2) {
+    s.exp = Date.now() + days * 864e5;
     props.setProperty(k, JSON.stringify(s));
   }
   return s;
+}
+
+/** 1.0.32 อายุการเข้าสู่ระบบ: ผู้ดูแล ผู้บริหาร คนในแผนก และอีเมลโดเมนเดียวกับองค์กร 30 วัน · อื่น ๆ (ผู้รับจ้าง อีเมลสาธารณะ) 7 วัน */
+function sessionDays_(me, settings) {
+  var full = CONFIG.SESSION_DAYS;
+  var out = Math.max(1, Math.min(+CONFIG.SESSION_DAYS_OUTSIDE || full, full));
+  if (me.isAdmin || me.isExec || me.isDept) return full;
+  try { return orgEmail_(me.email, settings || {}, projects_()) ? full : out; } catch (e) { return full; }
 }
 
 function cleanSessions_() {

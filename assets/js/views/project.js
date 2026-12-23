@@ -84,7 +84,7 @@ export function renderProject(el, id, tab = 'overview', sub = '') {
 
   el.innerHTML = `
   <nav class="crumbs" aria-label="ตำแหน่ง"><a href="#/projects">โครงการทั้งหมด</a>${icon('chevR')}<span>${esc(p.code || p.name)}</span></nav>
-  <header class="proj-head">
+  <header class="proj-head${tab === 'overview' ? '' : ' is-compact'}">
     <div class="ph-main">
       <div class="ph-tags">${p.type ? `<span class="tag">${esc(p.type)}</span>` : ''}${chip(a.status)}${(p.tags || []).map((t) => `<span class="tag tag-ghost">${esc(t)}</span>`).join('')}
         ${roleBadge ? `<a class="ph-role" href="#/p/${pid}/members" title="ดูสิทธิ์ของคุณ">คุณคือ ${roleBadge}</a>` : ''}${p.code ? `<span class="ph-code">${esc(p.code)}</span>` : ''}</div>
@@ -111,12 +111,32 @@ export function renderProject(el, id, tab = 'overview', sub = '') {
       ${mainBtn}
     </div>
   </header>
-  <nav class="tabs" role="tablist">
+  <nav class="tabs" role="tablist" aria-label="ส่วนของโครงการ">
     ${tabs.map(([k, label, ic]) => `<a role="tab" href="#/p/${pid}/${k}" class="${tab === k || (tab === 'weekly' && k === 'daily') ? 'is-on' : ''}" aria-selected="${tab === k}">${icon(ic)}<span>${label}</span>${counts[k] ? `<em class="${tone[k] || ''}">${counts[k]}</em>` : ''}</a>`).join('')}
   </nav>
   <div id="tab" class="tab-body"></div>`;
 
+  // 1.0.32 แถบแท็บเลื่อนได้: เลื่อนแท็บที่เปิดอยู่มาให้เห็น · ขอบจางบอกว่ายังมีแท็บด้านซ้าย/ขวา
+  scrollTabs(el.querySelector('.tabs'));
   const body = el.querySelector('#tab');
   const ctx = { p, a, el, rerender: () => renderProject(el, id, tab, sub) };
   RENDER[tab](body, ctx, sub);
+}
+
+/** 1.0.32 แถบแท็บที่กว้างเกินจอ: แท็บที่เปิดอยู่เลื่อนมาให้เห็นเสมอ และขอบจางด้านที่ยังมีแท็บซ่อนอยู่ */
+function scrollTabs(nav) {
+  if (!nav) return;
+  const edge = () => {
+    const max = nav.scrollWidth - nav.clientWidth;
+    nav.classList.toggle('more-l', nav.scrollLeft > 4);
+    nav.classList.toggle('more-r', max - nav.scrollLeft > 4);
+  };
+  const on = nav.querySelector('.is-on');
+  if (on && nav.scrollWidth > nav.clientWidth) {
+    const left = on.offsetLeft - nav.offsetLeft;
+    if (left < nav.scrollLeft || left + on.offsetWidth > nav.scrollLeft + nav.clientWidth) nav.scrollLeft = Math.max(0, left - (nav.clientWidth - on.offsetWidth) / 2);
+  }
+  edge();
+  nav.addEventListener('scroll', edge, { passive: true });
+  if (typeof ResizeObserver === 'function') new ResizeObserver(edge).observe(nav);
 }

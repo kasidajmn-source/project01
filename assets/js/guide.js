@@ -77,6 +77,15 @@ export function mountGuide() {
   window.addEventListener('pt:mascot', () => { paintFab(); refreshFab(); });
   window.addEventListener('pt:mascot-pack', () => { paintFab(); refreshFab(); });
   document.body.appendChild(fab);
+  // 1.0.32 มือถือ: เลื่อนลงเพื่ออ่าน → ปุ่มไกด์หลบลง ไม่บังเนื้อหา · เลื่อนขึ้นหรือกลับบนสุด → กลับมา
+  let lastY = window.scrollY;
+  window.addEventListener('scroll', () => {
+    const y = window.scrollY;
+    if (Math.abs(y - lastY) < 12) return;
+    document.body.classList.toggle('scroll-down', y > lastY && y > 120);
+    lastY = y;
+  }, { passive: true });
+  window.addEventListener('hashchange', () => document.body.classList.remove('scroll-down'));
   window.addEventListener('pt:conn', refreshFab);
   window.addEventListener('pt:data', refreshFab);
   window.addEventListener('pt:guide', (e) => (e.detail?.lesson ? startLesson(e.detail.lesson) : openPanel()));
