@@ -262,6 +262,10 @@
     if (!p.ownerEmail) return !!user.isAdmin;
     return norm(p.ownerEmail) === norm(user.email);
   }
+  /** 1.0.31 ผู้สร้างโครงการ (อีเมลที่สร้าง) — ยังลบโครงการได้แม้โอนความเป็นเจ้าของไปแล้ว */
+  function isCreator(p, user) {
+    return !!(p && user && p.createdByEmail && user.email && norm(p.createdByEmail) === norm(user.email));
+  }
   function canView(p, user) {
     if (!p || !user) return false;
     return !!(user.isAdmin || user.isExec || user.isDept || roleOf(p, user.email) || isOwner(p, user));
@@ -270,7 +274,9 @@
   function can(p, user, perm) {
     if (!p || !user) return false;
     if (perm === 'manageMembers') return isOwner(p, user);
-    if (perm === 'deleteProject' || perm === 'transferOwner') return isOwner(p, user) || !!user.isAdmin;
+    // 1.0.31 ลบโครงการ (ย้ายเข้าถังขยะ): เจ้าของ · ผู้สร้างโครงการ · ผู้ดูแลระบบ — กู้คืน/ลบถาวรได้เฉพาะผู้ดูแลระบบ
+    if (perm === 'deleteProject') return isOwner(p, user) || isCreator(p, user) || !!user.isAdmin;
+    if (perm === 'transferOwner') return isOwner(p, user) || !!user.isAdmin;
     if (perm === 'view') return canView(p, user);
     if (isOwner(p, user)) return true;
     var role = roleOf(p, user.email);
@@ -1550,6 +1556,8 @@
       work: cut(input.work, 4000), rows: cleanWorkRows(input.rows), materials: cut(input.materials, 2000),
       stoppage: { stopped: !!st.stopped, hours: Math.max(0, Math.min(24, +st.hours || 0)), reason: cut(st.reason, 500) },
       safety: cut(input.safety, 2000), instructions: kind === 'contractor' ? '' : cut(input.instructions, 2000), files: files, captions: caps,
+      // 1.0.31 สถานที่/จุดที่ทำงานวันนี้ · ผู้แทนผู้รับจ้างวันนี้ · ปัญหาและอุปสรรค · การแก้ไข
+      location: cut(input.location, 200), rep: cut(input.rep, 120), problems: cut(input.problems, 2000), solutions: cut(input.solutions, 2000),
       // 1.0.14 งานที่ผู้รับจ้างขอทำวันถัดไป (Daily Request) — ใช้ในแบบ PT-F07
       request: (Array.isArray(input.request) ? input.request : []).slice(0, 30).map(function (r) {
         r = isPlainObj(r) ? r : {};
@@ -1558,7 +1566,7 @@
       createdBy: existing ? existing.createdBy : (actor.name || ''), createdByEmail: existing ? existing.createdByEmail : norm(actor.email),
       createdAt: existing ? existing.createdAt : nowIso, updatedAt: nowIso,
     };
-    if (!d.work && !d.rows.length && !d.manpower.length && !d.stoppage.stopped && !(kind === 'contractor' && d.request.length)) throw fail('กรุณาบันทึกงานที่ทำ จำนวนคนงาน หรือการหยุดงาน', 'invalid');
+    if (!d.work && !d.rows.length && !d.manpower.length && !d.stoppage.stopped && !d.problems && !(kind === 'contractor' && d.request.length)) throw fail('กรุณาบันทึกงานที่ทำ จำนวนคนงาน การหยุดงาน หรือปัญหาที่พบ', 'invalid');
     return d;
   }
   function manpowerTotal(d) { return (d && d.manpower || []).reduce(function (a, r) { return a + (+r.count || 0); }, 0); }
@@ -1673,8 +1681,12 @@
     var rows = [['สภาพอากาศ', esc(w || '–')], ['คนงาน', esc(manpowerTotal(d) + ' คน') + (d.manpower.length ? ' <span style="color:#737D90">(' + esc(d.manpower.map(function (r) { return (String(r.trade).trim() === 'กรรมกร' ? 'ผู้ปฏิบัติงาน' : r.trade) + ' ' + r.count; }).join(', ')) + ')</span>' : '')]];
     if (d.equipment.length) rows.push(['เครื่องจักร', esc(d.equipment.map(function (r) { return r.name + ' ' + r.count; }).join(', '))]);
     if (d.stoppage.stopped) rows.push(['หยุดงาน', '<b style="color:#C23B2E">' + esc((d.stoppage.hours ? d.stoppage.hours + ' ชม. ' : '') + (d.stoppage.reason || '')) + '</b>']);
+    if (d.location) rows.push(['สถานที่', esc(d.location)]);
+    if (d.rep) rows.push(['ผู้แทนผู้รับจ้าง', esc(d.rep)]);
     var html = table(['', ''], rows.map(function (r) { return ['<span style="color:#737D90">' + r[0] + '</span>', r[1]]; }));
     if (d.work) html += box('งานที่ดำเนินการ', '<div style="white-space:pre-wrap">' + esc(String(d.work).replace(/\t/g, ' — ')) + '</div>');
+    if (d.problems) html += box('ปัญหาและอุปสรรค', '<div style="white-space:pre-wrap">' + esc(d.problems) + '</div>');
+    if (d.solutions) html += box('การแก้ไข', '<div style="white-space:pre-wrap">' + esc(d.solutions) + '</div>');
     if ((d.request || []).length) html += box('งานที่ขอทำวันถัดไป', ul(d.request.map(function (r) { return esc(r.work + (r.qty ? ' ' + r.qty + (r.unit ? ' ' + r.unit : '') : '') + (r.men !== '' && r.men != null ? ' · ช่าง/คนงาน ' + r.men + ' คน' : '')); })));
     if (d.materials) html += box('วัสดุเข้าหน่วยงาน', '<div style="white-space:pre-wrap">' + esc(String(d.materials).replace(/\t/g, ' — ')) + '</div>');
     if (d.safety) html += box('ความปลอดภัย/อุบัติเหตุ', '<div style="white-space:pre-wrap">' + esc(d.safety) + '</div>');
@@ -1714,12 +1726,15 @@
       if (d.equipment.length) rows.push(['เครื่องจักร', esc(d.equipment.map(function (r) { return r.name + ' ' + r.count; }).join(', '))]);
     }
     if (has('issues') && d.stoppage && d.stoppage.stopped) rows.push(['หยุดงาน', '<b style="color:#C23B2E">' + esc((d.stoppage.hours ? d.stoppage.hours + ' ชม. ' : '') + (d.stoppage.reason || '')) + '</b>']);
+    if (has('weather') && d.location) rows.push(['สถานที่', esc(d.location)]);
     var html = rows.length ? table(['', ''], rows.map(function (r) { return ['<span style="color:#737D90">' + r[0] + '</span>', r[1]]; })) : '';
     if (has('work')) {
       var items = (d.rows || []).map(function (r) { return esc(r.w + (r.q ? ' ' + r.q + (r.u ? ' ' + r.u : '') : '')); });
       html += box('การดำเนินงาน', (items.length ? ul(items) : '') + (d.work ? '<div style="white-space:pre-wrap' + (items.length ? ';margin-top:4px' : '') + '">' + esc(String(d.work).replace(/\t/g, ' — ')) + '</div>' : '') + (!items.length && !d.work ? ul([]) : ''));
     }
     if (has('progress')) html += progressHtml(c.progress, 'ผลการดำเนินงานเทียบแผน');
+    if (has('issues') && d.problems) html += box('ปัญหาและอุปสรรค', '<div style="white-space:pre-wrap">' + esc(d.problems) + '</div>');
+    if (has('issues') && d.solutions) html += box('การแก้ไข', '<div style="white-space:pre-wrap">' + esc(d.solutions) + '</div>');
     if (has('issues') && d.safety) html += box('ความปลอดภัย/อุบัติเหตุ', '<div style="white-space:pre-wrap">' + esc(d.safety) + '</div>');
     if (has('materials') && d.materials) html += box('วัสดุเข้าหน่วยงาน', '<div style="white-space:pre-wrap">' + esc(String(d.materials).replace(/\t/g, ' — ')) + '</div>');
     if (has('instructions') && d.instructions) html += box('ข้อสั่งการ/ข้อแนะนำต่อผู้รับจ้าง', '<div style="white-space:pre-wrap">' + esc(d.instructions) + '</div>');
@@ -2973,7 +2988,7 @@
     SUB_STATUS: SUB_STATUS, ACTIONS: ACTIONS,
     norm: norm, validEmail: validEmail, looksMistyped: looksMistyped, thaiKeysToEn: thaiKeysToEn,
     INSTALL_MAX: INSTALL_MAX, cleanInstallments: cleanInstallments, SIGN_KEYS: SIGN_KEYS, SIGN_SIZES: SIGN_SIZES, cleanSign: cleanSign, signSizeFor: signSizeFor, listHas: listHas, parseList: parseList, subNo: subNo,
-    members: members, roleOf: roleOf, memberName: memberName, permsOf: permsOf, isOwner: isOwner,
+    members: members, roleOf: roleOf, memberName: memberName, permsOf: permsOf, isOwner: isOwner, isCreator: isCreator,
     canView: canView, can: can, canCreateProject: canCreateProject,
     workflows: workflows, workflowFor: workflowFor, stepLabel: stepLabel, approversFor: approversFor, ownerActsAs: ownerActsAs,
     currentApprovers: currentApprovers, canDecide: canDecide, canComment: canComment, canResubmit: canResubmit, canCancel: canCancel,

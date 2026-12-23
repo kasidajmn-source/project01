@@ -5,6 +5,7 @@ import { store } from '../store.js';
 import { esc, fmt, icon, emptyState, toast, confirmBox, setBusy, guard, menu } from '../ui.js';
 import { mailNote, personName } from './common.js';
 import { openForm } from '../forms.js';
+import { signatureFromFile } from '../sigfile.js';
 import { libraryBox, bindLibraryBox } from './library.js';
 import { openReportDialog } from './reports.js';
 import { preview } from './tab-docs.js';
@@ -297,6 +298,8 @@ function renderView(el, ctx, d, kind) {
     <dl class="facts dy-facts">
       ${row('สภาพอากาศ', esc(weatherText(d)))}
       ${row('เวลาทำงาน', esc(d.workHours))}
+      ${row('สถานที่', esc(d.location || ''))}
+      ${row('ผู้แทนผู้รับจ้าง', esc(d.rep || ''))}
       ${row('ผู้ปฏิบัติงาน', `<b>${R.manpowerTotal(d)} คน</b>${d.manpower.length ? ` <small class="muted">(${esc(d.manpower.map((r) => `${tradeLabel(r.trade)} ${r.count}`).join(', '))})</small>` : ''}`)}
       ${row('เครื่องจักร', esc(d.equipment.map((r) => `${r.name} ${r.count}`).join(', ')))}
       ${linked && linked.manualPct !== '' && linked.manualPct != null ? row('ความคืบหน้ารวม', `<b>${fmt.num(+linked.manualPct)}%</b> <small class="muted">บันทึกพร้อมรายงานนี้</small>`) : ''}
@@ -310,7 +313,7 @@ function renderView(el, ctx, d, kind) {
     ${boqRows.length ? `<h3 class="dy-h">ปริมาณงานตาม BOQ <small class="muted">บันทึกเป็นความคืบหน้าของวันนี้แล้ว</small></h3>${table(['รายการ BOQ', 'ปริมาณ'], boqRows.map(([it, q]) => `<tr><td>${esc(boqLabel(it))}</td><td class="r num">${esc(`${(+q).toLocaleString('th-TH', { maximumFractionDigits: 2 })} ${it.unit || ''}`)}</td></tr>`))}` : ''}
     ${(d.request || []).length ? `<h3 class="dy-h">งานที่ขอทำวันถัดไป (Daily Request)</h3>${table(['รายละเอียดของงาน', 'ปริมาณ', 'ช่าง/คนงาน'], d.request.map((r) => `<tr><td>${esc(r.work)}</td><td class="r num">${esc(qtyText(r.qty, r.unit))}</td><td class="r num">${esc(r.men ?? '')}</td></tr>`))}` : ''}
     ${mats.length ? `<h3 class="dy-h">วัสดุเข้าหน่วยงาน</h3>${table(['ชนิด', 'ปริมาณ'], mats.map(([w, q, u]) => `<tr><td>${esc(w)}</td><td class="r num">${esc(qtyText(q, u))}</td></tr>`))}` : ''}
-    ${[['ความปลอดภัย/อุบัติเหตุ', d.safety], ['ข้อสั่งการ/ข้อแนะนำต่อผู้รับจ้าง', d.instructions]]
+    ${[['ปัญหาและอุปสรรค', d.problems], ['การแก้ไข', d.solutions], ['ความปลอดภัย/อุบัติเหตุ', d.safety], ['ข้อสั่งการ/ข้อแนะนำต่อผู้รับจ้าง', d.instructions]]
     .filter(([, v]) => v).map(([k, v]) => `<h3 class="dy-h">${esc(k)}</h3><div class="dy-text">${esc(v)}</div>`).join('')}
     ${files.length ? `<h3 class="dy-h">ภาพประกอบ (${files.length})</h3><div class="dy-figs">${files.map((f, i) => `<figure><button class="fthumb" data-f="${esc(f.id)}" title="${esc(f.name)}"><img alt="" data-thumb="${esc(f.id)}"></button><figcaption><b>รูปที่ ${i + 1}</b> ${esc(d.captions?.[f.id] || '')}</figcaption></figure>`).join('')}</div>` : ''}
     </div>
@@ -535,9 +538,12 @@ function renderEditor(el, ctx, date, existing, kind, prefill = null) {
   const STATE = { 'dy-mp': 'manpower', 'dy-eq': 'equipment', 'dy-work': 'work', 'dy-req': 'req', 'dy-mat': 'mats' };
   const dl = (id, list) => `<datalist id="${id}">${list.map((o) => `<option value="${esc(o)}">`).join('')}</datalist>`;
   let sig = savedSignature();
+  // 1.0.31 ลายมือชื่อ: วาด หรือเลือกไฟล์รูป/PDF (สแกนลายเซ็น) — ระบบตัดพื้นขาวออกให้
   const sigHTML = () => (sig
-    ? `<label class="check"><input type="checkbox" id="dy-sign" checked>ลงลายมือชื่อของฉันในไฟล์ <img class="dy-sigimg" src="${esc(sig)}" alt="ลายมือชื่อที่จำไว้"></label><button type="button" class="btn btn-sm btn-ghost" data-act="sig-new">${icon('edit')}เปลี่ยน</button>`
-    : `<button type="button" class="btn btn-sm" data-act="sig-new">${icon('edit')}เพิ่มลายมือชื่อในไฟล์</button>`);
+    ? `<label class="check"><input type="checkbox" id="dy-sign" checked>ลงลายมือชื่อของฉันในไฟล์ <img class="dy-sigimg" src="${esc(sig)}" alt="ลายมือชื่อที่จำไว้"></label><button type="button" class="btn btn-sm btn-ghost" data-act="sig-new">${icon('edit')}วาดใหม่</button><button type="button" class="btn btn-sm btn-ghost" data-act="sig-file">${icon('upload')}ใช้ไฟล์รูป/PDF</button>`
+    : `<button type="button" class="btn btn-sm" data-act="sig-new">${icon('edit')}วาดลายมือชื่อ</button><button type="button" class="btn btn-sm" data-act="sig-file">${icon('upload')}เลือกไฟล์ลายเซ็น (รูป หรือ PDF)</button>`);
+  const repDefault = p.contractorRep || (R.members(p).find((m) => m.role === 'contractor')?.name || '');
+  const repList = [...new Set([p.contractorRep, ...R.members(p).filter((m) => m.role === 'contractor').map((m) => m.name || R.memberName(p, m.email))].filter(Boolean))];
   // 1.0.22 ร่างที่ยังไม่บันทึก (ไม่ใช่กรณีเพิ่งดึงข้อมูล/กู้คืน)
   const dKey = draftKey(p.id, kind, existing?.id);
   const draft = !prefill ? readDraft(dKey) : null;
@@ -563,6 +569,8 @@ function renderEditor(el, ctx, date, existing, kind, prefill = null) {
         <div class="field"><span>ช่วงเช้า</span>${wxSeg('am')}</div>
         <div class="field"><span>ช่วงบ่าย <small class="muted">เลือกช่วงเช้าแล้ว ระบบใส่ให้เหมือนกัน เปลี่ยนได้</small></span>${wxSeg('pm')}</div>
         <label class="field"><span>เวลาทำงาน</span><input name="workHours" value="${esc(d.workHours || '')}" maxlength="40" placeholder="เช่น 08:00–17:00, OT ถึง 20:00"></label>
+        <label class="field"><span>สถานที่ / จุดที่ทำงานวันนี้ <small class="muted">ค่าตั้งต้นจากข้อมูลโครงการ</small></span><input name="location" value="${esc(d.location ?? p.location ?? '')}" maxlength="200" placeholder="เช่น อาคาร A ชั้น 2, กม. 1+200"></label>
+        <label class="field"><span>ผู้แทนผู้รับจ้าง</span><input name="rep" value="${esc(d.rep ?? repDefault)}" maxlength="120" list="dl-rep" placeholder="ชื่อผู้แทน/วิศวกรของผู้รับจ้างที่หน้างาน"></label>
       </div>
     </section>
 
@@ -577,7 +585,14 @@ function renderEditor(el, ctx, date, existing, kind, prefill = null) {
         <input type="number" name="manualPct" min="0" max="100" step="0.01" inputmode="decimal" value="${esc(prefill && prefill.manualPct !== undefined ? prefill.manualPct : myManual)}" placeholder="${prevManual != null ? `เช่น ${fmt.num(prevManual)}` : 'เช่น 35'}"></label>` : ''}
     </section>
 
-    <section class="dy-sec" aria-labelledby="dy-s3"><h3 class="dy-sh" id="dy-s3"><span class="dy-n">3</span>คนงานและเครื่องจักร <b id="dy-men" class="num dy-men"></b>
+    <section class="dy-sec" aria-labelledby="dy-s2p"><h3 class="dy-sh" id="dy-s2p"><span class="dy-n">3</span>ปัญหาและการแก้ไข <small class="muted">ไม่มีให้เว้นว่าง · ใช้ในแบบ ${esc(K.code)} และรายงานประจำสัปดาห์</small></h3>
+      <div class="form-grid">
+        <label class="field"><span>ปัญหาและอุปสรรค</span><textarea name="problems" rows="3" maxlength="2000" placeholder="เช่น ฝนตกช่วงบ่าย เทคอนกรีตไม่ได้ · วัสดุมาส่งล่าช้า">${esc(d.problems || '')}</textarea></label>
+        <label class="field"><span>การแก้ไข</span><textarea name="solutions" rows="3" maxlength="2000" placeholder="เช่น เลื่อนเทคอนกรีตเป็นพรุ่งนี้เช้า · ให้ผู้รับจ้างเร่งติดตามผู้ขาย">${esc(d.solutions || '')}</textarea></label>
+      </div>
+    </section>
+
+    <section class="dy-sec" aria-labelledby="dy-s3"><h3 class="dy-sh" id="dy-s3"><span class="dy-n">4</span>คนงานและเครื่องจักร <b id="dy-men" class="num dy-men"></b>
       ${last && !existing && !prefill ? `<button type="button" class="btn btn-sm dy-copybtn" data-act="copy" title="คัดลอกคนงาน เครื่องจักร และเวลาทำงานจากรายงานวันที่ ${esc(fmt.date(last.date))}">${icon('copy')}ใช้ชุดเดิมจาก ${esc(fmt.date(last.date))}</button>` : ''}</h3>
       <div class="form-grid">
         <div class="field"><span>ผู้ปฏิบัติงาน/คนงาน</span>${rowsBox('dy-mp', COLS['dy-mp'], st.manpower)}</div>
@@ -585,12 +600,12 @@ function renderEditor(el, ctx, date, existing, kind, prefill = null) {
       </div>
     </section>
 
-    <section class="dy-sec" aria-labelledby="dy-s4"><h3 class="dy-sh" id="dy-s4"><span class="dy-n">4</span>ภาพถ่ายหน้างาน <small class="muted" id="dy-phn"></small></h3>
+    <section class="dy-sec" aria-labelledby="dy-s4"><h3 class="dy-sh" id="dy-s4"><span class="dy-n">5</span>ภาพถ่ายหน้างาน <small class="muted" id="dy-phn"></small></h3>
       <label class="drop drop-sm dy-drop" id="dy-drop">${icon('image')}<b>ถ่ายรูปหรือเลือกรูป</b><small class="muted">เลือกได้หลายรูป · ลากมาวางได้ · ใส่คำบรรยายใต้ภาพ เช่น "ดำเนินการผูกเหล็ก"</small><input type="file" accept="image/*" multiple hidden id="dy-photos"></label>
       <ol class="dy-photos" id="dy-list"></ol>
     </section>
 
-    ${showReq ? `<section class="dy-sec" aria-labelledby="dy-s5"><h3 class="dy-sh" id="dy-s5"><span class="dy-n">5</span>งานที่ขอทำวันถัดไป <small class="muted">Daily Request ในแบบ PT-F07${kind === 'contractor' ? ' — ผู้ควบคุมงานเห็นและพิจารณาได้' : ''}</small></h3>${rowsBox('dy-req', COLS['dy-req'], st.req, 'เพิ่มงาน')}</section>` : ''}
+    ${showReq ? `<section class="dy-sec" aria-labelledby="dy-s5"><h3 class="dy-sh" id="dy-s5"><span class="dy-n">6</span>งานที่ขอทำวันถัดไป <small class="muted">Daily Request ในแบบ PT-F07${kind === 'contractor' ? ' — ผู้ควบคุมงานเห็นและพิจารณาได้' : ''}</small></h3>${rowsBox('dy-req', COLS['dy-req'], st.req, 'เพิ่มงาน')}</section>` : ''}
 
     <details class="dy-more" id="dy-more"${hasMore ? ' open' : ''}>
       <summary><span class="dy-sh">${icon('plus')}บันทึกเพิ่มเติม <small class="muted">วัสดุเข้าหน่วยงาน · การหยุดงาน · ความปลอดภัย${kind === '' ? ' · ข้อสั่งการ' : ''} · อากาศกลางคืน/PM2.5</small></span></summary>
@@ -607,10 +622,11 @@ function renderEditor(el, ctx, date, existing, kind, prefill = null) {
         ${showReq ? '' : `<p class="field hint dy-reqhint">${icon('users')}งานที่ขอทำวันถัดไป (Daily Request) ผู้รับจ้างกรอกเองในแท็บ "${esc(KIND.contractor.title)}"</p>`}
       </div>
     </details>
-    ${dl('dl-trade', sug('trade'))}${dl('dl-equip', sug('equip'))}${dl('dl-work', sug('work'))}${dl('dl-req', sug('req').concat(sug('work')))}${dl('dl-mat', sug('mat'))}${dl('dl-unit', sug('unit'))}${dl('dl-cap', sug('cap'))}
+    ${dl('dl-rep', repList)}${dl('dl-trade', sug('trade'))}${dl('dl-equip', sug('equip'))}${dl('dl-work', sug('work'))}${dl('dl-req', sug('req').concat(sug('work')))}${dl('dl-mat', sug('mat'))}${dl('dl-unit', sug('unit'))}${dl('dl-cap', sug('cap'))}
     <div class="dy-pdf" id="dy-pdfbox">
       <label class="check"><input type="checkbox" id="dy-pdf" ${pdfPref() ? 'checked' : ''}>${icon('file')}เก็บเป็นไฟล์ PDF (แบบ ${esc(K.code)}) ในแท็บเอกสาร หมวด "${esc(R.DAILY_DOC_CATEGORY)}"</label>
-      <span class="dy-sig" id="dy-sig">${sigHTML()}</span>
+      <div class="dy-signrow"><span class="dy-signlab">ลายมือชื่อ${kind === 'contractor' ? 'ผู้รายงาน' : 'ผู้ควบคุมงาน'}ในไฟล์ PDF</span><span class="dy-sig" id="dy-sig">${sigHTML()}</span></div>
+      <input type="file" id="dy-sigfile" accept="image/*,application/pdf,.pdf" hidden>
     </div>
     <footer class="upd-foot">
       <span class="dy-sum muted" id="dy-sum" aria-live="polite"></span>
@@ -772,6 +788,8 @@ function renderEditor(el, ctx, date, existing, kind, prefill = null) {
       weather: { ...(c.weather || {}) }, workHours: c.workHours || '', manpower: (c.manpower || []).map((r) => ({ ...r })), equipment: (c.equipment || []).map((r) => ({ ...r })),
       rows: Array.isArray(c.rows) && c.rows.length ? c.rows.map((r) => ({ ...r })) : linesOf(c.work).map(splitLine).map(([w, q, u]) => ({ w, q, u, boq: '' })),
       materials: c.materials || '', work: c.work || '',
+      // 1.0.31 สถานที่ ผู้แทน ปัญหา/การแก้ไข ที่ผู้รับจ้างกรอก
+      ...(c.location ? { location: c.location } : {}), ...(c.rep ? { rep: c.rep } : {}), problems: c.problems || '', solutions: c.solutions || '',
     });
     guard.dirty = true;
     toast('ดึงข้อมูลจากรายงานผู้รับจ้างแล้ว — ตรวจทานปริมาณงานก่อนบันทึก', 'info', 5000);
@@ -792,6 +810,7 @@ function renderEditor(el, ctx, date, existing, kind, prefill = null) {
       request: st.req.filter((r) => String(r.w || '').trim()).map((r) => ({ work: r.w, qty: r.q, unit: r.u, men: r.m })),
       stoppage: { stopped: f.stopped.checked, hours: f.hours.value, reason: f.reason.value },
       safety: f.safety.value, instructions: f.instructions?.value || '',
+      location: f.location.value, rep: f.rep.value, problems: f.problems.value, solutions: f.solutions.value,
       ...(f.manualPct ? { manualPct: f.manualPct.value } : {}),
     };
   };
@@ -816,14 +835,23 @@ function renderEditor(el, ctx, date, existing, kind, prefill = null) {
   });
   // ลายมือชื่อในไฟล์ PDF: วาด หรือเลือกรูป แล้วจำไว้ในเครื่องนี้ได้
   el.querySelector('#dy-pdf').addEventListener('change', (e) => setPdfPref(e.target.checked));
-  el.querySelector('#dy-sig').addEventListener('click', async (e) => {
-    if (!e.target.closest('[data-act="sig-new"]') || !window.PTAnnotate) return;
-    const url = await window.PTAnnotate.signature();
+  const useSig = (url) => {
     if (!url) return;
     sig = url;
     const kept = rememberSignature(url);
     el.querySelector('#dy-sig').innerHTML = sigHTML();
     toast(kept ? 'จำลายมือชื่อไว้ในเครื่องนี้แล้ว (ลบได้ในหน้าต่างแบบฟอร์ม › ลืมลายเซ็น)' : 'ใช้ลายมือชื่อนี้กับไฟล์ครั้งนี้', 'ok');
+  };
+  el.querySelector('#dy-sig').addEventListener('click', async (e) => {
+    if (e.target.closest('[data-act="sig-file"]')) { el.querySelector('#dy-sigfile').click(); return; }
+    if (!e.target.closest('[data-act="sig-new"]') || !window.PTAnnotate) return;
+    useSig(await window.PTAnnotate.signature());
+  });
+  el.querySelector('#dy-sigfile').addEventListener('change', async (e) => {
+    const f = e.target.files[0];
+    e.target.value = '';
+    if (!f) return;
+    try { useSig(await signatureFromFile(f)); } catch (ex) { toast(ex.message || 'เปิดไฟล์ลายเซ็นไม่ได้', 'bad', 6000); }
   });
 
   // ---------- ภาพประกอบ: ลำดับ คำบรรยาย มาร์ค ----------
@@ -913,6 +941,7 @@ function renderEditor(el, ctx, date, existing, kind, prefill = null) {
       request: showReq ? st.req.filter((r) => String(r.w || '').trim()).map((r) => ({ work: r.w.trim(), qty: String(r.q || '').trim(), unit: String(r.u || '').trim(), men: r.m })) : (existing?.request || []),
       stoppage: { stopped: f.stopped.checked, hours: f.hours.value, reason: f.reason.value.trim() },
       safety: f.safety.value.trim(), instructions: kind === '' ? (f.instructions?.value || '').trim() : '',
+      location: f.location.value.trim(), rep: f.rep.value.trim(), problems: f.problems.value.trim(), solutions: f.solutions.value.trim(),
       files: tokens, captions,
     };
     delete input.boq;

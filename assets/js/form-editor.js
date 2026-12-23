@@ -355,7 +355,15 @@
     drawSigChip();
   }
   function fromImage(file, spot, rememberIt) {
-    if (!file || !/^image\//.test(file.type || '')) { say('เลือกได้เฉพาะไฟล์รูปภาพ'); return; }
+    // 1.0.31 ไฟล์ PDF ลายเซ็น (สแกน) — ให้หน้าหลักแปลงหน้าแรกเป็นรูป ตัดพื้นขาวออก
+    var isPdf = file && (file.type === 'application/pdf' || /\.pdf$/i.test(file.name || ''));
+    var viaPdf = isPdf ? (win.PTSigFile || (win.parent && win.parent !== win && win.parent.PTSigFile)) : null;
+    if (isPdf) {
+      if (!viaPdf) { say('เปิดไฟล์ PDF ลายเซ็นไม่ได้ในหน้านี้ — ใช้ไฟล์รูป (PNG/JPG)'); return; }
+      viaPdf(file).then(function (src) { if (src) useSig(spot, src, rememberIt); }).catch(function (e) { say((e && e.message) || 'เปิดไฟล์ PDF ลายเซ็นไม่ได้'); });
+      return;
+    }
+    if (!file || !/^image\//.test(file.type || '')) { say('เลือกได้เฉพาะไฟล์รูปภาพ หรือ PDF'); return; }
     if (!win.PTAnnotate) { shrink(file, function (src) { useSig(spot, src, false); }); return; }
     win.PTAnnotate.cleanSignature(file, { doc: doc }).then(function (src) { useSig(spot, src, rememberIt); }).catch(function () { say('เปิดรูปลายเซ็นไม่ได้'); });
   }
@@ -371,7 +379,7 @@
     if (!sigFor || !sigFor.isConnected) { closeSigMenu(); return; }
     place(sigMenu, sigFor);
   }
-  var sigFile = mk('input', { type: 'file', accept: 'image/*', class: 'ph-input', tabindex: '-1', 'aria-hidden': 'true' });
+  var sigFile = mk('input', { type: 'file', accept: 'image/*,application/pdf,.pdf', class: 'ph-input', tabindex: '-1', 'aria-hidden': 'true' });
   body.appendChild(sigFile);
   sigFile.addEventListener('change', function () {
     var f = sigFile.files && sigFile.files[0];
@@ -395,7 +403,7 @@
       sigMenu.appendChild(u);
     }
     var draw = mk('button', { type: 'button', role: 'menuitem' }, 'วาดลายเซ็น');
-    var pick = mk('button', { type: 'button', role: 'menuitem' }, 'เลือกรูปลายเซ็น');
+    var pick = mk('button', { type: 'button', role: 'menuitem' }, 'เลือกไฟล์ลายเซ็น (รูป หรือ PDF)');
     sigMenu.appendChild(draw); sigMenu.appendChild(pick);
     var has = !!spot.querySelector('img');
     if (has) {
@@ -414,7 +422,7 @@
       fg.addEventListener('click', function () { store(SIG_KEY, null); closeSigMenu(); drawSigChip(); say('ลบลายเซ็นที่จำไว้ในเครื่องนี้แล้ว'); });
       sigMenu.appendChild(fg);
     }
-    sigMenu.appendChild(mk('p', { class: 'ptsig-tip' }, 'หรือลากไฟล์รูปลายเซ็นมาวางที่ช่องลงชื่อได้เลย'));
+    sigMenu.appendChild(mk('p', { class: 'ptsig-tip' }, 'หรือลากไฟล์รูป/PDF ลายเซ็นมาวางที่ช่องลงชื่อได้เลย'));
     draw.addEventListener('click', function () {
       closeSigMenu();
       if (!win.PTAnnotate) { say('เครื่องมือวาดลายเซ็นยังโหลดไม่เสร็จ ลองอีกครั้ง'); return; }

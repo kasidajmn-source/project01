@@ -39,6 +39,28 @@ export function skewAngle(g, W, H) {
   for (let d = best - 0.1; d <= best + 0.1001; d += 0.02) { const v = score(d); if (v > bestV) { bestV = v; best = d; } }
   return Math.abs(best) < 0.05 ? 0 : Math.round(best * 100) / 100;
 }
+/**
+ * 1.0.31 ภาพขาว-ดำล้วน (สแกนแบบแฟกซ์ 1 บิต — ไม่มีสีเทาเลย) ซึ่ง pdf.js วาดขยายเป็นขั้นบันได
+ * OCR อ่านตัวเลขผิดมาก (ตัวอย่างจริง: ถูกเพียงครึ่งเดียว) → ต้องเกลี่ยขอบก่อน
+ */
+export function isBilevel(g) {
+  let mid = 0, dark = 0, n = 0;
+  for (let i = 0; i < g.length; i += 5) { n++; const v = g[i]; if (v < 128) dark++; if (v > 40 && v < 215) mid++; }
+  return dark > n * 0.001 && mid < n * 0.002;
+}
+/** เกลี่ยขอบด้วยตัวกรอง 3×3 [1 2 1]/4 ทั้งสองแนว (ภาพขาว-ดำล้วน → มีขอบเทาเหมือนภาพสแกนปกติ) */
+export function antialias(g, W, H) {
+  const t = new Uint16Array(W * H), o = new Uint8Array(W * H);
+  for (let y = 0; y < H; y++) {
+    const r = y * W;
+    for (let x = 0; x < W; x++) t[r + x] = g[r + Math.max(0, x - 1)] + 2 * g[r + x] + g[r + Math.min(W - 1, x + 1)];
+  }
+  for (let y = 0; y < H; y++) {
+    const a = Math.max(0, y - 1) * W, b = y * W, c = Math.min(H - 1, y + 1) * W;
+    for (let x = 0; x < W; x++) o[b + x] = (t[a + x] + 2 * t[b + x] + t[c + x] + 8) >> 4;
+  }
+  return o;
+}
 /** 1.0.30 หมุนภาพทีละ 90° ตามเข็มนาฬิกา (q = 1, 2, 3) → { g, W, H } — หน้าสแกนที่วางตารางแนวนอนบนกระดาษแนวตั้ง */
 export function rotateQuarter(g, W, H, q) {
   q = ((q % 4) + 4) % 4;
@@ -484,7 +506,66 @@ export function cleanCell(v) {
  * คำที่รู้คอลัมน์แล้ว (w.col จาก OCR ทีละคอลัมน์) ลงคอลัมน์นั้น · คำจาก PDF ข้อความ (w.start) ลงคอลัมน์ที่จุดเริ่มคำอยู่
  * (ข้อความยาวที่ล้นไปช่องว่างข้าง ๆ แบบ Excel จึงไม่ปนกับช่องจำนวน) · อื่น ๆ ลงคอลัมน์ที่คำทับ ≥ 30%
  */
-export function gridRows(grid, words) {
+// จำนวนเงิน/ปริมาณที่มีทศนิยม 2 ตำแหน่ง (ใช้บอกว่าบรรทัดนั้นเป็นแถวรายการ)
+const MONEY = /^\(?-?\d{1,3}(?:,\d{3})*\.\d{2}\)?$/;
+const ITEM_NO = /^\d{1,3}(?:\.\d{1,3}){0,4}\.?$/;
+/** ข้อความของช่อง: รวมคำเป็นบรรทัด (OCR line เดียวกัน หรือความสูงทับกัน ≥ 40%) แล้วต่อบรรทัดด้วยช่องว่าง */
+function cellText(ws) {
+  if (!ws.length) return '';
+  // บรรทัดในช่อง: บรรทัดเดียวกันตาม OCR (ln) หรือช่วงความสูงที่ทับกัน ≥ 40% — สระบน/วรรณยุกต์ทำให้กึ่งกลางคำไม่เท่ากัน
+  const lines = [];
+  for (const w of [...ws].sort((a, b) => a.y - b.y)) {
+    const l = lines.find((k) => (w.ln != null && k.ln === w.ln)
+      || (w.ln == null && Math.min(k.y1, w.y + w.h) - Math.max(k.y0, w.y) >= Math.min(k.y1 - k.y0, w.h) * 0.4));
+    if (l) { l.ws.push(w); l.y0 = Math.min(l.y0, w.y); l.y1 = Math.max(l.y1, w.y + w.h); }
+    else lines.push({ ln: w.ln, y0: w.y, y1: w.y + w.h, ws: [w] });
+  }
+  return fixNumber(cleanCell(normThai(lines.sort((a, b) => (a.y0 + a.y1) - (b.y0 + b.y1)).map((l) => {
+    const hs = l.ws.map((w) => w.h).sort((a, b) => a - b);
+    return joinWords(l.ws.sort((a, b) => a.x - b.x), hs[Math.floor(hs.length / 2)]);
+  }).join(' '))));
+}
+/** คำทั้งแถบ (ทุกช่อง) → บรรทัดข้อความตามแนวตั้ง */
+function bandLines(entries) {
+  const lines = [];
+  // OCR: บรรทัดเดียวกันตาม ln · ข้อความจากไฟล์ (ไม่มี ln): กึ่งกลางคำใกล้กึ่งกลางบรรทัด (ไม่ใช้ "อยู่ในกรอบบรรทัด" — อักษรไทยที่มีสระบน/ล่างสูง ทำให้บรรทัดติดกันเป็นพืด)
+  for (const e of [...entries].sort((a, b) => a.cy - b.cy)) {
+    const l = lines.find((k) => (e.ln != null ? k.ln === e.ln : k.ln == null && Math.abs(e.cy - k.cs / k.n) <= Math.max(4, e.h * 0.5)));
+    if (l) { l.es.push(e); l.y0 = Math.min(l.y0, e.y); l.y1 = Math.max(l.y1, e.y + e.h); l.cs += e.cy; l.n++; }
+    else lines.push({ ln: e.ln, y0: e.y, y1: e.y + e.h, es: [e], cs: e.cy, n: 1 });
+  }
+  return lines.sort((a, b) => a.cs / a.n - b.cs / b.n);
+}
+/**
+ * 1.0.31 แถบที่มีหลายรายการ (ตารางที่เส้นคั่นแถวเป็นเส้นประ/ไม่มีเส้น จึงหาเส้นแนวนอนไม่เจอ) → แยกเป็นแถวตามบรรทัด
+ * ใช้เมื่อในแถบมีบรรทัดที่เริ่มแถวใหม่ได้อย่างน้อย 2 บรรทัด (มีจำนวนเงิน / เลขลำดับ / แถวรวม)
+ * บรรทัดข้อความอื่น (รายละเอียดที่ขึ้นบรรทัดใหม่) ต่อกับแถวก่อนหน้า → [{ y0, y1, es }] หรือ null (ไม่ต้องแยก)
+ */
+function splitBand(band, entries) {
+  const lines = bandLines(entries);
+  // บรรทัดที่เริ่มแถวใหม่: มีจำนวนเงิน · ขึ้นต้นด้วยเลขลำดับ/มีข้อความในคอลัมน์แรก · แถวรวม ("รวมข้อ 1")
+  const starts = lines.map((l) => {
+    const xs = [...l.es].sort((a, b) => a.x - b.x);
+    return l.es.some((e) => MONEY.test(e.s)) || l.es.some((e) => e.col === 0) || ITEM_NO.test(xs[0].s) || /^รวม/.test(xs.map((e) => e.s).join(''));
+  });
+  if (starts.filter(Boolean).length < 2) return null;
+  const groups = [];
+  lines.forEach((l, i) => {
+    if (!groups.length || starts[i]) groups.push({ y0: l.y0, y1: l.y1, es: [...l.es] });
+    else { const g = groups[groups.length - 1]; g.es.push(...l.es); g.y1 = Math.max(g.y1, l.y1); }
+  });
+  // ขอบของแถวย่อย: กึ่งกลางระหว่างบรรทัด (ใช้ตัดภาพช่องเมื่ออ่านซ้ำ)
+  return groups.map((g, i) => ({
+    y0: i ? (groups[i - 1].y1 + g.y0) / 2 : band.y0,
+    y1: i < groups.length - 1 ? (g.y1 + groups[i + 1].y0) / 2 : band.y1,
+    es: g.es,
+  }));
+}
+/**
+ * คำ (พิกัดในหน้าเดิม) → แถวของตาราง ตามแถบแนวนอน × คอลัมน์ · rows.bands = ขอบบน/ล่างของแต่ละแถว
+ * split = false: ใช้แถบตามที่ให้มาเป๊ะ (อ่านซ้ำแล้ววางลงแถวเดิม)
+ */
+export function gridRows(grid, words, { split = true } = {}) {
   const { bands, cols } = grid;
   const cells = bands.map(() => cols.map(() => []));
   for (const w of words || []) {
@@ -504,23 +585,21 @@ export function gridRows(grid, words) {
     }
     for (const i of hit) cells[b][i].push({ ...w, s, cy });
   }
-  return bands.map((band, bi) => {
-    const row = cells[bi].map((ws) => {
-      if (!ws.length) return '';
-      // บรรทัดในช่อง: บรรทัดเดียวกันตาม OCR (ln) หรือช่วงความสูงที่ทับกัน ≥ 40% — สระบน/วรรณยุกต์ทำให้กึ่งกลางคำไม่เท่ากัน
-      const lines = [];
-      for (const w of ws.sort((a, b) => a.y - b.y)) {
-        const l = lines.find((k) => (w.ln != null && k.ln === w.ln)
-          || (w.ln == null && Math.min(k.y1, w.y + w.h) - Math.max(k.y0, w.y) >= Math.min(k.y1 - k.y0, w.h) * 0.4));
-        if (l) { l.ws.push(w); l.y0 = Math.min(l.y0, w.y); l.y1 = Math.max(l.y1, w.y + w.h); }
-        else lines.push({ ln: w.ln, y0: w.y, y1: w.y + w.h, ws: [w] });
-      }
-      return lines.sort((a, b) => (a.y0 + a.y1) - (b.y0 + b.y1)).map((l) => {
-        const hs = l.ws.map((w) => w.h).sort((a, b) => a - b);
-        return joinWords(l.ws.sort((a, b) => a.x - b.x), hs[Math.floor(hs.length / 2)]);
-      }).join(' ');
-    }).map((t) => fixNumber(cleanCell(normThai(t))));
-    row.shaded = band.shaded;
-    return row;
+  const rows = [], rb = [];
+  bands.forEach((band, bi) => {
+    const parts = split ? splitBand(band, cells[bi].flatMap((ws, c) => ws.map((w) => ({ ...w, col: c })))) : null;
+    if (!parts) {
+      const row = cells[bi].map(cellText);
+      row.shaded = band.shaded;
+      rows.push(row); rb.push(band);
+      return;
+    }
+    for (const p of parts) {
+      const row = cols.map((_, c) => cellText(p.es.filter((e) => e.col === c)));
+      row.shaded = band.shaded;
+      rows.push(row); rb.push({ y0: p.y0, y1: p.y1, shaded: band.shaded });
+    }
   });
+  rows.bands = rb;
+  return rows;
 }

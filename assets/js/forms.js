@@ -6,6 +6,7 @@
 //   · ช่องติ๊ก [data-ck] · รูป [data-photo] · จำที่กรอกไว้ในเครื่อง · บันทึก PDF
 //   PT-F01 เปลี่ยนเป็นหนังสือขออนุมัติ + บันทึกการขออนุมัติ/ผลการตรวจสอบ · เพิ่ม PT-F07 Daily Report and Daily Request
 import { store } from './store.js';
+import './sigfile.js'; // 1.0.31 window.PTSigFile — ลายเซ็นจากไฟล์ PDF ในหน้าต่างแบบฟอร์ม
 import { analyze, planSeries, actualSeries, cumulative, sortUpdates, weightFn, weekNo, diffDays, itemRatioFn, isAutoItem, hasPlan, num, dayToIso, contractAmount, planAt, progressAt, groupBreakdown, hasSchedule, planModeOf } from './calc.js';
 import { download, toast } from './ui.js';
 import { APP_VERSION } from './defaults.js';
@@ -335,12 +336,14 @@ function formDaily({ p, daily: dy, date, today }) {
   if (dy || date) boqDone(p, day, dy).forEach(([w, q, u]) => work.push([w, `${q} ${u}`.trim()]));
   const workRows = pad(work.map(([w, q], i) => `<tr>${TD(String(i + 1), 'class="c"')}${TD(w, 'data-sug="work"')}${TD(q)}</tr>`), 11, `<tr>${TD('', 'class="c"')}${TD('', 'data-sug="work"')}${TD()}</tr>`).join('');
   // ปัญหา / การแก้ไข
+  // 1.0.31 ปัญหาและอุปสรรค / การแก้ไข ที่กรอกในรายงานประจำวัน มาก่อน
   const probs = [
+    ...linesOf(dy?.problems),
     ...(dy?.stoppage?.stopped ? [`หยุดงาน${dy.stoppage.hours ? ` ${dy.stoppage.hours} ชั่วโมง` : ''}${dy.stoppage.reason ? ` — ${dy.stoppage.reason}` : ''}`] : []),
     ...(up?.issues ? linesOf(up.issues) : []),
     ...(dy?.safety ? linesOf(dy.safety).map((x) => `ความปลอดภัย: ${x}`) : []),
   ];
-  const fixes = linesOf(dy?.instructions);
+  const fixes = [...linesOf(dy?.solutions), ...linesOf(dy?.instructions)];
   const lineRows = (list, n) => pad(list.map((x) => `<tr class="blank">${TD(x, 'colspan="6"')}</tr>`), n, `<tr class="blank">${TD('', 'colspan="6"')}</tr>`).join('');
   // วัสดุนำเข้า · ผู้ปฏิบัติงาน · เครื่องจักรทุนแรง
   const mats = linesOf(dy?.materials).map(splitQty);
@@ -355,7 +358,7 @@ function formDaily({ p, daily: dy, date, today }) {
     <colgroup><col style="width:50.4%"><col style="width:49.6%"></colgroup>
     <tr><td colspan="2">${pv('แผนก', p?.orgSection, '36%')}${pv('กอง', p?.orgDivision, '33%')}${pv('ฝ่าย', p?.orgDept, '31%')}</td></tr>
     <tr><td>${pv('งาน', p?.name)}</td><td>${pv('ผู้รับจ้าง', p?.contractor, '', 'contractor')}</td></tr>
-    <tr><td>${pv('สถานที่', p?.location, '', 'location')}</td><td>${pv('ผู้แทนผู้รับจ้าง', contractorRep(p), '', 'rep')}</td></tr>
+    <tr><td>${pv('สถานที่', dy?.location || p?.location, '', 'location')}</td><td>${pv('ผู้แทนผู้รับจ้าง', dy?.rep || contractorRep(p), '', 'rep')}</td></tr>
     <tr><td>${pvd('วันที่', day, '38%')}${pv('เวลา จาก', from, '34%')}${pv('ถึง', to, '28%')}</td><td>${pv('สภาพอากาศ', wx)}</td></tr>
     <tr class="blank">${TD('', 'colspan="2"')}</tr>
   </table>
@@ -368,9 +371,9 @@ function formDaily({ p, daily: dy, date, today }) {
   <table class="of" style="border-top:0">
     <colgroup><col style="width:31.6%"><col style="width:18.1%"><col style="width:18%"><col style="width:9.1%"><col style="width:15.8%"><col style="width:7.4%"></colgroup>
     <tr class="blank"><td colspan="6">หมายเหตุ - <span class="u">ปัญหา</span></td></tr>
-    ${lineRows(probs, 2)}
+    ${lineRows(probs, Math.min(6, Math.max(2, probs.length)))}
     <tr class="blank"><td colspan="6"><span style="padding-left:12mm" class="u">การแก้ไข</span></td></tr>
-    ${lineRows(fixes, 2)}
+    ${lineRows(fixes, Math.min(6, Math.max(2, fixes.length)))}
     <tr><th colspan="2">วัสดุนำเข้า</th><th colspan="4">ผู้ปฏิบัติงานและเครื่องจักรทุนแรง</th></tr>
     <tr><th>ชนิด</th><th>ปริมาณ</th><th>ประเภท</th><th>จำนวน</th><th>ชนิด</th><th>จำนวน</th></tr>
     ${resRows}
@@ -670,8 +673,10 @@ function formCDaily({ p, daily: dy, date, today }) {
   });
   while (boqRows.length < 10) boqRows.push(`<tr>${TD()}${TD('', 'class="r"')}${TD('', 'class="c"')}${TD('', 'class="r"')}${TD('', 'class="r"')}${TD('', 'class="r"')}${TD('', 'class="r"')}${TD()}</tr>`);
   const issues = [
+    ...linesOf(dy?.problems),
     ...(dy?.stoppage?.stopped ? [`หยุดงาน${dy.stoppage.hours ? ` ${dy.stoppage.hours} ชม.` : ''}${dy.stoppage.reason ? ` — ${dy.stoppage.reason}` : ''}`] : []),
     ...ups.filter((u) => u.date === rep && u.issues).flatMap((u) => linesOf(u.issues)),
+    ...linesOf(dy?.solutions).map((x) => `การแก้ไข: ${x}`),
   ].join('\n');
   // แทรกช่อง "ปัญหาและอุปสรรค" (ช่องเดียวสูงตลอดตาราง) ในแถวแรก
   boqRows[0] = boqRows[0].replace(/<\/tr>$/, `<td class="f multi" data-f rowspan="${boqRows.length}" style="vertical-align:top">${e(issues)}</td></tr>`);
@@ -749,7 +754,7 @@ function formCDaily({ p, daily: dy, date, today }) {
   <table class="cd" style="margin-top:-1px">
     <colgroup><col style="width:20%"><col style="width:20%"><col style="width:20%"><col style="width:40%"></colgroup>
     <tr><th colspan="3">ผู้รับจ้าง</th><th>ผู้ควบคุมงาน</th></tr>
-    <tr>${sgCell(contractorRep(p), 'วิศวกรโครงการ', doc)}${sgCell('', 'วิศวกรสนาม', doc)}${sgCell('', 'เจ้าหน้าที่ความปลอดภัย', doc)}${sgCell(supervisorName(p), 'ผู้ควบคุมงาน', '')}</tr>
+    <tr>${sgCell(dy?.rep || contractorRep(p), 'วิศวกรโครงการ', doc)}${sgCell('', 'วิศวกรสนาม', doc)}${sgCell('', 'เจ้าหน้าที่ความปลอดภัย', doc)}${sgCell(supervisorName(p), 'ผู้ควบคุมงาน', '')}</tr>
   </table>`;
   return [{ cls: 'cd', html: page1 }, ...photoPages(dy, 'ภาพประกอบการทำงาน', { min: 6 })];
 }
@@ -888,10 +893,13 @@ function formWeekly({ p, to, today, week }) {
   const inWeek = (iso) => String(iso || '').slice(0, 10) >= from && String(iso || '').slice(0, 10) <= to;
   const weekDys = dys.filter((x) => inWeek(x.date));
   const issues = [
+    ...weekDys.filter((x) => String(x.problems || '').trim()).map((x) => `${d(x.date)}: ${x.problems}`),
     ...ups.filter((u) => inWeek(u.date) && u.issues).map((u) => `${d(u.date)}: ${u.issues}`),
     ...weekDys.filter((x) => x.stoppage?.stopped).map((x) => `${d(x.date)}: หยุดงาน${x.stoppage.hours ? ` ${x.stoppage.hours} ชม.` : ''}${x.stoppage.reason ? ` — ${x.stoppage.reason}` : ''}`),
     ...weekDys.filter((x) => R.dailyKind(x) === '' && String(x.safety || '').trim()).map((x) => `${d(x.date)}: ความปลอดภัย — ${x.safety}`),
   ];
+  // 1.0.31 การแก้ไขจากรายงานประจำวันในสัปดาห์
+  const fixWeek = weekDys.filter((x) => String(x.solutions || '').trim()).map((x) => `${d(x.date)}: ${x.solutions}`);
   const pend = subs.filter((x) => x.status === 'pending');
   // ตาราง % งาน: หมวด (และหมวดย่อยตามชื่อหมวด "หมวด › หมวดย่อย") — น้ำหนัก · ทำได้ในสัปดาห์ · แล้วเสร็จสะสม (ร้อยละของงานทั้งหมด)
   const cumPrev = cumulative(ups.filter((u) => u.date && u.date < from));
@@ -958,7 +966,7 @@ function formWeekly({ p, to, today, week }) {
     <div class="f" data-f>${e(`ผลการดำเนินงานถึงปัจจุบันประมาณ ${actual.toFixed(2)} %  แผนงานถึงปัจจุบัน ${plan.toFixed(2)} %`)}</div>
     <div class="f${diff > 0.005 ? ' red' : ''}" data-f>${e(`ความก้าวหน้าของผลการดำเนินงาน ${diff > 0.005 ? `ช้า กว่าแผน ${diff.toFixed(2)} %` : diff < -0.005 ? `เร็ว กว่าแผน ${Math.abs(diff).toFixed(2)} %` : 'เป็นไปตามแผน'}`)}</div></div></div>
   <div class="mm-sec"><span class="mm-h">ปัญหาอุปสรรค</span><div>${mmLines(issues.length ? issues : ['-'])}</div></div>
-  <div class="mm-sec"><span class="mm-h">วิธีแก้ไข</span><div>${mmLines(['-'])}</div></div>
+  <div class="mm-sec"><span class="mm-h">วิธีแก้ไข</span><div>${mmLines(fixWeek.length ? fixWeek : ['-'])}</div></div>
   <div class="mm-h">หมายเหตุ</div>${notes.length ? mmList(notes) : `<div style="padding-left:2.6em">${mmLines(['-'])}</div>`}
   <div class="mm-h">การดำเนินงานในสัปดาห์ ที่ ${e(wk || '…')}</div>
   ${mmList(days.map(dayLine))}
@@ -1083,8 +1091,8 @@ export function cellFill(bars, col) {
 }
 /** ร้อยละของงานแต่ละแถว: แถวที่มีมูลค่า = มูลค่า ÷ มูลค่ารวม (ของส่วนที่เหลือจากแถวที่กรอกร้อยละเอง) */
 export function rowPcts(rows) {
-  const val = rows.map((r) => (num(r.value) > 0 ? num(r.value) : 0));
-  const man = rows.map((r, i) => (!val[i] && r.pct !== '' && r.pct != null && num(r.pct) > 0 ? num(r.pct) : 0));
+  const val = rows.map((r) => (!r.head && num(r.value) > 0 ? num(r.value) : 0));
+  const man = rows.map((r, i) => (!r.head && !val[i] && r.pct !== '' && r.pct != null && num(r.pct) > 0 ? num(r.pct) : 0));
   const sv = val.reduce((a, v) => a + v, 0), sm = man.reduce((a, v) => a + v, 0);
   const rest = Math.max(0, 100 - sm);
   return rows.map((r, i) => (val[i] ? (sv ? (val[i] / sv) * rest : 0) : man[i]));
@@ -1117,7 +1125,9 @@ export function annexCalc(a) {
     // รายช่อง = ผลต่างของสะสมที่ปัดแล้ว → บวกกันได้เท่ากับสะสมพอดี (ไม่คลาดจากการปัดเศษทีละช่อง)
     colCum: colCum.map((v) => Math.round(v * 100) / 100),
     col: colCum.map((v, k) => Math.round((Math.round(v * 100) - (k ? Math.round(colCum[k - 1] * 100) : 0))) / 100),
-    amount: mon.map((v) => (cv ? r2((cv * v) / 100) : 0)), total: Math.round(pcts.reduce((s, v) => s + v, 0) * 100) / 100, noBar, outside: Math.round(outside * 100) / 100,
+    amount: mon.map((v) => (cv ? r2((cv * v) / 100) : 0)),
+    // 1.0.31 ราคางานรายช่องย่อย (ตามช่องของบาร์) — ผลต่างของยอดสะสมที่ปัดแล้ว บวกกันได้เท่ายอดรวมพอดี
+    colAmt: colCum.map((v, k) => (cv ? r2(r2((cv * Math.round(v * 100)) / 10000) - (k ? r2((cv * Math.round(colCum[k - 1] * 100)) / 10000) : 0)) : 0)), total: Math.round(pcts.reduce((s, v) => s + v, 0) * 100) / 100, noBar, outside: Math.round(outside * 100) / 100,
   };
 }
 /** แถวแผนงานจาก BOQ ของโครงการ — level: group (ตามหมวด) | item (รายรายการ) · บาร์จากแผนรายรายการ (ps/pe) */
@@ -1130,10 +1140,19 @@ export function planRowsFrom(p, level = 'group') {
     if (!pl.length || !p.startDate) return [];
     return [{ from: dayToIso(p, Math.min(...pl.map((x) => num(x.ps)))), to: dayToIso(p, Math.max(...pl.map((x) => num(x.pe)))) }];
   };
-  if (level === 'item') return items.map((it) => ({ desc: `${it.no ? `${it.no} ` : ''}${it.desc || ''}`.trim(), value: r2(amt(it)), pct: '', bars: bar([it]), src: `i:${it.id}` }));
+  const itemRow = (it) => ({ desc: `${it.no ? `${it.no} ` : ''}${it.desc || ''}`.trim(), value: r2(amt(it)), pct: '', bars: bar([it]), src: `i:${it.id}` });
+  if (level === 'item') return items.map(itemRow);
   const groups = [];
   items.forEach((it) => { const g = it.group || 'ไม่ระบุหมวด'; let x = groups.find((y) => y.name === g); if (!x) { x = { name: g, key: it.group || '', list: [] }; groups.push(x); } x.list.push(it); });
+  // 1.0.31 both: หัวข้อหมวด (ไม่มีมูลค่า/ร้อยละ — บาร์รวมของหมวด) ตามด้วยทุกรายการในหมวด
+  if (level === 'both') return groups.flatMap((g) => [{ desc: g.name, value: '', pct: '', bars: bar(g.list), src: `h:${g.key}`, head: 1 }, ...g.list.map(itemRow)]);
   return groups.map((g) => ({ desc: g.name, value: r2(g.list.reduce((s, it) => s + amt(it), 0)), pct: '', bars: bar(g.list), src: `g:${g.key}` }));
+}
+/** 1.0.31 จำนวนแถวที่จะได้จาก BOQ แต่ละแบบ (แสดงในตัวเลือก) */
+export function planRowCounts(p) {
+  const items = p ? store.boqOf(p.id) : [];
+  const g = new Set(items.map((it) => it.group || 'ไม่ระบุหมวด')).size;
+  return { group: g, item: items.length, both: g + items.length };
 }
 // ---------- 1.0.24 ตารางแผนงานเทียบผลงาน (รูปแบบเดียวกับ F-04-03-07) ----------
 /** ข้อมูลตาราง: แถว = หมวดงาน (บาร์แผนจากตารางแผนงาน + บาร์ผลงานจริง) · ช่อง = เดือน/ช่วงย่อย
@@ -1293,9 +1312,17 @@ const barCell = (bars, col) => `<td class="gc">${cellFill(bars, col).map((x) => 
 const annexBox = (b) => approvalBox(b.head || '', [...apSign(b.name || ''), apLine('ตำแหน่ง', b.title || ''), lfd('วันที่', '')]);
 /** แบ่งแถวเป็นแผ่น: ไม่เกิน fit แถว = แผ่นเดียว (แถวเตี้ยลงจนถึง minH) · มากกว่านั้น = แผ่นละ per แถว (ลำดับที่ต่อเนื่อง)
  *  base = จำนวนแถวของแบบฟอร์มเดิม · baseH = ความสูงแถวเดิม (มม.) */
-function annexSheets(list, base, baseH, minH, per, { exact = false, fillH = 7, area: areaIn = 0 } = {}) {
+function annexSheets(list, base, baseH, minH, per, { exact = false, fillH = 7, area: areaIn = 0, noPad = false, maxH = 40 } = {}) {
   const area = areaIn || base * baseH;
   const fit = Math.floor(area / minH);
+  // 1.0.31 noPad: ไม่เติมแถวว่าง — แถวสูงตามจำนวนรายการให้เต็มพื้นที่ตาราง (สูงไม่เกิน maxH มม.) · หลายแผ่น: แผ่นสุดท้ายไม่เติมแถวว่าง (แถวสูงเท่าแผ่นแรก)
+  if (noPad) {
+    if (!list.length) return [{ rows: [null], off: 0, rh: Math.min(maxH, area) }];
+    if (list.length <= fit) return [{ rows: [...list], off: 0, rh: Math.min(maxH, area / list.length) }];
+    const out = [];
+    for (let i = 0; i < list.length; i += per) out.push({ rows: list.slice(i, i + per), off: i, rh: area / per });
+    return out;
+  }
   // 1.0.24 exact: แถวเท่ากับรายการที่กรอก — รายการน้อยมากเติมแถวว่างให้พอดีแบบฟอร์ม (แถวสูงราว fillH มม. ไม่ยืดจนเกินไป)
   if (exact && list.length <= fit) {
     const n = Math.max(list.length, Math.floor(area / fillH), 1);
@@ -1308,7 +1335,11 @@ function annexSheets(list, base, baseH, minH, per, { exact = false, fillH = 7, a
 }
 /** เลขแผ่น: แผ่นที่/รวม ที่กรอกไว้ + แผ่นต่อเนื่อง */
 const sheetNo = (h, i, n) => { const b = Math.max(1, Math.round(num(h.sheet)) || 1); return { no: b + i, of: Math.max(Math.round(num(h.sheets)) || 1, b + n - 1) }; };
-const tight = (rh) => (rh < 4.2 ? ' an-tight' : '');
+// 1.0.31 แถวสูง (รายการน้อย) → ตัวอักษรใหญ่ขึ้นและรายละเอียดยาวตัดขึ้นบรรทัดใหม่ได้ (2–3 บรรทัดตามความสูงแถว)
+const tight = (rh) => (rh < 4.2 ? ' an-tight' : rh >= 9 ? ' an-roomy an-roomy2' : rh >= 6.5 ? ' an-roomy' : '');
+const descTd = (r, rh, extra = '') => (r && rh >= 6.5
+  ? `<td class="an-desc an-dwrap"><div class="f an-dw"${extra ? ` ${extra}` : ''} data-f>${e(r.desc ?? '')}</div></td>`
+  : TD(r ? r.desc : '', `class="an-desc"${extra ? ` ${extra}` : ''}`));
 function formPlan(ctx) {
   const { p, today } = ctx;
   const a = ctx.annex || annexDefaults('plan', p, ctx);
@@ -1320,20 +1351,36 @@ function formPlan(ctx) {
   // 1.0.24 ช่องย่อยแคบ (รายสัปดาห์) → ตัวเลข % รายช่องและสะสมเขียนแนวตั้ง แถวสรุปสูงขึ้น (พื้นที่ตารางลดลงเท่ากัน)
   const narrow = cols.length > 20; // ช่องกว้างน้อยกว่า ~7 มม.
   const sumH = narrow ? 8 : 5;
-  const sheets = annexSheets(a.rows.map((r, i) => ({ ...r, pct: c.pcts[i], bars: cleanBars(r.bars) })), 25, 4.55, 3.5, 30, { exact: true, area: 25 * 4.55 - (sumH - 5) * 2 });
-  const bodyOf = (sh) => sh.rows.map((r, i) => `<tr>${TD(r ? String(sh.off + i + 1) : '', 'class="c"')}${TD(r ? r.desc : '', 'class="an-desc"')}<td class="an-sc"></td>${cols.length
+  const cv = num(h.contractValue);
+  // 1.0.31 ราคางานทุกช่องย่อยตามที่ซอยไว้ (เดิมรวมเป็นรายเดือน) — ผลต่างของยอดสะสมที่ปัดแล้ว จึงบวกกันได้เท่ายอดรวมพอดี
+  const amtCol = c.colAmt;
+  const moneyTxt = (v) => (cv && v ? money(v) : '');
+  // ช่องแคบเกินกว่าจะเขียนจำนวนเงินแนวนอน → เขียนแนวตั้ง และแถวราคางานสูงตามตัวเลขที่ยาวที่สุด
+  const longest = Math.max(1, ...amtCol.map((v) => moneyTxt(v).length));
+  const colW = 144 / Math.max(1, cols.length);
+  const vPrice = cols.length > 0 && longest * 8.5 * 0.55 * 0.2646 > colW - 0.6;
+  const vfsP = Math.max(6, Math.min(8, (colW * 0.8) / 0.2646));
+  const priceH = vPrice ? Math.max(5, Math.min(22, longest * vfsP * 0.6 * 0.2646 + 1.6)) : 5;
+  const sheets = annexSheets(a.rows.map((r, i) => ({ ...r, pct: c.pcts[i], bars: cleanBars(r.bars) })), 25, 4.55, 3.5, 30, { exact: true, noPad: true, area: 25 * 4.55 - (sumH - 5) * 2 - (priceH - 5) });
+  // 1.0.31 แบบหมวด + รายการ: เลขลำดับเฉพาะหัวข้อหมวด (รายการมีเลขข้อ BOQ ในรายละเอียดแล้ว) · หัวข้อหมวดตัวหนา ไม่มีร้อยละ
+  const anyHead = a.rows.some((r) => r.head);
+  let gi = 0;
+  const labels = a.rows.map((r, i) => (anyHead ? (r.head ? String(++gi) : '') : String(i + 1)));
+  const bodyOf = (sh) => sh.rows.map((r, i) => `<tr${r?.head ? ' class="an-head"' : ''}>${TD(r ? labels[sh.off + i] : '', 'class="c"')}${descTd(r, sh.rh)}<td class="an-sc"></td>${cols.length
     ? cols.map((col) => (r ? barCell(r.bars, col) : '<td class="gc"></td>')).join('')
-    : '<td class="gc"></td>'}${TD(r ? pctTxt(Math.round(r.pct * 100) / 100) : '', 'class="r"')}</tr>`).join('');
+    : '<td class="gc"></td>'}${TD(r && !r.head ? pctTxt(Math.round(r.pct * 100) / 100) : '', 'class="r"')}</tr>`).join('');
   const pts = cols.length ? [[0, 0], ...c.colCum.map((v, i) => [((i + 1) / cols.length) * 100, Math.min(100, Math.max(0, v))])] : [];
   const curve = pts.length ? `<svg class="an-curve" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><polyline points="${pts.map(([x, y]) => `${x.toFixed(2)},${(100 - y).toFixed(2)}`).join(' ')}" fill="none" stroke="#C0392B" stroke-width="1.6" vector-effect="non-scaling-stroke"/></svg>` : '';
   const scale = [100, 80, 60, 40, 20, 0].map((v) => `<span style="top:${100 - v}%">${v}</span>`).join('');
-  const monthCells = (vals, fmtV) => (months.length ? vals.map((v, i) => `<td class="f r an-mv" colspan="${spans[i]}" data-f>${e(fmtV(v))}</td>`).join('') : '<td class="f" data-f></td>');
   // ช่องละค่า (ตามช่องของบาร์) — แคบ: ตัวเลขแนวตั้ง
   const colCells = (vals, fmtV) => (cols.length ? vals.map((v) => (narrow ? `<td class="an-vv" data-f><span>${e(fmtV(v))}</span></td>` : `<td class="f r an-mv" data-f>${e(fmtV(v))}</td>`)).join('') : '<td class="f" data-f></td>');
   const unit = c.per === 7 || c.per === 4 ? 'รายสัปดาห์' : c.per === 2 ? 'ครึ่งเดือน' : 'รายเดือน';
   // ขนาดตัวเลขแนวตั้งตามความกว้างช่อง (พื้นที่ช่องบาร์ราว 144 มม.) — 6–8 px
   const vfs = Math.max(6, Math.min(8, ((144 / nc) * 0.8) / 0.2646)).toFixed(1);
-  const cv = num(h.contractValue);
+  const priceCells = cols.length
+    ? amtCol.map((v) => (vPrice ? `<td class="an-vv" data-f style="height:${priceH.toFixed(2)}mm"><span>${e(moneyTxt(v))}</span></td>` : `<td class="f r an-mv" data-f>${e(moneyTxt(v))}</td>`)).join('')
+    : '<td class="f" data-f></td>';
+  const priceLabel = c.per === 1 || !c.per ? 'ราคางานแต่ละเดือน' : `ราคางานแต่ละช่วง (${unit})`;
   return sheets.map((sh, si) => ({ cls: '', html: `${annexTop2(h, 'ตารางแผนงานก่อสร้าง', sheetNo(h, si, sheets.length))}
   ${annexHead2(h)}
   <div class="an-body">
@@ -1342,7 +1389,7 @@ function formPlan(ctx) {
         <table class="an an-grid" style="--vfs:${vfs}px"><colgroup><col style="width:7mm"><col style="width:50mm"><col style="width:13mm">${Array.from({ length: nc }, () => '<col>').join('')}<col style="width:13mm"></colgroup>
           ${monthHead2(months, spans, ['<th rowspan="2" class="an-no">ลำดับที่</th><th rowspan="2">รายละเอียด</th>', '<th rowspan="2" class="an-pc">ร้อยละ<br>ของงาน</th>'])}
           <tbody class="an-rows">${bodyOf(sh)}</tbody>
-          <tr class="an-sum"><td colspan="3">ราคางานแต่ละเดือน</td>${monthCells(c.amount, (v) => (cv && v ? money(v) : ''))}<td class="r an-tot">${pctTxt(c.total)}</td></tr>
+          <tr class="an-sum${vPrice ? ' an-sump' : ''}"><td colspan="3">${priceLabel}</td>${priceCells}<td class="r an-tot">${pctTxt(c.total)}</td></tr>
           <tr class="an-sum${narrow ? ' an-sumv' : ''}"><td colspan="2" rowspan="2">% ผลงานที่คาดหมาย</td><td class="c an-mini">${unit}</td>${colCells(c.col, pctTxt)}<td rowspan="2"></td></tr>
           <tr class="an-sum${narrow ? ' an-sumv' : ''}"><td class="c an-mini">สะสม</td>${colCells(c.colCum, pctTxt)}</tr>
         </table>
@@ -1381,8 +1428,8 @@ function formSafety(ctx) {
   const months = annexMonths(a.tl);
   const { cols, spans } = annexCols(months, a.tl?.per);
   const nc = Math.max(1, cols.length);
-  const sheets = annexSheets(a.rows.map((r) => ({ ...r, bars: cleanBars(r.bars) })), 29, 4.55, 3.5, 34, { exact: true });
-  const bodyOf = (sh) => sh.rows.map((r, i) => `<tr>${TD(r ? String(sh.off + i + 1) : '', 'class="c"')}${TD(r ? r.desc : '', 'class="an-desc" data-sug="safety"')}<td class="an-sc"></td>${cols.length ? cols.map((col) => (r ? barCell(r.bars, col) : '<td class="gc"></td>')).join('') : '<td class="gc"></td>'}</tr>`).join('');
+  const sheets = annexSheets(a.rows.map((r) => ({ ...r, bars: cleanBars(r.bars) })), 29, 4.55, 3.5, 34, { exact: true, noPad: true });
+  const bodyOf = (sh) => sh.rows.map((r, i) => `<tr>${TD(r ? String(sh.off + i + 1) : '', 'class="c"')}${descTd(r, sh.rh, 'data-sug="safety"')}<td class="an-sc"></td>${cols.length ? cols.map((col) => (r ? barCell(r.bars, col) : '<td class="gc"></td>')).join('') : '<td class="gc"></td>'}</tr>`).join('');
   return sheets.map((sh, si) => ({ cls: '', html: `${annexTop2(h, 'ตารางแผนงานความปลอดภัยงานก่อสร้าง', sheetNo(h, si, sheets.length))}
   ${annexHead2(h)}
   <div class="an-body">
@@ -1667,6 +1714,13 @@ table.an-grid tr.an-sum td { height: 5mm; font-size: 9.5px; }
 .an-mv { font-size: 8.5px !important; padding: 0 1px !important; }
 /* 1.0.24 ตัวเลขรายช่อง (สัปดาห์) แนวตั้ง — อ่านจากล่างขึ้นบน */
 table.an-grid tr.an-sumv td { height: 8mm; }
+/* 1.0.31 แถวรายการสูงตามจำนวนรายการ (ไม่เติมแถวว่าง) */
+.an-roomy table.an-grid tbody.an-rows td { font-size: 11px; }
+table.an-grid tr.an-head td { font-weight: 700; }
+table.an-grid td.an-dwrap { white-space: normal; padding-top: 0; padding-bottom: 0; }
+.an-dw { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; line-height: 1.2; max-height: calc(var(--rh) - .6mm); white-space: normal; word-break: break-word; }
+.an-roomy2 table.an-grid tbody.an-rows td { font-size: 12px; }
+.an-roomy2 .an-dw { -webkit-line-clamp: 3; }
 table.an-grid td.an-vv { padding: 0 !important; text-align: center; vertical-align: middle; overflow: hidden; }
 table.an-grid td.an-vv span { display: inline-block; writing-mode: vertical-rl; transform: rotate(180deg); font-size: var(--vfs, 6.5px); line-height: 1; letter-spacing: -.2px; white-space: nowrap; }
 .an-mini { font-size: 8.5px; padding: 0 1px !important; letter-spacing: -.2px; white-space: normal !important; line-height: 1.05; }
@@ -1689,6 +1743,8 @@ table.an-paygrid td { height: var(--rh, 5.6mm); font-size: 10px; white-space: no
 .an-tight table.an-grid td, table.an-paygrid.an-tight td { font-size: 8.5px; line-height: 1; }
 /* 1.0.19 บาร์ยาวตามวันจริง · ผู้ลงนามหลายคน */
 table.an-grid td.gc .gb { position: absolute; top: 0.9mm; bottom: 0.9mm; background: #1D4F91; display: block; }
+/* 1.0.31 แถวสูง: บาร์หนาไม่เกิน 5 มม. อยู่กลางแถว */
+.an-roomy table.an-grid td.gc .gb { top: 50%; bottom: auto; height: min(5mm, calc(var(--rh) - 1.8mm)); transform: translateY(-50%); }
 .an-right.an-many .an-aph { padding: 0.6mm 0; font-size: 10px; }
 .an-right.an-many .an-apb { padding: 0.8mm 2mm; gap: 0.4mm; font-size: 10px; }
 .an-right.an-many .an-sgl .dl { min-height: 5mm; }
@@ -1802,11 +1858,11 @@ function formPva(ctx) {
   const sumH = narrow ? 8 : 5;
   // พื้นที่แถวรายการ: แบบฟอร์มแผนงาน (25 แถว × 4.55 มม.) + ที่ของช่องลงนามที่ไม่มี − แถวสรุปที่เพิ่ม − คำอธิบาย
   const area = 25 * 4.55 + 19 - (4 * sumH - (5 + 2 * sumH)) - 6;
-  const sheets = annexSheets(x.rows, 25, 4.55, 3.5, 30, { exact: true, area });
+  const sheets = annexSheets(x.rows, 25, 4.55, 3.5, 30, { exact: true, noPad: true, area });
   const f = (v) => (v == null || !v ? '' : (+v).toLocaleString('th-TH', { maximumFractionDigits: 2 }));
   const now = (k) => (k === x.todayCol ? ' pvx-now' : '');
   const barTd = (r, c, k) => `<td class="gc${now(k)}">${cellFill(r.bars, c).map((b) => `<i class="gb" style="left:${b.l.toFixed(2)}%;width:${b.w.toFixed(2)}%"></i>`).join('')}${cellFill(r.act, c).map((b) => `<i class="gba" style="left:${b.l.toFixed(2)}%;width:${b.w.toFixed(2)}%"></i>`).join('')}</td>`;
-  const bodyOf = (sh) => sh.rows.map((r, i) => `<tr>${TD(r ? String(sh.off + i + 1) : '', 'class="c"')}${TD(r ? r.desc : '', 'class="an-desc"')}<td class="an-sc"></td>${cols.map((c, k) => (r ? barTd(r, c, k) : `<td class="gc${now(k)}"></td>`)).join('')}${TD(r ? f(r.w) : '', 'class="r"')}${TD(r ? (r.plan == null ? '–' : f(r.plan) || '0') : '', 'class="r"')}<td class="r${r && r.plan != null && r.actual < r.plan - 0.05 ? ' pvx-bad' : ''}">${r ? `<b>${f(r.actual) || '0'}</b>` : ''}</td></tr>`).join('');
+  const bodyOf = (sh) => sh.rows.map((r, i) => `<tr>${TD(r ? String(sh.off + i + 1) : '', 'class="c"')}${descTd(r, sh.rh)}<td class="an-sc"></td>${cols.map((c, k) => (r ? barTd(r, c, k) : `<td class="gc${now(k)}"></td>`)).join('')}${TD(r ? f(r.w) : '', 'class="r"')}${TD(r ? (r.plan == null ? '–' : f(r.plan) || '0') : '', 'class="r"')}<td class="r${r && r.plan != null && r.actual < r.plan - 0.05 ? ' pvx-bad' : ''}">${r ? `<b>${f(r.actual) || '0'}</b>` : ''}</td></tr>`).join('');
   const colCells = (vals, cls = '') => cols.map((c, k) => (narrow ? `<td class="an-vv${now(k)}${cls}"><span>${e(f(vals[k]))}</span></td>` : `<td class="r an-mv${now(k)}${cls}">${e(f(vals[k]))}</td>`)).join('');
   const sumRow = (label, vals, cls = '') => `<tr class="an-sum${narrow ? ' an-sumv' : ''}"><td colspan="3" class="pvx-sl">${label}</td>${colCells(vals, cls)}<td colspan="3"></td></tr>`;
   const curve = pvaCurveSvg(x, 'an-curve pvx-curve');
@@ -1841,6 +1897,9 @@ const PVX_CSS = `
 .pvx .an-curve.pvx-curve { width: calc(100% - 106mm); }
 table.an-grid td.gc .gb { top: 18%; bottom: auto; height: 28%; background: #3A3F4A; }
 table.an-grid td.gc .gba { position: absolute; bottom: 18%; height: 28%; background: #2F6DB5; display: block; }
+/* 1.0.31 แถวสูง: บาร์แผน/ผลงานคู่กันกลางแถว หนาไม่เกิน 4 มม. */
+.pvx .an-roomy table.an-grid td.gc .gb { top: auto; bottom: 50%; height: min(4mm, 28%); transform: none; margin-bottom: .3mm; }
+.pvx .an-roomy table.an-grid td.gc .gba { top: 50%; bottom: auto; height: min(4mm, 28%); margin-top: .3mm; }
 table.an-grid td.pvx-now { background: #FFF6D6; }
 table.an-grid td.pvx-sl { text-align: right; font-weight: 600; padding-right: 2mm; }
 table.an-grid td.pvx-pl { color: #C0392B; font-weight: 700; } table.an-grid td.pvx-al { color: #1D4F91; font-weight: 700; }

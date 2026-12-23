@@ -2301,6 +2301,9 @@ body:has(.rm-compose) #toasts { bottom: 96px; }
 .dy-reqhint { margin: 0; display: flex; gap: 8px; align-items: center; }
 .dy-pdf { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 10px 14px; margin: 14px 0 0; border: 1px dashed var(--line-strong); border-radius: var(--r-sm); background: var(--surface-2); }
 .dy-sig { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+/* 1.0.31 แถวลายมือชื่อ: ป้ายบอกว่าเป็นลายเซ็นของใคร + วาด/เลือกไฟล์ */
+.dy-signrow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; flex: 1 1 100%; }
+.dy-signlab { font-size: 13.5px; color: var(--ink-2); font-weight: 600; }
 .dy-sigimg { height: 26px; max-width: 120px; object-fit: contain; vertical-align: middle; background: #fff; border: 1px solid var(--line); border-radius: 3px; padding: 1px 4px; }
 .dy-docs { display: flex; flex-wrap: wrap; gap: 8px; }
 .dy-docs .btn { max-width: 100%; white-space: normal; text-align: left; overflow-wrap: anywhere; height: auto; min-height: 32px; flex-wrap: wrap; justify-content: flex-start; }
@@ -2568,7 +2571,16 @@ table.boq .c-desc .tag-auto { display: table; margin: 3px 0 0; }
 .ax-foot-l { margin-right: auto; }
 .ax-top { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; margin-bottom: 12px; }
 .ax-proj { flex: 1 1 360px; }
-.ax-level { flex: 0 1 220px; }
+.ax-level { flex: 0 1 auto; border: 0; padding: 0; margin: 0; min-width: 0; }
+.ax-level > legend { font-size: 12px; color: var(--muted); padding: 0; margin-bottom: 4px; }
+.ax-lv { display: flex; flex-wrap: wrap; gap: 6px; }
+.ax-lvo { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); cursor: pointer; font-size: 13px; }
+.ax-lvo small { color: var(--muted); }
+.ax-lvo.is-on, .ax-lvo:has(input:checked) { border-color: var(--accent, #2563eb); box-shadow: inset 0 0 0 1px var(--accent, #2563eb); }
+.ax-lvo input { margin: 0; }
+.ax-grid tr.ax-hrow td { background: var(--surface-2, #f3f4f6); }
+.ax-grid tr.ax-hrow td.ax-desc input[data-axr="desc"] { font-weight: 700; }
+.ax-grid td.ax-hnote { font-size: 11px; }
 .ax-head { border: 1px solid var(--line); border-radius: var(--r); padding: 8px 12px; margin-bottom: 14px; background: var(--surface); }
 .ax-head > summary { cursor: pointer; font-weight: 600; font-family: var(--font-head); }
 .ax-head > summary small { font-weight: 400; margin-left: 6px; }
@@ -2664,6 +2676,12 @@ table.boq .c-desc .tag-auto { display: table; margin: 3px 0 0; }
 .bb-set legend { font-weight: 600; font-size: 13.5px; padding: 0 4px; }
 .bb-row { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; padding-left: 24px; }
 .bb-row input:disabled { opacity: .55; }
+/* 1.0.31 ราคาใน BOQ: คำถาม 2 ข้อแบบการ์ด + ตัวอย่างการคิดราคา */
+.bb-set legend { white-space: normal; }
+.bb-cards { margin: 2px 0 4px; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); }
+.bb-cards .opt { padding: 10px 12px; }
+.bb-set .bb-row[hidden] { display: none; }
+.bb-eg { margin: 0; padding: 8px 12px; border-radius: var(--r); background: var(--surface-2); font-size: 13.5px; line-height: 1.6; }
 .bb-tab { width: 100%; border-collapse: collapse; font-size: 14px; }
 .bb-tab td { padding: 5px 4px; border-bottom: 1px solid var(--line); }
 .bb-tab .bb-sum td { font-weight: 600; }
@@ -2802,6 +2820,8 @@ option.is-fin { color: var(--ok); }
 .ax-grid td.ax-cv.is-v { height: 46px; }
 .ax-grid td.ax-cv.is-v span { display: inline-block; writing-mode: vertical-rl; transform: rotate(180deg); font-size: 10px; line-height: 1.1; white-space: nowrap; }
 .ax-grid td.ax-cv.ax-cum { font-weight: 600; }
+.ax-grid td.ax-cv.ax-amt.is-v { height: auto; padding: 4px 0; }
+.ax-grid td.ax-cv.ax-amt.is-v span { font-size: 9.5px; }
 
 /* ---------- 1.0.24 ตารางแผนงานเทียบผลงาน (หน้าแผนงาน) ---------- */
 .pva-panel .panel-head h2 { display: inline-flex; align-items: center; gap: 8px; }
@@ -3027,3 +3047,8 @@ option.is-fin { color: var(--ok); }
   .ac-row > .btn { grid-column: 3; grid-row: 1; }
   .pf-edit { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* 1.0.31 ลบโครงการ: ขั้นตอนที่จะเกิดขึ้น · ช่องพิมพ์เพื่อยืนยัน */
+.dz-steps { margin: 6px 0 12px; padding-left: 20px; display: grid; gap: 4px; font-size: 13.5px; }
+.confirm-type { margin-top: 10px; }
+.confirm-type input { font-family: inherit; }

@@ -4,7 +4,7 @@
 // ร่างเก็บในเบราว์เซอร์เครื่องนี้ (แยกตามแบบฟอร์มและโครงการ)
 import { store } from './store.js';
 import { esc, icon, fmt, toast, confirmBox, promptBox, setBusy, openModal } from './ui.js';
-import { FORMS, openForm, annexDefaults, annexCalc, annexMonths, annexCols, cleanBars, cellFill, payCalc, planRowsFrom, ymAdd } from './forms.js';
+import { FORMS, openForm, annexDefaults, annexCalc, annexMonths, annexCols, cleanBars, cellFill, payCalc, planRowsFrom, planRowCounts, ymAdd } from './forms.js';
 import { DEFAULTS } from './vocab.js';
 import { num, dayOf, hasPlan, diffDays } from './calc.js';
 
@@ -111,13 +111,21 @@ export function openAnnex(kind, ctx = {}) {
     return { show: true, ok: a.rows.some((r) => r.src && cleanBars(r.bars).length) && !!p.startDate, why: p.startDate ? '' : 'โครงการยังไม่มีวันเริ่มสัญญา' };
   }
 
+  // 1.0.31 ดึงแถวจาก BOQ: เลือกได้ชัด ๆ ว่าเอาเฉพาะหมวดงาน ทุกรายการงาน หรือหมวด + รายการ (บอกจำนวนแถว)
+  const LEVELS = [['group', 'เฉพาะหมวดงาน'], ['item', 'ทุกรายการงาน'], ['both', 'หมวดงาน + รายการในหมวด']];
+  function levelPick() {
+    const n = planRowCounts(p);
+    const cur = LEVELS.some(([v]) => v === a.level) ? a.level : 'group';
+    return `<fieldset class="field ax-level"><legend>แถวที่ดึงจาก BOQ</legend><div class="ax-lv">${LEVELS.map(([v, l]) => `<label class="ax-lvo${v === cur ? ' is-on' : ''}"><input type="radio" name="ax-level" data-ax="level" data-kf="level|${v}" value="${v}"${v === cur ? ' checked' : ''}><span>${l}</span><small>${n[v]} แถว</small></label>`).join('')}</div></fieldset>`;
+  }
+
   // ---------- ส่วนบน: เลือกโครงการ ----------
   function topBar() {
     const projects = store.data.projects.slice().sort((x, y) => String(x.code || x.name).localeCompare(String(y.code || y.name), 'th'));
     return `<div class="ax-top">
       <label class="field ax-proj"><span>งาน (โครงการ) — เลือกแล้วข้อมูลอื่นมาเอง</span>
         <select data-ax="pid" data-kf="pid"><option value="">— ไม่ผูกโครงการ (กรอกเอง) —</option>${projects.map((x) => `<option value="${esc(x.id)}"${x.id === a.h.pid ? ' selected' : ''}>${esc(`${x.code ? `${x.code} · ` : ''}${x.name}`)}</option>`).join('')}</select></label>
-      ${kind === 'plan' && p ? `<label class="field ax-level"><span>แถวในตาราง</span><select data-ax="level" data-kf="level"><option value="group"${a.level !== 'item' ? ' selected' : ''}>ตามหมวดงานใน BOQ</option><option value="item"${a.level === 'item' ? ' selected' : ''}>ตามรายการ BOQ</option></select></label>` : ''}
+      ${kind === 'plan' && p ? levelPick() : ''}
     </div>`;
   }
 
@@ -151,11 +159,11 @@ export function openAnnex(kind, ctx = {}) {
     const rows = a.rows.map((r, i) => {
       const bars = cleanBars(r.bars);
       const from = bars[0]?.from || '', to = bars[bars.length - 1]?.to || '';
-      const hasVal = num(r.value) > 0;
-      return `<tr data-r="${i}">
+      const hasVal = !r.head && num(r.value) > 0;
+      return `<tr data-r="${i}"${r.head ? ' class="ax-hrow"' : ''}>
         <td class="c ax-no">${i + 1}</td>
         <td class="ax-desc"><input data-axr="desc" data-i="${i}" data-kf="d|${i}" value="${esc(r.desc)}" placeholder="${isPlan ? 'รายการงาน' : 'กิจกรรมความปลอดภัย'}" ${isPlan ? '' : 'list="ax-safety"'} aria-label="รายละเอียดแถวที่ ${i + 1}"></td>
-        ${isPlan ? `<td class="r ax-val"><input data-axr="value" data-i="${i}" data-kf="v|${i}" value="${esc(hasVal ? fmt.money(r.value) : '')}" inputmode="decimal" class="r" placeholder="–" aria-label="มูลค่าแถวที่ ${i + 1}"></td>
+        ${isPlan && r.head ? '<td colspan="2" class="c muted small ax-hnote">หัวข้อหมวด (ไม่คิดร้อยละ)</td>' : isPlan ? `<td class="r ax-val"><input data-axr="value" data-i="${i}" data-kf="v|${i}" value="${esc(hasVal ? fmt.money(r.value) : '')}" inputmode="decimal" class="r" placeholder="–" aria-label="มูลค่าแถวที่ ${i + 1}"></td>
         <td class="r ax-pct">${hasVal ? `<b class="num">${pctTxt(r2(c.pcts[i]))}</b>` : `<input data-axr="pct" data-i="${i}" data-kf="p|${i}" value="${esc(r.pct ?? '')}" inputmode="decimal" class="r" placeholder="%" aria-label="ร้อยละแถวที่ ${i + 1}">`}</td>` : ''}
         ${cols.map((col, ci) => `<td class="axc${col.mi % 2 ? ' odd' : ''}${col.last ? ' mend' : ''}" data-r="${i}" data-c="${ci}">${cellFill(bars, col).map((x) => `<i style="left:${x.l.toFixed(2)}%;width:${x.w.toFixed(2)}%"></i>`).join('')}</td>`).join('')}
         <td><input type="date" data-axr="from" data-i="${i}" data-kf="f|${i}" value="${esc(from)}" aria-label="เริ่มแถวที่ ${i + 1}"></td>
@@ -163,13 +171,12 @@ export function openAnnex(kind, ctx = {}) {
         <td class="row-tools"><button type="button" class="icon-btn" data-axmv="${i}" data-dir="-1" aria-label="เลื่อนขึ้น">${icon('arrowUp')}</button><button type="button" class="icon-btn" data-axmv="${i}" data-dir="1" aria-label="เลื่อนลง">${icon('arrowDown')}</button><button type="button" class="icon-btn danger" data-axdel="${i}" aria-label="ลบแถว">${icon('trash')}</button></td>
       </tr>`;
     }).join('');
-    const monthsRow = (vals, fmtV, cls = '') => months.map((mo, j) => `<td class="r num ${cls}" colspan="${spans[j]}">${fmtV(vals[j])}</td>`).join('');
     // 1.0.24 % รายช่องและสะสม ซอยตามช่องของบาร์ (ตัวเลขแนวตั้งเมื่อช่องแคบ)
     const vert = cols.length > 20;
-    const colsRow = (vals, cls = '') => cols.map((col, k) => `<td class="ax-cv${vert ? ' is-v' : ''}${col.last ? ' mend' : ''} ${cls}" title="${esc(`${fmt.date(col.start)} – ${fmt.date(col.end)}: ${vals[k] ? pctTxt(vals[k]) : 0}%`)}"><span>${vals[k] ? pctTxt(vals[k]) : ''}</span></td>`).join('');
+    const colsRow = (vals, cls = '', f = null) => cols.map((col, k) => `<td class="ax-cv${vert || (f && cols.length > 8) ? ' is-v' : ''}${col.last ? ' mend' : ''} ${cls}" title="${esc(`${fmt.date(col.start)} – ${fmt.date(col.end)}: ${f ? `${f(vals[k]) || 0} บาท` : `${vals[k] ? pctTxt(vals[k]) : 0}%`}`)}"><span>${f ? f(vals[k]) : vals[k] ? pctTxt(vals[k]) : ''}</span></td>`).join('');
     const unit = c.per === 7 || c.per === 4 ? 'แต่ละสัปดาห์' : c.per === 2 ? 'แต่ละครึ่งเดือน' : 'แต่ละเดือน';
     const foot = isPlan ? `<tfoot>
-        <tr><td colspan="${lead}" class="r">ราคางานแต่ละเดือน (บาท)</td>${monthsRow(c.amount, (v) => (v ? fmt.money(v) : ''), 'ax-amt')}<td colspan="3"></td></tr>
+        <tr class="ax-cvrow"><td colspan="${lead}" class="r">ราคางาน${unit} (บาท)</td>${colsRow(c.colAmt, 'ax-amt', (v) => (v ? fmt.money(v) : ''))}<td colspan="3"></td></tr>
         <tr class="ax-cvrow"><td colspan="${lead}" class="r">% ผลงานที่คาดหมาย ${unit}</td>${colsRow(c.col)}<td colspan="3"></td></tr>
         <tr class="ax-cvrow"><td colspan="${lead}" class="r">% สะสม</td>${colsRow(c.colCum, 'ax-cum')}<td colspan="3"></td></tr>
       </tfoot>` : '';
@@ -279,8 +286,10 @@ export function openAnnex(kind, ctx = {}) {
       redraw(); return;
     }
     if (t.dataset.ax === 'level') {
-      if (!(await confirmBox({ title: 'เปลี่ยนแถวในตาราง', message: 'แถวจะถูกดึงจาก BOQ ใหม่ (บาร์ที่วาดไว้จะเป็นตามแผนรายรายการของโครงการ)', ok: 'ดึงใหม่' }))) { t.value = a.level; return; }
-      a.level = t.value; a.rows = planRowsFrom(p, a.level); touch(); later(); return;
+      const lab = (LEVELS.find(([v]) => v === t.value) || [])[1] || '';
+      const keep = a.level;
+      if (!(await confirmBox({ title: `ดึงแถวจาก BOQ: ${lab}`, message: `แถว ${planRowCounts(p)[t.value] ?? ''} แถวจะถูกดึงจาก BOQ ใหม่แทนแถวเดิม (บาร์จะเป็นตามแผนรายรายการของโครงการ — แถวที่เพิ่มหรือแก้เองจะหายไป)`, ok: 'ดึงใหม่' }))) { a.level = keep; redraw(); return; }
+      a.level = t.value; a.rows = planRowsFrom(p, a.level); touch(); redraw(); return;
     }
     if (t.dataset.ax === 'tl.from' || t.dataset.ax === 'tl.to') {
       if (/^\d{4}-\d{2}$/.test(t.value)) {
@@ -453,7 +462,8 @@ export function openAnnex(kind, ctx = {}) {
     const manual = a.rows.filter((r) => !r.src).length;
     for (const r of a.rows) {
       const bars = cleanBars(r.bars);
-      if (!bars.length || !r.src) continue;
+      // 1.0.31 หัวข้อหมวด (แบบหมวด + รายการ): ใช้บาร์ของรายการแต่ละแถวแทน
+      if (!bars.length || !r.src || r.head) continue;
       if (bars.length > 1) multi++;
       const ns = Math.max(1, dayOf(p, bars[0].from)), ne = Math.max(ns, dayOf(p, bars[bars.length - 1].to));
       if (r.src.startsWith('i:')) {

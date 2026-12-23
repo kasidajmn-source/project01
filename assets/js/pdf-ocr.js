@@ -1,7 +1,7 @@
 // 1.0.30 OCR ทีละหน้า (ไม่แตะหน้าเว็บ — ทดสอบใน Node ได้ด้วยภาพจริง)
 // ลำดับ: หาทิศทางของหน้า (หน้าสแกนที่วางตารางแนวนอนบนกระดาษแนวตั้ง/กลับหัว) → แก้ความเอียง → หาตารางจากเส้นกรอบ
 //        → ลบเส้นตาราง → แยกคอลัมน์ → OCR → วางคำลงช่อง
-import { skewAngle, rotateGray, rotateQuarter, textOrientation, sampleCrop, findGrid, cleanForOcr, explodeColumns, gridRows, isScanLike, ocrWords, ocrQuality, knownUnit, normUnit } from './pdf-grid.js';
+import { skewAngle, rotateGray, rotateQuarter, textOrientation, sampleCrop, findGrid, cleanForOcr, explodeColumns, gridRows, isScanLike, ocrWords, ocrQuality, knownUnit, normUnit, isBilevel, antialias } from './pdf-grid.js';
 import { pagesToRows, mergeHeader, splitQtyUnit } from './pdf-table.js';
 
 /** ตัวเลขในหน้าสูงไม่ถึงนี้ (จุด) = ตัวอักษรเล็ก (ราว 8pt ที่ 300 dpi) — วาดหน้าละเอียดขึ้นแล้วอ่านใหม่ */
@@ -19,7 +19,11 @@ export async function ocrPage(g, W, H, recognize, { tag = '', onStep = () => {},
     const c = sampleCrop(img.g, img.W, img.H);
     return ocrQuality(await recognize(cleanForOcr(c.g, c.W, c.H, null, { scan: true }), c.W, c.H, { sample: true }));
   };
-  let src = { g, W, H };
+  // 1.0.31 สแกนขาว-ดำล้วน: เกลี่ยขอบก่อน (ตัวเลขอ่านถูกจากราวครึ่งหนึ่งเป็นเกือบทั้งหมด)
+  // (วาดละเอียดขึ้นไม่ช่วย — ภาพต้นฉบับมีความละเอียดเท่าเดิม ขยายแล้วเป็นขั้นบันไดหยาบกว่าเดิม)
+  const bilevel = isBilevel(g);
+  const soft = (img) => (bilevel ? { ...img, g: antialias(img.g, img.W, img.H) } : img);
+  let src = soft({ g, W, H });
   const base = src;
   g = null;
   const orient = textOrientation(src.g, src.W, src.H);
@@ -36,10 +40,11 @@ export async function ocrPage(g, W, H, recognize, { tag = '', onStep = () => {},
   let scale = 1;
   // ตัวอักษรเล็ก: วาดหน้าใหม่ให้ตัวเลขสูงราว 28 จุด (ตัวอักษรอังกฤษ/คำไทยเล็ก ๆ ในรายการอ่านได้ถูกขึ้นมาก)
   const sharpen = async (h) => {
-    if (!hires || scale > 1 || !(h > 0 && h < SMALL_TEXT)) return false;
+    if (!hires || bilevel || scale > 1 || !(h > 0 && h < SMALL_TEXT)) return false;
     const f = Math.min(TARGET_H / h, 1.6);
-    const hr = await hires(f);
-    if (!hr) return false;
+    const hr0 = await hires(f);
+    if (!hr0) return false;
+    const hr = soft(hr0);
     onStep('ตัวอักษรเล็ก — วาดหน้าให้ละเอียดขึ้นแล้วอ่านใหม่');
     src = hr;
     scale = f;
@@ -126,7 +131,8 @@ export function unitLoose(txt) {
   return '';
 }
 async function rereadThai(rows, grid, img, W, H, recognize) {
-  const { bands, cols } = grid;
+  const { cols } = grid;
+  const bands = rows.bands || grid.bands;
   let n = 0;
   // เฉพาะแถวรายการ (มีตัวเลขอย่างน้อย 2 ช่อง) — ไม่นับหัวกระดาษ/ช่องลงนามที่อยู่ในกรอบตารางเดียวกัน
   const data = rows.map((r) => r.filter((t) => NUMLIKE.test(String(t ?? '').trim())).length >= 2);
@@ -166,6 +172,8 @@ async function rereadThai(rows, grid, img, W, H, recognize) {
         txt = await once(big, cw * 2, ch * 2);
         u = unitLoose(txt);
       }
+      // อ่านซ้ำไม่ได้: ลองตัดอักษรเกินจากที่อ่านได้ครั้งแรก ("ลบ มม." → ลบ.ม.)
+      if (!u) u = unitLoose(t);
       // "ม." ตัวเล็กในหน้าสแกนที่อ่านได้แค่ขีดตั้ง ("1" "I" "l") — หน่วยที่มีรูปแบบนี้มีแต่ "ม."
       if (!u && /^[1lI|]{1,2}\.?$/.test(t)) u = 'ม.';
       if (u) rows[b][c] = u;
@@ -186,7 +194,8 @@ async function rereadNumbers(rows, grid, img, W, H, recognize, tag) {
   const sub = { ...grid, cols: numCols.map((c) => cols[c]) };
   const ex = explodeColumns(img, W, H, sub);
   const data = await recognize(ex.img, ex.W, ex.H, { params: { tessedit_pageseg_mode: '6', tessedit_char_whitelist: '0123456789.,-' } });
-  const alt = gridRows(sub, ex.back(ocrWords(data, `${tag}n`)));
+  // วางลงแถวเดิม (ขอบแถวเดียวกับการอ่านครั้งแรก)
+  const alt = gridRows({ ...sub, bands: rows.bands || grid.bands }, ex.back(ocrWords(data, `${tag}n`)), { split: false });
   rows.forEach((r, b) => {
     const a = new Array(r.length).fill('');
     numCols.forEach((c, k) => { a[c] = String(alt[b]?.[k] ?? '').replace(/\s+/g, ''); });

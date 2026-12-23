@@ -5,7 +5,7 @@ import { normUnit } from './pdf-grid.js';
 export const FIELDS = [
   ['group', 'หมวดงาน', (l) => /หมวด|group|section/i.test(l)],
   // OCR อ่าน "ลำดับที่" เป็น "ลาคบท" / "-- ลำดับ" ได้ (ด → ค, มีเศษเส้นนำหน้า)
-  ['no', 'ลำดับ', (l) => /^(ล[ำา]?ด[ัั]?บ|ลาดบ|ที่|no\.?|item)(\s|ที่|$)/i.test(l) || /^[^ก-๙A-Za-z]{0,4}ล.?[ดค].?บ/.test(l)],
+  ['no', 'ลำดับ', (l) => /^(ล[ำา]?ด[ัั]?บ|ลาดบ|ที่|no\.?|item)(\s|ที่|$)/i.test(l) || /^[^ก-๙A-Za-z]{0,4}[ลส].?[ดค].?บ/.test(l)],
   ['desc', 'รายการ', (l) => /รายการ|รายละเอียด|description/i.test(l)],
   ['unit', 'หน่วย', (l) => /^(หน่วย|หนวย|unit)(\s|$)/i.test(l)],
   // OCR มักอ่าน "จำนวน" เป็น "จานวน/จ้านวน" — ใช้ส่วน "นวน" แทน
@@ -54,6 +54,22 @@ export function guessMap(labs) {
     const i = labs.findIndex((l, k) => !used.has(k) && l && test(l));
     if (i >= 0) { map[f] = i; used.add(i); }
   }
+  // 1.0.31 หัวตารางแบบ ปร.4: "ค่าวัสดุ (บาท)" และ "ค่าแรง (บาท)" คร่อมคอลัมน์ [หน่วยละ, รวม] — หัวตารางที่ OCR อ่านแยกครึ่งคำ
+  // ("ค่าวัส หน่วยละ" | "ดุ (บาท) รวม") จับคำว่า วัสดุ/แรง ไม่ได้ → ดูจากโครงสร้าง: คู่ (หน่วยละ, รวม) สองคู่ติดกัน = วัสดุ, ค่าแรง
+  const UP = /หน่วยละ|ต่อหน่วย|ราคา\/หน่วย|unit\s*price/i, AM = /รวม|นวนเงิน|เป็นเงิน|amount/i;
+  const pairs = [];
+  for (let i = 0; i < labs.length - 1; i++) if (UP.test(labs[i] || '') && !AM.test(labs[i]) && AM.test(labs[i + 1] || '') && !UP.test(labs[i + 1])) { pairs.push([i, i + 1]); i++; }
+  const loose = (f) => map[f] == null || pairs.some(([a, b]) => a === map[f] || b === map[f]);
+  if (pairs.length >= 2 && ['mat', 'labor', 'matAmt', 'laborAmt'].some((f) => map[f] == null)) {
+    const [[m, ma], [l, la]] = pairs;
+    for (const k of Object.keys(map)) if ([m, ma, l, la].includes(map[k]) && !['mat', 'matAmt', 'labor', 'laborAmt'].includes(k)) delete map[k];
+    if (loose('mat')) map.mat = m;
+    if (loose('matAmt')) map.matAmt = ma;
+    if (loose('labor')) map.labor = l;
+    if (loose('laborAmt')) map.laborAmt = la;
+    // ช่องรวมทางขวาสุด (รวมค่าวัสดุและค่าแรง)
+    if (map.amount == null || [m, ma, l, la].includes(map.amount)) { const t = labs.findIndex((x, k) => k > la && AM.test(x || '')); if (t > la) map.amount = t; }
+  }
   return map;
 }
 
@@ -63,7 +79,10 @@ const nextNos = (no) => {
   const p = no.split('.').map(Number);
   const out = [[...p, 1].join('.')];
   for (let i = p.length - 1; i >= 0; i--) out.push([...p.slice(0, i), p[i] + 1].join('.'));
-  return out;
+  // 1.0.31 แถวหัวข้อย่อยที่อ่านไม่ได้ (ถูกตราประทับทับ) — รายการแรกของหัวข้อถัดไป ("4.1.5" → 4.2.1, 5.1, 5.1.1)
+  for (let i = p.length - 2; i >= 0; i--) out.push([...p.slice(0, i), p[i] + 1, 1].join('.'));
+  if (p.length < 3) out.push([p[0] + 1, 1, 1].join('.'));
+  return [...new Set(out)];
 };
 /**
  * 1.0.30 เลขลำดับที่ขึ้นต้นช่องรายการของ PDF/OCR ซึ่งอ่านมาไม่สะอาด — ยอมรับเมื่อเป็นเลขที่ควรมาถัดไป (exp) เท่านั้น
@@ -86,6 +105,8 @@ export function pdfNumText(v) {
   m = /^(-?\d{1,3})((?:[.,]\d{3})+)[.,](\d{1,2})$/.exec(t);
   return m ? `${m[1]}${m[2].replace(/[.,]/g, '')}.${m[3]}` : v;
 }
+/** 1.0.31 เลขที่คาดไว้ซึ่งต่างจากที่อ่านได้ (ไม่นับจุด) เพียงหนึ่งหลัก เช่น "023" → 4.2.3 · "6.1.4" → 4.1.4 */
+const nearNo = (d, exp) => exp.find((c) => { const e = c.replace(/\./g, ''); return e.length === d.length && e.length >= 3 && [...e].filter((ch, i) => ch !== d[i]).length === 1; });
 export function pdfLeadNo(desc, exp) {
   const ok = (n) => exp.includes(n);
   const toks = String(desc || '').split(/\s+/).filter(Boolean);
@@ -96,7 +117,8 @@ export function pdfLeadNo(desc, exp) {
     let m = /^(\d{1,3}(?:\.\d{1,3}){0,4})\.?\s+(\S.*)$/.exec(rest);
     if (m) {
       if (ok(m[1])) return { no: m[1], desc: m[2] };
-      const nx = exp.find((c) => c.includes('.') && c.replace(/\./g, '') === m[1].replace(/\./g, ''));
+      const nx = exp.find((c) => c.includes('.') && c.replace(/\./g, '') === m[1].replace(/\./g, ''))
+        || (skip === 0 ? nearNo(m[1].replace(/\./g, ''), exp) : null);
       if (nx) return { no: nx, desc: m[2] };
     }
     m = /^(\d{1,2})\s(\d{1,2})\.?\s+(\S.*)$/.exec(rest);
@@ -145,14 +167,19 @@ function lev(a, b) {
  * it = { qty, mat, labor } · x = { ma, la, t } จำนวนเงิน (NaN = ไม่รู้) · raw = ข้อความเดิมของ qty/mat/labor/ma/la/t
  * ตัวเลขที่อ่านผิด (จุดทศนิยมหาย หรือผิดหนึ่งตัว) แก้จากตัวอื่นได้ → { fix } · แก้ไม่ได้ → { warn: true } · ถูกอยู่แล้ว → {}
  */
+const tOnly0 = (x) => Number.isFinite(x.t) && !Number.isFinite(x.ma) && !Number.isFinite(x.la);
 export function checkRow(it, x, raw = {}) {
   const k = Number.isFinite;
   // ราคาต่อหน่วยปัดเป็นสตางค์ → จำนวน × ราคา คลาดจากจำนวนเงินได้ไม่เกิน จำนวน × 0.005
   const ok3 = (q, u, a) => !k(a) || Math.abs(q * u - a) <= Math.abs(q) * 0.005 + 0.011 + Math.abs(a) * 0.00001;
   // ถูกต้องเมื่อ จำนวน × (ค่าวัสดุ + ค่าแรง) = รวม หรือ จำนวน × ราคาต่อหน่วย = จำนวนเงิน ทั้งค่าวัสดุและค่าแรง
   // (ช่องจำนวนเงินที่อ่านผิดเองไม่ทำให้รายการผิด เพราะไม่ได้นำเข้า)
+  // 1.0.31 ผ่านด้วยจำนวนเงินแยก แต่ห่างจากยอดรวมเกิน 10% = ตัวเลขกับจำนวนเงินผิดแบบเดียวกันโดยบังเอิญ (จุดหายทั้งคู่) ไม่นับว่าถูก
+  // (เทียบเฉพาะเมื่อยอดรวมอ่านได้เป็นรูปแบบเงินปกติ และต่างกันเกิน 3 เท่า — ตัวเลขยอดรวมที่อ่านผิดหลักเดียวไม่ทำให้รายการที่ถูกกลายเป็นผิด)
+  const tWell = raw.t == null || typeof raw.t === 'number' || /^\s*\d{1,3}(,\d{3})*\.\d{2}\s*$/.test(String(raw.t));
+  const far = (q, m, l, t) => tWell && k(t) && t > 0 && q * (m + l) > 0 && (q * (m + l) > t * 3 || q * (m + l) < t / 3);
   const valid = (q, m, l, ma, la, t) => (k(t) && Math.abs(q * (m + l) - t) <= Math.abs(q) * 0.01 + 0.021 + t * 0.00001)
-    || ((k(ma) || k(la)) && ok3(q, m, ma) && ok3(q, l, la));
+    || ((k(ma) || k(la)) && ok3(q, m, ma) && ok3(q, l, la) && !far(q, m, l, t));
   const base = [it.qty, it.mat, it.labor, x.ma, x.la, x.t];
   if (!(k(x.ma) || k(x.la) || k(x.t))) return {};
   if (valid(...base)) return {};
@@ -175,13 +202,37 @@ export function checkRow(it, x, raw = {}) {
     const fixed = { ma: best.v[3], la: best.v[4], t: best.v[5] };
     return msg.length ? { fix: `แก้ตัวเลขที่อ่านผิด: ${msg.join(', ')}`, x: fixed } : {};
   }
+  // 1.0.31 จำนวนเงินช่องหนึ่งอ่านผิดหลักเดียว (อีกคู่ตรงกัน และยอดรวมไม่ขัดแย้ง) → ใช้ จำนวน × ราคาต่อหน่วย
+  {
+    const pairs = [['mat', 'ma', 'จำนวนเงินค่าวัสดุ'], ['labor', 'la', 'จำนวนเงินค่าแรง']];
+    for (const [u, a, name] of pairs) {
+      const [u2, a2] = u === 'mat' ? ['labor', 'la'] : ['mat', 'ma'];
+      const want = r2(it.qty * it[u]);
+      if (!(it.qty > 0 && it[u] > 0) || !k(x[a]) || ok3(it.qty, it[u], x[a])) continue;
+      if (!(k(x[a2]) ? ok3(it.qty, it[u2], x[a2]) : !(it[u2] > 0))) continue;
+      if (far(it.qty, it.mat, it.labor, x.t) || (k(x.t) && !(Math.abs(it.qty * (it.mat + it.labor) - x.t) <= Math.abs(it.qty) * 0.01 + 0.021 + x.t * 0.00001) && lev(digits(r2(it.qty * (it.mat + it.labor))), digits(x.t)) > 1)) continue;
+      if (lev(digits(want), digits(x[a])) <= 1) return { fix: `${name} ${x[a]} → ${want} (อ่านผิดหนึ่งหลัก)`, x: { ...x, [a]: want } };
+    }
+  }
   // ตัวเลขผิดหนึ่งตัว: คำนวณจากตัวอื่น แล้วยอมรับเมื่อหน้าตาใกล้กับที่อ่านได้ (ต่างกันไม่เกิน 2 หลัก)
   const cands = [];
   const q = it.qty;
-  if (q > 0 && k(x.ma)) cands.push(['mat', r2(x.ma / q)]);
-  if (q > 0 && k(x.la)) cands.push(['labor', r2(x.la / q)]);
-  if (it.mat > 0 && k(x.ma)) cands.push(['qty', r2(x.ma / it.mat)]);
-  if (it.labor > 0 && k(x.la)) cands.push(['qty', r2(x.la / it.labor)]);
+  // 1.0.31 จำนวนเงินทุกค่าที่เป็นไปได้ (อ่านครั้งแรก/อ่านซ้ำ/จุดหาย) — คำนวณตัวที่ผิดจากแต่ละค่า
+  const AMS = (i) => lists[i].filter((v) => k(v) && v > 0);
+  for (const ma of AMS(3)) {
+    if (q > 0) cands.push(['mat', r2(ma / q), { ma }]);
+    if (it.mat > 0) cands.push(['qty', r2(ma / it.mat), { ma }]);
+  }
+  for (const la of AMS(4)) {
+    if (q > 0) cands.push(['labor', r2(la / q), { la }]);
+    if (it.labor > 0) cands.push(['qty', r2(la / it.labor), { la }]);
+  }
+  // จากยอดรวม: ค่าวัสดุ = รวม ÷ จำนวน − ค่าแรง (จำนวนเงินค่าวัสดุอ่านผิดด้วย) และกลับกัน
+  if (!tOnly0(x)) for (const t of AMS(5)) {
+    if (q > 0 && it.labor > 0) cands.push(['mat', r2(t / q - it.labor), { t }]);
+    if (q > 0 && it.mat > 0) cands.push(['labor', r2(t / q - it.mat), { t }]);
+    if (it.mat + it.labor > 0) cands.push(['qty', r2(t / (it.mat + it.labor)), { t }]);
+  }
   // 1.0.30 มีแต่จำนวนเงินรวม (ราคาต่อหน่วย × จำนวน = จำนวนเงิน เช่น ใบส่งมอบงาน "หน่วยละ / เป็นราคา")
   const tOnly = k(x.t) && !k(x.ma) && !k(x.la);
   if (tOnly) {
@@ -190,21 +241,34 @@ export function checkRow(it, x, raw = {}) {
     // จำนวนจากจำนวนเงิน ÷ ราคา (ราคาปัดเศษ → ลองจำนวนเต็มก่อน)
     if (u > 0) { cands.push(['qty', Math.round(x.t / u)]); cands.push(['qty', r2(x.t / u)]); }
   }
-  // ยอดรวมและจำนวนเงินแยกวัสดุ/ค่าแรงตรงกันทั้งคู่ = ยืนยันสองทาง
-  const both = (q, m, l) => k(x.t) && Math.abs(q * (m + l) - x.t) <= Math.abs(q) * 0.01 + 0.021 + x.t * 0.00001 && ok3(q, m, x.ma) && ok3(q, l, x.la);
+  // ยอดรวมตรง และจำนวนเงินแยกวัสดุ/ค่าแรงตรงอย่างน้อยหนึ่งช่อง = ยืนยันสองทาง
+  const both = (q, m, l, y = x) => k(y.t) && Math.abs(q * (m + l) - y.t) <= Math.abs(q) * 0.01 + 0.021 + y.t * 0.00001
+    && ((k(y.ma) && ok3(q, m, y.ma)) || (k(y.la) && ok3(q, l, y.la)));
   const blank = (f) => raw[f] != null && !/\d/.test(String(raw[f]));
   // ค่าที่อ่านไม่ได้ (ว่าง หรือเป็นศูนย์ซึ่งเป็นไปไม่ได้เมื่อมีจำนวนเงิน)
   const weak = (f) => blank(f) || !(it[f] > 0);
-  for (const [f, v] of cands) {
+  // 1.0.31 เทียบกับตัวเลขที่อ่านได้จริงในช่อง (ไม่ใช่ค่าที่ปัดแล้ว) — "1.828 ก9" ใกล้ 1,828.09 มากกว่า
+  const seen = (f) => { const d = String(raw[f] ?? '').replace(/\D/g, '').replace(/^0+/, ''); return d || digits(it[f]); };
+  let pickC = null;
+  for (const [f, v, use = {}] of cands) {
     if (!(v > 0)) continue;
     const t = { ...it, [f]: v };
-    if (!valid(t.qty, t.mat, t.labor, x.ma, x.la, x.t)) continue;
+    // จำนวนเงินชุดที่ใช้ (ค่าที่ใช้คำนวณ + ค่าอื่นที่ทำให้ผ่าน)
+    const ys = [];
+    for (const ma of use.ma != null ? [use.ma] : lists[3]) for (const la of use.la != null ? [use.la] : lists[4]) for (const tt of use.t != null ? [use.t] : lists[5]) ys.push({ ma, la, t: tt });
+    const y = ys.find((z) => valid(t.qty, t.mat, t.labor, z.ma, z.la, z.t));
+    if (!y) continue;
+    const d = Math.min(lev(digits(v), digits(it[f])), lev(digits(v), seen(f)));
     // 1.0.30 ช่องที่ OCR อ่านไม่ได้เลย เติมจากจำนวนเงินได้เมื่อยืนยันได้สองทาง หรือแถวมีแต่จำนวนเงินรวม
-    if (lev(digits(v), digits(it[f])) > 2 && !(weak(f) && (both(t.qty, t.mat, t.labor) || tOnly))) continue;
-    const i = ['qty', 'mat', 'labor'].indexOf(f);
-    const was = it[f];
-    it[f] = v;
-    return { fix: `${names[i]} ${was} → ${v}` };
+    if (d > 2 && !(weak(f) && (both(t.qty, t.mat, t.labor, y) || tOnly))) continue;
+    // ตัวที่หน้าตาใกล้กับที่อ่านได้ที่สุด
+    if (!pickC || d < pickC.d) pickC = { f, v, y, d };
+  }
+  if (pickC) {
+    const i = ['qty', 'mat', 'labor'].indexOf(pickC.f);
+    const was = it[pickC.f];
+    it[pickC.f] = pickC.v;
+    return { fix: `${names[i]} ${was} → ${pickC.v}`, x: pickC.y };
   }
   return { warn: true };
 }
@@ -227,21 +291,39 @@ export function convert(rows, cfg) {
   };
   let lastNo = '';
   // 1.0.30 แถวก่อนหน้าเป็นรายการ (ใช้ต่อบรรทัดรายละเอียดที่ขึ้นบรรทัดใหม่) · มีแถวหมวดคั่นหลังเลขล่าสุด
-  let prevItem = null, groupSince = false;
+  let prevItem = null, groupSince = false, noless = 0;
+  // เลขที่ควรมาถัดไป · ถ้ามีรายการที่อ่านเลขไม่ได้คั่นอยู่ ข้ามไปได้เท่าจำนวนนั้น (4.2.2 → ? → "4.24" = 4.2.4)
+  const expect = () => {
+    const top = lastNo.split('.')[0];
+    const p = lastNo.split('.').map(Number);
+    const more = Array.from({ length: noless }, (_, j) => [...p.slice(0, -1), p[p.length - 1] + 2 + j].join('.'));
+    return [...nextNos(lastNo), ...more, ...(groupSince ? [`${+top + 1}.1`, `${top}.1`] : [])];
+  };
   const groupNos = new Set();
   // คอลัมน์ตัวเลขที่จับคู่ไว้ (แก้รูปแบบตัวเลขจาก OCR เฉพาะช่องเหล่านี้)
   const numCols = new Set(['qty', 'mat', 'labor', 'price', 'amount', 'matAmt', 'laborAmt'].filter(has).map((f) => map[f]));
+  // 1.0.31 PDF: คอลัมน์ตัวเลขที่แทบทุกช่องมีทศนิยม 2 ตำแหน่ง (จำนวนเงิน/ราคา) — ช่องที่เป็นเลขล้วนไม่มีจุด = OCR อ่านจุดหาย
+  const dec2 = new Set();
+  if (pdf) for (const c of numCols) {
+    const vals = rows.slice(start).map((r) => String(r[c] ?? '').replace(/\s+/g, '')).filter((v) => /\d/.test(v) && /^[-–(]?[\d,.]+\)?$/.test(v));
+    if (vals.length >= 3 && vals.filter((v) => /\d[.,]\d{2}\)?$/.test(v)).length >= vals.length * 0.8) dec2.add(c);
+  }
+  const fixDec = (c, v) => (dec2.has(c) && /^\s*\d{3,}\s*$/.test(String(v ?? '')) ? String(v).trim().replace(/(\d{2})$/, '.$1') : v);
   for (let r of rows.slice(start)) {
     if (pdf) {
+      // แถวเลขกำกับคอลัมน์ใต้หัวตาราง "(1) (2) (3) …" (หน้าถัดไปที่หัวตารางซ้ำ)
+      const fill = r.map((c) => String(c ?? '').trim()).filter(Boolean);
+      const colNo = (c) => /^[(\[]?[\d@]{1,2}[)\]]?$|^\(\S{1,3}$|^\S{1,3}\)$/.test(c);
+      if (fill.length >= 3 && fill.every((c) => c.length <= 5) && fill.filter(colNo).length >= fill.length * 0.7 && fill.filter((c) => /[()]/.test(c)).length >= 3) continue;
       const alt = r.alt;
       // ช่องตัวเลขที่อ่านไม่ออก/ว่าง แต่การอ่านซ้ำ (ตัวเลขล้วน) ได้ตัวเลข → ใช้ค่าที่อ่านซ้ำ ("£0.00" → "80.00")
       const clean = (v) => /^[-–(]?\d[\d,.\s]*\)?$/.test(String(v ?? '').trim());
       r = r.map((c, i) => {
         if (!numCols.has(i)) return c;
         const a = alt ? alt[i] : '';
-        return pdfNumText(!clean(c) && !/^\s*[-–—]\s*$/.test(String(c ?? '')) && clean(a) ? a : c);
+        return pdfNumText(fixDec(i, !clean(c) && !/^\s*[-–—]\s*$/.test(String(c ?? '')) && clean(a) ? a : c));
       });
-      if (alt) r.alt = alt;
+      if (alt) { r.alt = alt.map((a, i) => (numCols.has(i) ? fixDec(i, a) : a)); }
     }
     let desc = String(get(r, 'desc') ?? '').replace(/\s+/g, ' ').trim();
     let no = String(get(r, 'no') ?? '').trim();
@@ -250,6 +332,8 @@ export function convert(rows, cfg) {
       // เลขลำดับจาก PDF/OCR: เก็บเฉพาะตัวเลข (เศษเส้นตาราง/อักษรที่ติดมาทิ้ง)
       const mn = /\d{1,3}(?:\.\d{1,3})*/.exec(no);
       no = mn && no.length <= mn[0].length + 4 ? mn[0] : (/\d/.test(no) ? no : '');
+      // ไม่มีรายการเลข 0 — เศษเส้น/จุดที่ OCR อ่านเป็น "0"
+      if (/^0(\.0)*$/.test(no)) no = '';
       unit = normUnit(unit);
     }
     // เลขลำดับย่อยที่อยู่ในช่องรายการ (เช่น "4.1.2 ทรายบดอัดแน่น") → แยกเป็นลำดับ
@@ -257,17 +341,25 @@ export function convert(rows, cfg) {
     if (ml && !/^0\./.test(ml[1]) && !/^(x|×|ม\.|มม|ซม|เมตร|นิ้ว|ตร\.|ลบ\.)/i.test(ml[2]) && (!no || ml[1] === no || ml[1].startsWith(`${no}.`))) { no = ml[1]; desc = ml[2]; }
     else if (pdf && !no && lastNo) {
       // OCR อ่านจุดของเลขลำดับหาย ("3.14" แทน "3.1.4") หรือมีเศษอักษรนำหน้า — เทียบกับเลขที่ควรมาถัดจากรายการก่อนหน้า
-      const top = lastNo.split('.')[0];
-      const exp = [...nextNos(lastNo), ...(groupSince ? [`${+top + 1}.1`, `${top}.1`] : [])];
-      const lx = pdfLeadNo(desc, exp);
+      const lx = pdfLeadNo(desc, expect());
       if (lx) { no = lx.no; desc = lx.desc; }
     }
-    if (pdf && no && lastNo && !nextNos(lastNo).includes(no) && /^\d+(\.\d+)*$/.test(no)) {
-      const nx = nextNos(lastNo).find((c) => c.replace(/\./g, '') === no.replace(/\./g, ''));
-      if (nx) no = nx;
+    if (pdf && no && lastNo && /^\d+(\.\d+)*$/.test(no)) {
+      const top = lastNo.split('.')[0];
+      const exp = expect();
+      if (!exp.includes(no)) {
+        const d = no.replace(/\./g, '');
+        // จุดหาย/เกิน ("42.1" → 4.2.1) · ตัวเลขผิดหนึ่งตัว ("6.1.4" → 4.1.4, "8.15" → 4.1.5, "023" → 4.2.3)
+        const nx = exp.find((c) => c.replace(/\./g, '') === d) || nearNo(d, exp);
+        if (nx) no = nx;
+        // เลขที่เป็นไปไม่ได้ (ระดับบนกระโดด เช่น "64.217" หลัง 4.2.6) = อ่านผิด — ให้ลำดับก่อน/หลังเติมให้
+        else if (no.includes('.') && +no.split('.')[0] !== +top && +no.split('.')[0] !== +top + 1) no = '';
+      }
     }
-    if (/^\d+(\.\d+)*$/.test(no)) { lastNo = no; groupSince = false; }
+    if (/^\d+(\.\d+)*$/.test(no)) { lastNo = no; groupSince = false; noless = 0; }
     desc = desc.replace(/^[-–•·*]\s*/, '');
+    // 1.0.31 PDF: บรรทัด "รวมข้อ 1" ที่ OCR อ่านติดมาท้ายรายการ (ตารางไม่มีเส้นคั่นแถว)
+    if (pdf && desc.length > 12) desc = desc.replace(/\s+\S{0,2}\s*รวม(?:ข้อ|หมวด(?:ที่)?|งาน)\s*\d.*$/, '').trim();
     const qty = num(get(r, 'qty'));
     const mat = num(get(r, 'mat')), labor = num(get(r, 'labor')), price = num(get(r, 'price'));
     const amount = has('amount') ? num(get(r, 'amount')) : 0;
@@ -330,8 +422,12 @@ export function convert(rows, cfg) {
     }
     // 1.0.30 PDF: รายการที่ขาดปริมาณหรือราคา (อ่านไม่ได้) ต้องให้ผู้ใช้ตรวจ — ไม่ปล่อยเป็นมูลค่า 0 เงียบ ๆ
     if (pdf && !it._lump && !(it.qty > 0 && it.mat + it.labor > 0)) it._warn = true;
+    // 1.0.31 PDF: ตารางมีช่องจำนวนเงิน แต่แถวนี้อ่านจำนวนเงินไม่ได้เลย = ตรวจตัวเลขไม่ได้ → ให้ผู้ใช้ตรวจ
+    if (pdf && !it._lump && !it._warn && !it._fix && (has('amount') || has('matAmt') || has('laborAmt'))
+      && !['amount', 'matAmt', 'laborAmt'].some((f) => has(f) && Number.isFinite(cellNum(r[map[f]])) && cellNum(r[map[f]]) > 0)) it._warn = true;
     items.push(it);
     prevItem = it;
+    if (!it.no) noless++;
   }
   if (pdf) inferNos(items, groupNos);
   return items;
@@ -351,6 +447,7 @@ function inferNos(items, groupNos) {
     const no = [...a.slice(0, -1), a[a.length - 1] + 1].join('.');
     if (groupNos.has(no) || items.some((x) => x.no === no)) continue;
     it.no = no;
+    if (items[i - 1].group === items[i + 1].group) it.group = items[i - 1].group;
     // เศษอักษร/ตัวเลขสั้น ๆ ที่นำหน้า (ส่วนของเลขลำดับที่อ่านผิด)
     it.desc = it.desc.replace(/^(?:\S{1,2}\s+){1,4}(?=\S{3,})/, '');
     it._fix = [it._fix, `เลขลำดับ ${no} (จากรายการก่อน/หลัง)`].filter(Boolean).join(' · ');
@@ -459,6 +556,8 @@ export function autoMap(rows, headerRow, twoRow) {
   }
   const used = new Set(Object.values(merged));
   for (const [f, c] of Object.entries(dataMap)) if (merged[f] == null && !used.has(c)) { merged[f] = c; used.add(c); }
+  // มีค่าแรงแยก แต่ราคาต่อหน่วยอีกช่องถูกจับเป็น "ราคารวม/หน่วย" (หัวตาราง "ค่าวัสดุ" อ่านไม่ออก) → เป็นค่าวัสดุ/หน่วย
+  if (merged.price != null && merged.price !== -1 && merged.labor != null && merged.labor !== -1 && (merged.mat == null || merged.mat === -1) && merged.price < merged.labor) { merged.mat = merged.price; delete merged.price; }
   // 1.0.30 ช่องจำนวนเงินที่ได้จากหัวตาราง (หัวตารางจาก OCR เพี้ยนได้ เช่น "เป็นราคา" อ่านไม่ออก แล้วไปจับ "รวมราคางานที่ส่งไปแล้ว" ซึ่งว่าง)
   // ต้องมีตัวเลขในแถวรายการ — ไม่อย่างนั้นใช้คอลัมน์ที่หาได้จากข้อมูล หรือไม่ใช้เลย
   const dataRows = merged.qty == null ? [] : rows.slice(start).filter((r) => IS_NUM(r[merged.qty]) && num(r[merged.qty]) > 0);

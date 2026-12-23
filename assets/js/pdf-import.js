@@ -60,6 +60,44 @@ function needsOcr(words) {
   const bad = (txt.match(/[\u0000-\u0008\u000B-\u001F�]/g) || []).length;
   return bad / Math.max(1, txt.length) > 0.03;
 }
+/** 1.0.31 หน้า PDF เป็นภาพ (dataURL PNG พื้นขาว) — ใช้ทำลายมือชื่อจากไฟล์ PDF */
+export async function pdfPageImage(file, { page = 1, maxSide = 2400 } = {}) {
+  if (!file || file.size > MAX_BYTES) throw new Error('ไฟล์ PDF ใหญ่เกิน 30 MB');
+  const buf = new Uint8Array(await file.arrayBuffer());
+  if (String.fromCharCode(...buf.slice(0, 5)) !== '%PDF-') throw new Error('ไฟล์นี้ไม่ใช่ PDF');
+  const pdfjs = await loadPdfjs();
+  const doc = await pdfjs.getDocument({
+    data: buf, isEvalSupported: false, disableFontFace: true, enableXfa: false, useSystemFonts: false, stopAtErrors: false,
+    wasmUrl: vendor('pdfjs/wasm/'), iccUrl: vendor('pdfjs/iccs/'),
+  }).promise;
+  try {
+    const pg = await doc.getPage(Math.min(Math.max(1, page), doc.numPages));
+    const vp1 = pg.getViewport({ scale: 1 });
+    const vp = pg.getViewport({ scale: Math.min(4, maxSide / Math.max(vp1.width, vp1.height)) });
+    const cv = document.createElement('canvas');
+    cv.width = Math.ceil(vp.width); cv.height = Math.ceil(vp.height);
+    const g = cv.getContext('2d');
+    g.fillStyle = '#fff'; g.fillRect(0, 0, cv.width, cv.height);
+    await pg.render({ canvasContext: g, viewport: vp }).promise;
+    const url = cv.toDataURL('image/png');
+    cv.width = cv.height = 0;
+    return url;
+  } finally { try { await doc.destroy(); } catch { /* ignore */ } }
+}
+/** ภาพแทบไม่มีจุดมืดเลย (สุ่มตรวจทุก 7 จุด) */
+function isBlank(g) {
+  let dark = 0, n = 0;
+  for (let i = 0; i < g.length; i += 7) { n++; if (g[i] < 160) dark++; }
+  return dark < n * 0.0003;
+}
+/** หน้ามีคำสั่งวาดภาพ (ภาพสแกน) */
+async function hasImages(pdfjs, page) {
+  try {
+    const { fnArray } = await page.getOperatorList();
+    const O = pdfjs.OPS;
+    return fnArray.some((f) => f === O.paintImageXObject || f === O.paintInlineImageXObject || f === O.paintImageMaskXObject || f === O.paintImageXObjectRepeat);
+  } catch { return false; }
+}
 /** วาดหน้าเป็นภาพสีเทา */
 async function renderGray(page, scale) {
   const vp = page.getViewport({ scale });
@@ -94,7 +132,12 @@ export async function readPdfTable(file, { onProgress = () => {}, signal } = {})
   if (String.fromCharCode(...buf.slice(0, 5)) !== '%PDF-') throw new Error('ไฟล์นี้ไม่ใช่ PDF');
   onProgress('กำลังเปิดไฟล์ PDF…', 0);
   const pdfjs = await loadPdfjs();
-  const task = pdfjs.getDocument({ data: buf, isEvalSupported: false, disableFontFace: true, enableXfa: false, useSystemFonts: false, stopAtErrors: false });
+  // 1.0.31 wasmUrl/iccUrl: ตัวถอดรหัสภาพของ pdf.js 6 (ภาพสแกนขาวดำแบบแฟกซ์ CCITT/JBIG2 และ JPEG 2000) เป็น WebAssembly
+  // ไม่ส่งที่อยู่ = หน้าสแกนเหล่านี้วาดออกมาเป็นหน้าขาวทั้งหน้า (อ่านไม่ได้เลย)
+  const task = pdfjs.getDocument({
+    data: buf, isEvalSupported: false, disableFontFace: true, enableXfa: false, useSystemFonts: false, stopAtErrors: false,
+    wasmUrl: vendor('pdfjs/wasm/'), iccUrl: vendor('pdfjs/iccs/'),
+  });
   const doc = await task.promise;
   let worker = null;
   const stop = () => { if (signal?.aborted) throw new DOMException('ยกเลิกแล้ว', 'AbortError'); };
@@ -123,7 +166,7 @@ export async function readPdfTable(file, { onProgress = () => {}, signal } = {})
       await worker.setParameters({ ...OCR_BASE, preserve_interword_spaces: '1' });
     }
     let k = 0;
-    const turned = [];
+    const turned = [], blank = [];
     for (const pg of pages) {
       stop();
       const vp1 = pg.page.getViewport({ scale: 1 });
@@ -142,6 +185,8 @@ export async function readPdfTable(file, { onProgress = () => {}, signal } = {})
       // 300 dpi (ไม่เกิน ~4,000 จุดด้านยาว) — ตัวอักษรไทยขนาด 10–14pt สูงราว 30–40 จุด ซึ่ง OCR อ่านได้ดี
       const scale = Math.min(300 / 72, 4000 / Math.max(vp1.width, vp1.height));
       const { g, W, H } = await renderGray(pg.page, scale);
+      // 1.0.31 หน้าขาวทั้งหน้าทั้งที่มีภาพในหน้า = วาดภาพสแกนไม่ได้ — แจ้งชัด ๆ แทนการบอกว่า "ไม่พบรายการ"
+      if (isBlank(g) && await hasImages(pdfjs, pg.page)) { blank.push(pg.no); pg.rows = []; k++; continue; }
       // 1.0.30 หน้าที่ตัวอักษรเล็ก: วาดละเอียดขึ้น (ไม่เกิน 4,800 จุดด้านยาว และ 16 ล้านจุด — เพดาน canvas ของมือถือ)
       const hires = async (f) => {
         const s2 = Math.min(scale * f, 4800 / Math.max(vp1.width, vp1.height), Math.sqrt(16e6 / (vp1.width * vp1.height)));
@@ -172,7 +217,7 @@ export async function readPdfTable(file, { onProgress = () => {}, signal } = {})
     const vals = comb.totals.map((t) => t.value).filter((v) => v > 0);
     const cands = vals.length ? [...new Set([vals.reduce((a, b) => a + b, 0), vals[vals.length - 1], Math.max(...vals)].map((v) => Math.round(v * 100) / 100))] : [];
     const rows = stripBad(comb.rows);
-    return { rows, pages: n, ocrPages, turned, used: comb.used, skipped: comb.skipped, totals: comb.totals, cands, sheets: vals.length, bad, truncated: doc.numPages > MAX_PAGES ? doc.numPages : 0 };
+    return { rows, pages: n, ocrPages, turned, blank, used: comb.used, skipped: comb.skipped, totals: comb.totals, cands, sheets: vals.length, bad, truncated: doc.numPages > MAX_PAGES ? doc.numPages : 0 };
   } finally {
     if (worker) await worker.terminate().catch(() => {});
     try { await task.destroy(); } catch { /* ปิดเอกสารไม่ได้ก็ไม่เป็นไร */ }

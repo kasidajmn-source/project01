@@ -299,7 +299,8 @@ export function combinePages(pages) {
         if (r.some((c) => GRAND.test(String(c ?? '')))) end = true;
         return;
       }
-      if (end && !isDataRow(r)) return;
+      // 1.0.31 หลังยอดรวมทั้งสิ้น: เอาเฉพาะแถวรายการที่ชัดเจน (มีเลขลำดับ หรือตัวเลข ≥ 3 ช่อง) — ช่องลงนาม "ราคาตามสัญญา … บาท" ไม่นับ
+      if (end && !(isDataRow(r) && (nums.length >= 3 || r.slice(0, 2).some((c) => /^\s*\d{1,3}(\.\d{1,3})*(\s|$)/.test(String(c ?? '')))))) return;
       out.push(pad(r));
     });
     totals.push({ page: p.no, value: total });

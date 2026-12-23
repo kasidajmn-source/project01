@@ -294,7 +294,7 @@
     var doc = opts.doc || g.document;
     return loadImage(src).then(function (L) {
       var im = L.im;
-      var s = Math.min(1, 900 / Math.max(im.naturalWidth || 1, im.naturalHeight || 1));
+      var s = Math.min(1, (opts.max || 900) / Math.max(im.naturalWidth || 1, im.naturalHeight || 1));
       var cv = doc.createElement('canvas');
       cv.width = Math.max(1, Math.round(im.naturalWidth * s)); cv.height = Math.max(1, Math.round(im.naturalHeight * s));
       var c = cv.getContext('2d');

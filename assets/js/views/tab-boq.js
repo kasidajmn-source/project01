@@ -21,7 +21,14 @@ const pctTxt = (v) => (+v).toLocaleString('th-TH', { maximumFractionDigits: 2 })
 /** ราคาใน BOQ เป็นแบบไหน (ข้อความสั้น) */
 export function basisText(p) {
   const m = boqMult(p);
-  return `${m.f !== 1 ? `ยังไม่คูณ Factor F (F = ${f4(m.f)})` : 'รวม Factor F แล้ว/ไม่มี Factor F'} · ${m.vatOn ? `ยังไม่รวม VAT ${pctTxt(m.rate)}%` : 'รวม VAT แล้ว'}`;
+  // 1.0.31 บอกว่าระบบทำอะไรกับราคา (ไม่ใช้คำว่า "รวม/ไม่รวม" ลอย ๆ)
+  return `${m.f !== 1 ? `ระบบคูณ Factor F ${f4(m.f)} ให้ (ราคาในตารางยังไม่คูณ)` : 'ไม่คูณ Factor F เพิ่ม (ราคาในตารางคูณแล้ว/ไม่มี F)'} · ${m.vatOn ? `ระบบบวก VAT ${pctTxt(m.rate)}% ให้ (ราคาในตารางยังไม่รวม VAT)` : 'ไม่บวก VAT เพิ่ม (ราคาในตารางรวม VAT แล้ว)'}`;
+}
+/** 1.0.31 ตัวอย่างการคิดราคา 1 รายการ (ใช้ในหน้าต่างตั้งค่าและแท็บตั้งค่าโครงการ) */
+export function basisExample(fOn, f, vatOn, rate) {
+  const ff = fOn && f > 0 ? f : 1, vv = vatOn ? 1 + (rate || 0) / 100 : 1;
+  const a = 1000, b = a * ff, c = b * vv;
+  return `ตัวอย่าง: ราคาในตาราง <b class="num">${fmt.money(a)}</b>${ff !== 1 ? ` × F ${f4(ff)} = <b class="num">${fmt.money(b)}</b>` : ' (ไม่คูณ F)'}${vv !== 1 ? ` + VAT ${pctTxt(rate)}% = <b class="num">${fmt.money(c)}</b>` : ' (ไม่บวก VAT)'} → ระบบใช้ <b class="num">${fmt.money(c)}</b> บาท เทียบกับมูลค่าสัญญา`;
 }
 /** สถานะยอด (เทียบเท่าราคาสัญญา): ok = ตรง (ต่างไม่เกิน 1 บาท หรือ 0.01% จากการปัดเศษ) · under = BOQ น้อยกว่าสัญญา · over = BOQ เกินสัญญา · nocv = ไม่มีมูลค่าสัญญา */
 export function boqCheck(p, items) {
@@ -82,20 +89,24 @@ function openBasis(p, items, { vatHint = false } = {}) {
       title: 'ราคาใน BOQ เทียบกับมูลค่าสัญญา',
       size: 'md',
       body: `<div class="bb">
-        <p class="hint">ตาราง BOQ บางสัญญาเป็นราคาต้นทุน (ปร.4) ก่อนคูณ Factor F และ/หรือก่อนบวกภาษีมูลค่าเพิ่ม แต่มูลค่าสัญญารวม VAT แล้ว — ตั้งค่าไว้ที่นี่ ระบบจะคูณให้ตอนเทียบสัญญา คิดผลงาน แผนงาน และค่า K <b>โดยไม่แก้ราคาในตาราง</b></p>
-        <fieldset class="bb-set"><legend>Factor F</legend>
-          <label class="check"><input type="radio" name="bb-f" value="0"${st2.fOn ? '' : ' checked'}><span>ราคาใน BOQ รวม Factor F แล้ว หรือไม่มี Factor F</span></label>
-          <label class="check"><input type="radio" name="bb-f" value="1"${st2.fOn ? ' checked' : ''}><span>ยังไม่คูณ Factor F</span></label>
-          <div class="bb-row"><label class="field field-inline"><span>Factor F</span><input id="bb-fv" inputmode="decimal" value="${esc(st2.f === '' ? '' : String(st2.f))}" placeholder="เช่น 1.2726"></label>
+        <p class="hint">ตอบ 2 ข้อด้านล่างตามราคาที่เห็นในตาราง BOQ — ระบบคูณ/บวกให้เองตอนเทียบสัญญา คิดผลงาน แผนงาน และค่า K <b>โดยไม่แก้ราคาในตาราง</b></p>
+        <fieldset class="bb-set"><legend>1. ราคาในตาราง BOQ คูณ Factor F แล้วหรือยัง?</legend>
+          <div class="opt-cards bb-cards">
+            <label class="opt"><input type="radio" name="bb-f" value="0"${st2.fOn ? '' : ' checked'}><span><b>คูณแล้ว หรือสัญญานี้ไม่มี Factor F</b><small>ราคาในตารางเป็นราคาตามสัญญา — ระบบใช้ตามนั้น ไม่คูณเพิ่ม</small></span></label>
+            <label class="opt"><input type="radio" name="bb-f" value="1"${st2.fOn ? ' checked' : ''}><span><b>ยังไม่คูณ (ราคาทุนจาก ปร.4)</b><small>ราคาในตารางเป็นค่าวัสดุ + ค่าแรง — ให้ระบบคูณ Factor F ให้</small></span></label>
+          </div>
+          <div class="bb-row" id="bb-frow"><label class="field field-inline"><span>Factor F</span><input id="bb-fv" inputmode="decimal" value="${esc(st2.f === '' ? '' : String(st2.f))}" placeholder="เช่น 1.2206"></label>
             <button type="button" class="btn btn-sm btn-ghost" data-bb="calcf">คิด F จากมูลค่าสัญญา</button></div>
           <small class="hint">รายการในหมวด "${esc(EXTRA)}" ไม่คูณ Factor F</small>
         </fieldset>
-        <fieldset class="bb-set"><legend>ภาษีมูลค่าเพิ่ม</legend>
-          <label class="check"><input type="radio" name="bb-v" value="0"${st2.vatOn ? '' : ' checked'}><span>ราคาใน BOQ รวม VAT แล้ว</span></label>
-          <label class="check"><input type="radio" name="bb-v" value="1"${st2.vatOn ? ' checked' : ''}><span>ยังไม่รวม VAT</span></label>
-          <div class="bb-row"><label class="field field-inline"><span>อัตรา VAT (%)</span><input id="bb-rate" inputmode="decimal" value="${esc(String(st2.rate))}" style="width:80px"></label></div>
-          <small class="hint">ถ้า Factor F ที่ใช้รวมภาษีมูลค่าเพิ่มไว้แล้ว เลือก "รวม VAT แล้ว" เพื่อไม่ให้บวก VAT ซ้ำ</small>
+        <fieldset class="bb-set"><legend>2. ราคาในตาราง BOQ บวกภาษีมูลค่าเพิ่ม (VAT) แล้วหรือยัง?</legend>
+          <div class="opt-cards bb-cards">
+            <label class="opt"><input type="radio" name="bb-v" value="0"${st2.vatOn ? '' : ' checked'}><span><b>บวกแล้ว</b><small>ราคาในตารางรวม VAT แล้ว หรือ Factor F ที่ใช้รวม VAT ไว้แล้ว — ระบบไม่บวกเพิ่ม</small></span></label>
+            <label class="opt"><input type="radio" name="bb-v" value="1"${st2.vatOn ? ' checked' : ''}><span><b>ยังไม่บวก</b><small>ให้ระบบบวก VAT ให้ตามอัตราด้านล่าง</small></span></label>
+          </div>
+          <div class="bb-row" id="bb-vrow"><label class="field field-inline"><span>อัตรา VAT (%)</span><input id="bb-rate" inputmode="decimal" value="${esc(String(st2.rate))}" style="width:80px"></label></div>
         </fieldset>
+        <p class="bb-eg" id="bb-eg" role="status"></p>
         <div class="bb-calc" id="bb-calc" role="status"></div>
       </div>`,
       footer: '<button class="btn" data-close>ยกเลิก</button><button class="btn btn-primary" data-bb="ok">บันทึก</button>',
@@ -112,6 +123,8 @@ function openBasis(p, items, { vatHint = false } = {}) {
       read();
       q('#bb-fv').disabled = !st2.fOn; q('[data-bb="calcf"]').disabled = !st2.fOn || !cv || !baseRaw;
       q('#bb-rate').disabled = !st2.vatOn;
+      q('#bb-frow').hidden = !st2.fOn; q('#bb-vrow').hidden = !st2.vatOn;
+      q('#bb-eg').innerHTML = basisExample(st2.fOn, st2.f, st2.vatOn, st2.rate);
       const f = st2.fOn && st2.f > 0 ? st2.f : 1;
       const v = st2.vatOn ? 1 + st2.rate / 100 : 1;
       const pre = baseRaw * f + exRaw;

@@ -6,6 +6,7 @@ import { projectFieldsHTML, bindDateSync, readProjectFields, validateProject, re
 import { mountSCurve } from '../charts.js';
 import { openSignMaker } from '../sign.js';
 import { projectMailCards, bindProjectMail } from './mailcards.js';
+import { basisExample } from './tab-boq.js';
 
 const R = globalThis.PTRules;
 
@@ -16,13 +17,16 @@ export function renderProjectSettings(el, ctx) {
     return;
   }
   if (!store.can(p, 'editProject')) {
+    const who = store.me.isAdmin ? 'ผู้ดูแลระบบ' : R.isCreator(p, store.me) ? 'ผู้สร้างโครงการนี้' : 'เจ้าของโครงการ';
     el.innerHTML = `<section class="panel danger-zone"><header class="panel-head"><h2>ลบโครงการ</h2></header>
-      <p>คุณเป็นผู้ดูแลระบบ จึงลบโครงการนี้ได้ แต่แก้ไขข้อมูลโครงการไม่ได้</p>
+      <p>คุณเป็น${who} จึงลบโครงการนี้ได้ แต่แก้ไขข้อมูลโครงการไม่ได้</p>
+      ${deleteNote()}
       <button type="button" class="btn btn-danger" data-act="delete">${icon('trash')}ลบโครงการนี้</button></section>`;
     bindDelete(el, p);
     return;
   }
   const d = { ...p, planPoints: [...(p.planPoints || [])], docCategories: [...(p.docCategories || [])], installments: (p.installments || []).map((x) => ({ ...x })) };
+  const fOn = !(d.boqF === '' || d.boqF == null || +d.boqF === 1);
   const instOld = store.mode === 'gas' && store.serverOutdated('1.0.17');
   // 1.0.27 ตั้งค่าอีเมลของโครงการ (เจ้าของโครงการ/ผู้ดูแลระบบ)
   const mailOk = store.canEditProjectMail(p.id) && !(store.mode === 'gas' && store.serverOutdated('1.0.27'));
@@ -48,14 +52,25 @@ export function renderProjectSettings(el, ctx) {
           <span>นับปริมาณที่ทำเกิน BOQ<small>ปกติระบบนับสูงสุด 100% ต่อรายการ เปิดตัวเลือกนี้เมื่อมีงานเพิ่มที่ต้องการให้สะท้อนในเปอร์เซ็นต์</small></span></label>
       </div>
       <h3 class="sub-h">ราคาใน BOQ เทียบกับมูลค่าสัญญา <small class="muted">ระบบคูณให้ตอนเทียบสัญญา คิดผลงาน แผนงาน และค่า K โดยไม่แก้ราคาในตาราง</small></h3>
-      <div class="form-grid" id="boq-basis">
-        <label class="field"><span>Factor F ที่ราคาใน BOQ ยังไม่ได้คูณ</span>
-          <input name="boqF" value="${esc(d.boqF === '' || d.boqF == null || +d.boqF === 1 ? '' : d.boqF)}" inputmode="decimal" placeholder="ว่าง = รวม Factor F แล้ว / ไม่มี">
-          <small class="hint">รายการหมวด "ค่าใช้จ่ายที่ไม่รวม Factor F" ไม่คูณ F</small></label>
-        <div class="field"><span>ภาษีมูลค่าเพิ่ม</span>
-          <label class="check"><input type="checkbox" name="boqVat" ${R.isTrue(d.boqVat) ? 'checked' : ''}><span>ราคาใน BOQ ยังไม่รวม VAT</span>
-            <input name="vatRate" value="${esc(d.vatRate === '' || d.vatRate == null ? '7' : d.vatRate)}" inputmode="decimal" style="width:64px" aria-label="อัตรา VAT (%)"> %</label>
-          <small class="hint">ถ้า Factor F ที่ใช้รวม VAT ไว้แล้ว ไม่ต้องติ๊ก</small></div>
+      <div class="bb" id="boq-basis">
+        <fieldset class="bb-set"><legend>1. ราคาในตาราง BOQ คูณ Factor F แล้วหรือยัง?</legend>
+          <div class="opt-cards bb-cards">
+            <label class="opt"><input type="radio" name="boqFOn" value="0" ${fOn ? '' : 'checked'}><span><b>คูณแล้ว หรือสัญญานี้ไม่มี Factor F</b><small>ระบบใช้ราคาในตารางตามนั้น ไม่คูณเพิ่ม</small></span></label>
+            <label class="opt"><input type="radio" name="boqFOn" value="1" ${fOn ? 'checked' : ''}><span><b>ยังไม่คูณ (ราคาทุนจาก ปร.4)</b><small>ให้ระบบคูณ Factor F ให้ — ใส่ค่า F ด้านล่าง</small></span></label>
+          </div>
+          <div class="bb-row" data-when="boqFOn"><label class="field field-inline"><span>Factor F</span>
+            <input name="boqF" value="${esc(fOn ? d.boqF : '')}" inputmode="decimal" placeholder="เช่น 1.2206" style="width:110px"></label>
+            <small class="hint">รายการหมวด "ค่าใช้จ่ายที่ไม่รวม Factor F" ไม่คูณ F</small></div>
+        </fieldset>
+        <fieldset class="bb-set"><legend>2. ราคาในตาราง BOQ บวกภาษีมูลค่าเพิ่ม (VAT) แล้วหรือยัง?</legend>
+          <div class="opt-cards bb-cards">
+            <label class="opt"><input type="radio" name="boqVat" value="0" ${R.isTrue(d.boqVat) ? '' : 'checked'}><span><b>บวกแล้ว</b><small>ราคาในตารางรวม VAT แล้ว หรือ Factor F ที่ใช้รวม VAT ไว้แล้ว — ไม่บวกเพิ่ม</small></span></label>
+            <label class="opt"><input type="radio" name="boqVat" value="1" ${R.isTrue(d.boqVat) ? 'checked' : ''}><span><b>ยังไม่บวก</b><small>ให้ระบบบวก VAT ให้ตามอัตราด้านล่าง</small></span></label>
+          </div>
+          <div class="bb-row" data-when="boqVat"><label class="field field-inline"><span>อัตรา VAT (%)</span>
+            <input name="vatRate" value="${esc(d.vatRate === '' || d.vatRate == null ? '7' : d.vatRate)}" inputmode="decimal" style="width:70px" aria-label="อัตรา VAT (%)"></label></div>
+        </fieldset>
+        <p class="bb-eg" id="bb-eg-set" role="status"></p>
       </div>
     </section>
 
@@ -96,7 +111,8 @@ export function renderProjectSettings(el, ctx) {
 
     ${store.can(p, 'deleteProject') ? `<section class="panel danger-zone">
       <header class="panel-head"><h2>ลบโครงการ</h2></header>
-      <p>ลบโครงการ รายการ BOQ บันทึกความคืบหน้า และรายชื่อไฟล์ออกจากระบบ ${store.trashOn ? `— สมาชิกจะไม่เห็นโครงการทันที ผู้ดูแลระบบกู้คืนได้ภายใน ${R.TRASH_DAYS} วัน จากนั้นลบถาวร ` : ''}${store.cloud ? `ไฟล์ใน ${esc(store.fileHost)} จะยังอยู่ในโฟลเดอร์เดิม` : 'ไฟล์ที่เก็บในเบราว์เซอร์จะถูกลบเมื่อลบถาวร'}</p>
+      <p>ลบโครงการ รายการ BOQ บันทึกความคืบหน้า และรายชื่อไฟล์ออกจากระบบ ${store.cloud ? `(ไฟล์ใน ${esc(store.fileHost)} จะยังอยู่ในโฟลเดอร์เดิม)` : '(ไฟล์ที่เก็บในเบราว์เซอร์จะถูกลบเมื่อลบถาวร)'}</p>
+      ${deleteNote()}
       <button type="button" class="btn btn-danger" data-act="delete">${icon('trash')}ลบโครงการนี้</button>
     </section>` : ''}
 
@@ -113,6 +129,17 @@ export function renderProjectSettings(el, ctx) {
   }
 
   const form = el.querySelector('#ps');
+  // 1.0.31 ราคาใน BOQ: แสดงช่องตามคำตอบ + ตัวอย่างการคิดราคา
+  const basisSync = () => {
+    const fy = form.querySelector('[name="boqFOn"]:checked')?.value === '1', vy = form.querySelector('[name="boqVat"]:checked')?.value === '1';
+    form.querySelector('[data-when="boqFOn"]').hidden = !fy;
+    form.querySelector('[data-when="boqVat"]').hidden = !vy;
+    const eg = form.querySelector('#bb-eg-set');
+    if (eg) eg.innerHTML = basisExample(fy, num(form.elements.boqF.value), vy, num(form.elements.vatRate.value || 7));
+  };
+  form.querySelector('#boq-basis').addEventListener('input', basisSync);
+  form.querySelector('#boq-basis').addEventListener('change', basisSync);
+  basisSync();
   bindDateSync(form);
   const markDirty = () => { guard.dirty = true; el.querySelector('#dirty-note').textContent = 'มีการแก้ไขที่ยังไม่บันทึก'; };
   form.addEventListener('input', markDirty);
@@ -256,10 +283,12 @@ export function renderProjectSettings(el, ctx) {
     out.priceBasis = form.elements.priceBasis.value;
     out.allowOver = form.elements.allowOver.checked;
     // 1.0.20 ราคาใน BOQ ยังไม่คูณ Factor F / ยังไม่รวม VAT
+    // 1.0.31 ตอบเป็นข้อ: คูณ F แล้ว/ยังไม่คูณ · บวก VAT แล้ว/ยังไม่บวก
+    const fOnNow = form.querySelector('[name="boqFOn"]:checked')?.value === '1';
     const bf = form.elements.boqF.value.trim();
-    if (bf && !(num(bf) > 0.5 && num(bf) < 3)) { toast('Factor F ควรอยู่ระหว่าง 0.5–3 (ว่าง = ราคาใน BOQ รวม Factor F แล้ว)', 'bad'); form.elements.boqF.focus(); return; }
-    out.boqF = bf && num(bf) !== 1 ? num(bf) : '';
-    out.boqVat = form.elements.boqVat.checked;
+    if (fOnNow && !(num(bf) > 0.5 && num(bf) < 3)) { toast('เลือก "ยังไม่คูณ Factor F" แล้ว — ใส่ค่า Factor F ระหว่าง 0.5–3 (เช่น 1.2206)', 'bad'); form.elements.boqF.focus(); return; }
+    out.boqF = fOnNow && num(bf) !== 1 ? num(bf) : '';
+    out.boqVat = form.querySelector('[name="boqVat"]:checked')?.value === '1';
     const vr = form.elements.vatRate.value.trim();
     if (vr && !(num(vr) >= 0 && num(vr) <= 30)) { toast('อัตรา VAT ควรอยู่ระหว่าง 0–30%', 'bad'); form.elements.vatRate.focus(); return; }
     out.vatRate = vr === '' ? '' : num(vr);
@@ -286,15 +315,26 @@ export function renderProjectSettings(el, ctx) {
   });
 }
 
+/** 1.0.31 สิ่งที่เกิดขึ้นเมื่อลบ — ใครลบได้ ใครกู้คืนได้ ลบถาวรเมื่อไร */
+function deleteNote() {
+  if (!store.trashOn) return `<p class="notice notice-warn">${icon('alert')}<span>Code.gs ยังเป็นรุ่นเก่า — ลบแล้วจะลบถาวรทันที กู้คืนไม่ได้</span></p>`;
+  return `<ul class="dz-steps">
+    <li>ลบแล้ว สมาชิกทุกคน<b>จะไม่เห็นโครงการนี้ทันที</b> โครงการจะอยู่ในถังขยะ ${R.TRASH_DAYS} วัน</li>
+    <li>ระหว่างนั้น<b>เฉพาะผู้ดูแลระบบ</b>กู้คืนได้${store.canTrash ? ' (หน้าตั้งค่า › โครงการที่ถูกลบ)' : ' — ถ้าลบผิด ให้ติดต่อผู้ดูแลระบบโดยเร็ว'}</li>
+    <li>ครบ ${R.TRASH_DAYS} วัน ระบบลบถาวรเอง (ผู้ลบกู้คืนเองและลบถาวรก่อนกำหนดไม่ได้)</li>
+  </ul>`;
+}
+
 function bindDelete(el, p) {
   el.querySelector('[data-act="delete"]')?.addEventListener('click', async () => {
     const nSubs = store.subsOf(p.id).length;
     const soft = store.trashOn;
     const what = `"${esc(p.name)}" และข้อมูลทั้งหมดของโครงการ${nSubs ? ` รวมเรื่องขออนุมัติ ${nSubs} เรื่อง` : ''}`;
     const message = soft
-      ? `ลบ ${what}? สมาชิกทุกคนจะไม่เห็นโครงการนี้ทันที — <b>ผู้ดูแลระบบกู้คืนได้ภายใน ${R.TRASH_DAYS} วัน</b> (หน้าตั้งค่า › โครงการที่ถูกลบ) หลังจากนั้นลบถาวร`
+      ? `ลบ ${what}? สมาชิกทุกคนจะไม่เห็นโครงการนี้ทันที — <b>กู้คืนได้เฉพาะผู้ดูแลระบบ ภายใน ${R.TRASH_DAYS} วัน</b>${store.canTrash ? ' (หน้าตั้งค่า › โครงการที่ถูกลบ)' : ''} หลังจากนั้นลบถาวร`
       : `ลบ ${what}? การลบนี้ย้อนกลับไม่ได้ (อัปเดต Code.gs เป็น 1.0.20 เพื่อให้กู้คืนได้ภายใน ${R.TRASH_DAYS} วัน)`;
-    if (!(await confirmBox({ title: 'ลบโครงการ', message, ok: 'ลบโครงการ', danger: true }))) return;
+    // 1.0.31 พิมพ์รหัสโครงการ (หรือชื่อ) ก่อนลบ — กันกดผิด
+    if (!(await confirmBox({ title: 'ลบโครงการ', message, ok: 'ลบโครงการ', danger: true, typeToConfirm: p.code || p.name }))) return;
     try {
       const r = await store.deleteProject(p.id);
       guard.dirty = false;

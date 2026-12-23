@@ -55,6 +55,7 @@ export function openBoqImport({ mode = 'file', onDone }) {
             prog.hidden = false; drop.hidden = true;
             prog.querySelector('[data-act="cancel"]').onclick = () => abort?.abort();
             const res = await readPdfTable(file, { signal: abort.signal, onProgress: (t, f) => { prog.querySelector('.bi-prog-t').textContent = t; prog.querySelector('i').style.width = `${Math.round(f * 100)}%`; } });
+            if (res.rows.length < 2 && res.blank?.length) throw new Error(`เปิดภาพสแกนหน้า ${res.blank.join(', ')} ไม่ได้ (รูปแบบภาพที่เบราว์เซอร์นี้ถอดรหัสไม่ได้) — กด Cmd+Shift+R (Windows: Ctrl+Shift+R) แล้วลองใหม่ ถ้ายังไม่ได้ ให้เปิดไฟล์แล้วสั่ง "พิมพ์เป็น PDF" ใหม่ก่อนนำเข้า`);
             if (res.rows.length < 2) throw new Error('ไม่พบตารางในไฟล์ PDF นี้');
             pdfInfo = { ...res, name: file.name, cands: res.cands?.length ? res.cands : [fileTotal(res.rows)].filter(Boolean) };
             sheets = [{ name: `${file.name} (${res.pages} หน้า${res.ocrPages.length ? ` · OCR ${res.ocrPages.length} หน้า` : ''})`, rows: res.rows }];
@@ -169,6 +170,7 @@ export function openBoqImport({ mode = 'file', onDone }) {
       <b>อ่านจาก PDF ${x.pages} หน้า</b>${x.ocrPages.length ? ` — ใช้ OCR ${x.ocrPages.length === x.pages ? 'ทุกหน้า' : `หน้า ${pages(x.ocrPages)}`}` : ' (อ่านข้อความในไฟล์)'}${x.truncated ? ` · ไฟล์มี ${x.truncated} หน้า อ่านเฉพาะ 30 หน้าแรก` : ''}
       ${used.length && skipped.length ? `<br>ใช้ตารางรายการหน้า ${pages(used)} · ข้ามหน้า ${pages(skipped.map((k) => k.page))} (${esc([...new Set(skipped.map((k) => k.why))].join(' / '))})` : ''}
       ${x.turned?.length ? `<br>หมุนหน้า ${pages(x.turned)} ให้ตั้งตรงอัตโนมัติ (ตารางวางแนวนอนบนกระดาษแนวตั้ง หรือกลับหัว)` : ''}
+      ${x.blank?.length ? `<br><b>หน้า ${pages(x.blank)} เปิดภาพสแกนไม่ได้</b> (รูปแบบภาพที่เบราว์เซอร์นี้ถอดรหัสไม่ได้) — กด Cmd+Shift+R แล้วลองใหม่ ถ้ายังไม่ได้ ให้เปิดไฟล์แล้ว "พิมพ์เป็น PDF" ใหม่ก่อนนำเข้า` : ''}
       ${nRound ? `<br>ราคาต่อหน่วยในไฟล์ปัดเศษ ${nRound} รายการ — ใช้จำนวนเงินตามไฟล์เป็นหลัก มูลค่าแต่ละรายการและยอดรวมจึงตรงกับเอกสาร` : ''}
       ${diff != null ? `<br>ยอดรวมที่อ่านได้ ${fmt.money(total)} บาท · ยอดรวมในไฟล์${x.sheets > 1 && Math.abs(x.total - (x.cands[0] || 0)) < 0.005 ? ` (รวม ${x.sheets} แผ่น)` : ''} ${fmt.money(x.total)} บาท — ${ok ? `<b>ตรงกัน</b>${gap >= 0.01 ? ` (ต่าง ${fmt.money(gap)} บาท จากการปัดเศษราคาต่อหน่วย)` : ''}` : `<b>ต่างกัน ${fmt.money(gap)} บาท</b> ตรวจตัวเลขในตารางด้านล่าง หรือแก้หลังนำเข้า`}` : ''}
       <br><small>${x.ocrPages.length ? 'OCR อ่านตัวเลขได้ดี แต่คำไทยอาจผิดหรือขาดวรรณยุกต์ ' : ''}${x.bad ? `มีอักขระที่ถอดไม่ได้ ${x.bad} จุด (มักเป็นวรรณยุกต์) ` : ''}— ตรวจทานรายการแล้วแก้ไขได้ที่ตาราง BOQ หลังนำเข้า</small></div></div>`;

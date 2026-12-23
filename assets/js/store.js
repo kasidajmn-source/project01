@@ -532,6 +532,8 @@ export const store = {
       if (!this.can(old, 'editProject') && !this.can(old, 'manageMembers')) throw permError('คุณไม่มีสิทธิ์แก้ไขข้อมูลโครงการนี้');
     } else if (!this.legacy && !me.canCreate) throw permError('บัญชีนี้ยังไม่ได้รับสิทธิ์สร้างโครงการ — ติดต่อผู้ดูแลระบบ');
     const rec = { ...p };
+    // 1.0.31 ผู้สร้างโครงการ (ใช้กับสิทธิ์ลบโครงการ) — กำหนดตอนสร้างเท่านั้น
+    if (old) rec.createdByEmail = old.createdByEmail || ''; else if (me.email) rec.createdByEmail = R.norm(me.email);
     if (!old && !this.legacy && !this.serverRules) {
       rec.ownerEmail = rec.ownerEmail || me.email;
       rec.ownerName = rec.ownerName || me.name;
@@ -560,6 +562,7 @@ export const store = {
         id: rec.id || uid('P'),
         createdAt: old?.createdAt || now,
         createdBy: old?.createdBy || me.name,
+        createdByEmail: old ? (old.createdByEmail || '') : R.norm(me.email || ''),
         updatedAt: now,
       };
     }
@@ -791,7 +794,7 @@ export const store = {
   get canTrash() { return !this.cloud || !!this.me.isAdmin; },
   get trash() { return this.canTrash ? (this.data.trash || []) : []; },
   async deleteProject(id) {
-    this._need(id, 'deleteProject', 'เฉพาะเจ้าของโครงการหรือผู้ดูแลระบบเท่านั้นที่ลบโครงการได้');
+    this._need(id, 'deleteProject', 'เฉพาะเจ้าของโครงการ ผู้สร้างโครงการ หรือผู้ดูแลระบบเท่านั้นที่ลบโครงการได้');
     const p = this.project(id);
     const me = this.me;
     const by = (me.name && me.name !== me.email && me.email ? `${me.name} (${me.email})` : me.email || me.name || conf.user || '').slice(0, 200);

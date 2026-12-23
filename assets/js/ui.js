@@ -304,16 +304,26 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
-export function confirmBox({ title = 'ยืนยัน', message = '', ok = 'ยืนยัน', cancel = 'ยกเลิก', danger = false }) {
+/** typeToConfirm: ข้อความที่ต้องพิมพ์ให้ตรงก่อนกดยืนยันได้ (1.0.31 ใช้กับการลบโครงการ) */
+export function confirmBox({ title = 'ยืนยัน', message = '', ok = 'ยืนยัน', cancel = 'ยกเลิก', danger = false, typeToConfirm = '' }) {
   return new Promise((resolve) => {
     let val = false;
+    const need = String(typeToConfirm || '').trim();
     const m = openModal({
       title, size: 'sm',
-      body: `<p class="confirm-msg">${message}</p>`,
-      footer: `<button class="btn" data-close>${esc(cancel)}</button><button class="btn ${danger ? 'btn-danger' : 'btn-primary'}" data-ok>${esc(ok)}</button>`,
+      body: `<p class="confirm-msg">${message}</p>${need ? `<label class="field confirm-type"><span>พิมพ์ <b>${esc(need)}</b> เพื่อยืนยัน</span><input data-type-confirm autocomplete="off" spellcheck="false" aria-label="พิมพ์ ${esc(need)} เพื่อยืนยัน"></label>` : ''}`,
+      footer: `<button class="btn" data-close>${esc(cancel)}</button><button class="btn ${danger ? 'btn-danger' : 'btn-primary'}" data-ok${need ? ' disabled' : ''}>${esc(ok)}</button>`,
       onClose: () => resolve(val),
     });
-    m.el.querySelector('[data-ok]').addEventListener('click', () => { val = true; m.close(); });
+    const okBtn = m.el.querySelector('[data-ok]');
+    const inp = m.el.querySelector('[data-type-confirm]');
+    const match = () => !need || (inp && inp.value.trim().replace(/\s+/g, ' ') === need.replace(/\s+/g, ' '));
+    if (inp) {
+      setTimeout(() => inp.focus(), 30);
+      inp.addEventListener('input', () => { okBtn.disabled = !match(); });
+      inp.addEventListener('keydown', (e) => { if (e.key === 'Enter' && match()) { e.preventDefault(); val = true; m.close(); } });
+    }
+    okBtn.addEventListener('click', () => { if (!match()) return; val = true; m.close(); });
   });
 }
 
