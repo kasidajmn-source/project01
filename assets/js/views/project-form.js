@@ -2,7 +2,7 @@
 import { store, conf, saveConf } from '../store.js';
 import { newProject, PROJECT_STATUS } from '../defaults.js';
 import { METHODS, addDays, num } from '../calc.js';
-import { esc, openModal, toast, setBusy, icon, fmt } from '../ui.js';
+import { esc, openModal, toast, setBusy, icon, fmt, fieldError } from '../ui.js';
 
 const R = globalThis.PTRules;
 
@@ -44,6 +44,7 @@ export function projectFieldsHTML(p, { full = true } = {}) {
       <select name="status">${Object.entries(PROJECT_STATUS).map(([k, v]) => `<option value="${k}" ${p.status === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
     <label class="field"><span>หน่วยงานเจ้าของโครงการ</span><input name="owner" value="${esc(p.owner)}"></label>
     <label class="field"><span>สถานที่</span><input name="location" value="${esc(p.location)}"></label>
+    <label class="field"><span>พิกัดหน้างาน <small class="muted">ใช้ดึงสภาพอากาศในรายงานประจำวัน</small></span><input name="geo" value="${esc(p.geo || '')}" placeholder="เช่น 13.8072, 100.5579" inputmode="decimal" autocomplete="off"></label>
     <label class="field"><span>ป้ายกำกับ</span><input name="tags" value="${esc((p.tags || []).join(', '))}" placeholder="คั่นด้วยจุลภาค เช่น งบลงทุน, ด่วน"></label>
     <label class="field span-2"><span>รายละเอียดโครงการ</span><textarea name="description" rows="3">${esc(p.description)}</textarea></label>
     <h3 class="sub-h span-2">ข้อมูลหัวแบบฟอร์ม <small class="muted">ใช้ในแบบ FM-001 · FM-002 · หนังสือขออนุมัติ PT-F01 · Daily Report PT-F07</small></h3>
@@ -119,9 +120,11 @@ export function readProjectFields(form, base) {
   const f = form.elements;
   const v = (n) => (f[n] ? f[n].value.trim() : base[n]);
   const out = { ...base };
-  for (const k of ['name', 'code', 'type', 'contractor', 'contractNo', 'startDate', 'endDate', 'manager', 'status', 'owner', 'location', 'description', 'progressMethod', 'orgSection', 'orgDivision', 'orgDept', 'pmOrder', 'contractorRep', 'contractDate']) {
+  for (const k of ['name', 'code', 'type', 'contractor', 'contractNo', 'startDate', 'endDate', 'manager', 'status', 'owner', 'location', 'geo', 'description', 'progressMethod', 'orgSection', 'orgDivision', 'orgDept', 'pmOrder', 'contractorRep', 'contractDate']) {
     if (f[k]) out[k] = v(k);
   }
+  // 1.0.37 พิกัด: รับลิงก์ Google Maps ได้ (ดึงเฉพาะตัวเลขพิกัด)
+  if (f.geo) { const g = /(-?\d{1,2}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)/.exec(out.geo || ''); out.geo = g ? `${+(+g[1]).toFixed(6)},${+(+g[2]).toFixed(6)}` : ''; }
   // 1.0.20 วิธีนับระยะเวลาสัญญา
   const csr = form.querySelector('input[name="countStart"]:checked');
   if (csr) out.countStart = csr.value === '1';
@@ -144,6 +147,25 @@ export async function rememberType(type) {
   }
 }
 
+/** โครงการที่ใช้เป็นต้นแบบได้: ที่ฉันเป็นเจ้าของหรือแก้ไขได้ (ล่าสุดก่อน) */
+function copySrcs() {
+  if (store.legacy) return [];
+  return store.data.projects.filter((x) => !x.deletedAt && store.canView(x) && (R.isOwner(x, store.me) || store.can(x, 'editProject')))
+    .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || ''))).slice(0, 40);
+}
+/** สิ่งที่คัดลอกเข้าโครงการใหม่ (ข้อมูลเฉพาะของสัญญา เช่น ชื่อ วันที่ มูลค่า ผู้รับจ้าง ไม่คัดลอก) */
+export function copyFrom(src, { team = true, docs = true, mail = true } = {}) {
+  const out = {};
+  if (team) {
+    out.members = (src.members || []).filter((x) => x && x.role !== 'contractor' && R.norm(x.email) !== R.norm(store.me.email)).map((x) => ({ ...x }));
+    for (const k of ['rolePerms', 'workflow', 'slaWarnDays', 'slaLateDays', 'ownerRole', 'ownerSeat']) if (src[k] != null && src[k] !== '') out[k] = JSON.parse(JSON.stringify(src[k]));
+  }
+  if (docs && Array.isArray(src.docCategories) && src.docCategories.length) out.docCategories = [...src.docCategories];
+  if (docs && Array.isArray(src.qcTpl) && src.qcTpl.length) out.qcTpl = JSON.parse(JSON.stringify(src.qcTpl)); // 1.0.40 แม่แบบรายการตรวจของทีม
+  if (mail && src.mailRules) out.mailRules = JSON.parse(JSON.stringify(src.mailRules));
+  return out;
+}
+
 export function openProjectForm() {
   const me = store.me;
   if (!store.legacy && !me.canCreate) { toast('บัญชีนี้ยังไม่ได้รับสิทธิ์สร้างโครงการ — ติดต่อผู้ดูแลระบบ', 'bad', 6000); return; }
@@ -161,16 +183,38 @@ export function openProjectForm() {
     title: 'สร้างโครงการใหม่',
     size: 'lg',
     body: `${!me.email && store.mode === 'local' ? `<label class="field owner-email"><span>อีเมลของคุณ <small class="muted">(ใช้เป็นเจ้าของโครงการ และระบุสิทธิ์ในโครงการ)</small></span><input id="pf-email" type="email" placeholder="name@egat.co.th"></label>` : ''}${store.legacy ? '' : `<p class="notice owner-note">${icon('shield')}<span>${me.email ? `<b>${esc(me.name || me.email)}</b> (${esc(me.email)})` : 'คุณ'} จะเป็น<b>เจ้าของโครงการ</b> ซึ่งเป็นผู้เดียวที่แต่งตั้งผู้ควบคุมงาน ผู้รับจ้าง และคณะกรรมการได้ — ทำได้ที่แท็บ "สมาชิกและสิทธิ์" หลังสร้างโครงการ</span></p>`}
+      ${copySrcs().length ? `<details class="pf-copy"><summary>${icon('copy')}ตั้งค่าเหมือนโครงการเดิม <small class="muted">ไม่ต้องตั้งทีมงาน หมวดเอกสาร และขั้นตอนพิจารณาใหม่ทุกครั้ง</small></summary>
+        <div class="pf-copy-b"><label class="field"><span>คัดลอกการตั้งค่าจาก</span><select data-copy-src><option value="">— ไม่คัดลอก (ตั้งค่าใหม่) —</option>${copySrcs().map((x) => `<option value="${esc(x.id)}">${esc(x.code ? `${x.code} ` : '')}${esc(x.name)}</option>`).join('')}</select></label>
+        <fieldset class="pf-copy-opts" disabled><legend class="sr-only">สิ่งที่คัดลอก</legend>
+          <label class="check"><input type="checkbox" name="cp-team" checked>ทีมงานและสิทธิ์ <small class="muted">ผู้ควบคุมงาน คณะกรรมการ ผู้ติดตาม (ไม่รวมผู้รับจ้าง) · ขั้นตอนพิจารณา · เกณฑ์เตือนเรื่องค้าง — สมาชิกได้รับอีเมลแจ้ง</small></label>
+          <label class="check"><input type="checkbox" name="cp-docs" checked>หมวดเอกสาร รายการเอกสารที่ต้องส่ง และแม่แบบรายการตรวจ <small class="muted">กำหนดส่งนับจากวันเริ่ม/สิ้นสุดสัญญาของโครงการใหม่</small></label>
+          <label class="check"><input type="checkbox" name="cp-mail" checked>การตั้งค่าอีเมลรายงานของโครงการ</label>
+          <label class="check"><input type="checkbox" name="cp-fields" checked>ประเภทงาน แท็ก วิธีคิดความคืบหน้า และหน่วยงาน</label>
+        </fieldset></div></details>` : ''}
       <form class="form" id="pf" novalidate>${projectFieldsHTML(p, { full: false })}</form>`,
     footer: '<button class="btn" data-close>ยกเลิก</button><button class="btn btn-primary" data-save>สร้างโครงการ</button>',
   });
   const form = m.el.querySelector('#pf');
   bindDateSync(form);
+  // 1.0.39 คัดลอกการตั้งค่าจากโครงการเดิม (แนวคิดจาก project template ของ Autodesk Construction Cloud/Procore)
+  const srcSel = m.el.querySelector('[data-copy-src]');
+  const opts = m.el.querySelector('.pf-copy-opts');
+  const cp = (n) => !!m.el.querySelector(`[name="cp-${n}"]`)?.checked;
+  srcSel?.addEventListener('change', () => {
+    const src = store.project(srcSel.value);
+    opts.disabled = !src;
+    if (src && cp('fields')) {
+      const f = form.elements;
+      for (const k of ['type', 'progressMethod', 'orgSection', 'orgDivision', 'orgDept']) if (f[k] && src[k] != null && src[k] !== '') f[k].value = src[k];
+      if (f.tags && Array.isArray(src.tags)) f.tags.value = src.tags.join(', ');
+      toast(`ใช้การตั้งค่าของ "${src.name}" — ตรวจชื่อ วันที่ และมูลค่าสัญญาของโครงการใหม่ก่อนบันทึก`, 'info', 5000);
+    }
+  });
   const save = async (e) => {
     e?.preventDefault();
     const data = readProjectFields(form, p);
     const err = validateProject(data);
-    if (err) { toast(err, 'bad'); form.elements.name.focus(); return; }
+    if (err) { fieldError(!data.name ? form.elements.name : form.elements.endDate, err); return; }
     const em = m.el.querySelector('#pf-email');
     if (em && em.value.trim()) {
       const v = em.value.trim().toLowerCase();
@@ -180,9 +224,15 @@ export function openProjectForm() {
     }
     const btn = m.el.querySelector('[data-save]');
     setBusy(btn, true, store.cloud ? `กำลังสร้างโฟลเดอร์ใน ${store.fileHost}…` : 'กำลังบันทึก…');
+    const src = srcSel?.value ? store.project(srcSel.value) : null;
+    if (src) Object.assign(data, copyFrom(src, { team: cp('team'), docs: cp('docs'), mail: cp('mail') }));
     try {
       const saved = await store.saveProject(data);
       await rememberType(saved.type);
+      if (src && cp('docs')) {
+        const reqs = store.data.reqs.filter((r) => r.projectId === src.id).sort((a, b) => (a.order || 0) - (b.order || 0)).map((r) => ({ title: r.title, category: r.category, dueType: r.dueType, dueDays: r.dueDays, dueDate: r.dueType === 'date' ? '' : r.dueDate, note: r.note }));
+        if (reqs.length) await store.saveRequired(saved.id, reqs).catch((e2) => toast(`คัดลอกรายการเอกสารที่ต้องส่งไม่ได้: ${e2.message}`, 'bad', 6000));
+      }
       m.close();
       toast('สร้างโครงการแล้ว — เพิ่มรายการ BOQ เพื่อเริ่มติดตามความคืบหน้า');
       const needsBoq = !['manual', 'time'].includes(saved.progressMethod);

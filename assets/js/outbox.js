@@ -43,7 +43,9 @@ const notify = () => window.dispatchEvent(new Event('pt:outbox'));
 /** รายการรอส่งทั้งหมดของการเชื่อมต่อนี้ (เรียงตามเวลาที่บันทึก) */
 export function pending(filter = {}) {
   const k = connKey();
-  return cache.filter((x) => x.conn === k && (!filter.projectId || x.input.projectId === filter.projectId)
+  // 1.0.45 ชนิด: daily (รายงานประจำวัน) · qcreq (คำขอให้ตรวจงาน) — กรองตาม kind = เฉพาะรายงานประจำวัน
+  const typeOk = (x) => (filter.type ? (x.type || 'daily') === filter.type : filter.kind == null || (x.type || 'daily') === 'daily');
+  return cache.filter((x) => x.conn === k && typeOk(x) && (!filter.projectId || x.input.projectId === filter.projectId)
     && (filter.kind == null || (x.input.kind || '') === filter.kind));
 }
 export const pendingCount = () => pending().length;
@@ -61,7 +63,23 @@ export async function queueDaily(input, files, opts = {}) {
     type: 'daily', conn: connKey(), at: new Date().toISOString(), tries: 0, error: '',
     input: JSON.parse(JSON.stringify(input)),
     files: [...files].map((f) => (f instanceof File ? f : new File([f], f.name || 'photo.jpg', { type: f.type || 'image/jpeg' }))),
-    opts: { notify: !!opts.notify, pdf: !!opts.pdf, sign: opts.sign || '' },
+    opts: { notify: !!opts.notify, pdf: !!opts.pdf, sign: opts.sign || '', alert: typeof opts.alert === 'string' ? opts.alert : !!opts.alert },
+  };
+  await tx('readwrite', (s) => s.put(rec));
+  cache.push(rec);
+  notify();
+  return rec;
+}
+
+/** 1.0.45 คำขอให้ตรวจงาน (qcreq) / รายการแก้ไขงานใหม่ (punch) ที่บันทึกตอนไม่มีสัญญาณ (ชั้นใต้ดิน/อุโมงค์/หน้าเขื่อน) */
+export async function queueQcReq(projectId, data) { return queueItem('qcreq', projectId, data); }
+export async function queuePunch(projectId, data, photo = null, note = '', { photoField = 'photo', label = '' } = {}) { return queueItem('punch', projectId, data, photo ? [photo] : [], { note, photoField, label }); }
+async function queueItem(type, projectId, data, files = [], opts = {}) {
+  const rec = {
+    id: `OB${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`,
+    type, conn: connKey(), at: new Date().toISOString(), tries: 0, error: '',
+    input: { projectId, data: JSON.parse(JSON.stringify(data)) },
+    files: files.map((f) => (f instanceof File ? f : new File([f], f.name || 'photo.jpg', { type: f.type || 'image/jpeg' }))), opts,
   };
   await tx('readwrite', (s) => s.put(rec));
   cache.push(rec);
@@ -87,11 +105,20 @@ export function flush({ onSent, only } = {}) {
   running = (async () => {
     const res = { sent: 0, failed: 0, offline: false };
     if (!store.cloud || store.needLogin) return res;
-    for (const rec of pending()) {
+    const k = connKey();
+    for (const rec of cache.filter((x) => x.conn === k)) {
       if (only && rec.id !== only) continue;
       if (isDeviceOffline()) { res.offline = true; break; }
       try {
-        const saved = await store.saveDaily({ ...rec.input }, rec.files, { notify: rec.opts.notify });
+        let saved;
+        if (rec.type === 'qcreq') saved = await store.qcSave(rec.input.projectId, { ...rec.input.data });
+        else if (rec.type === 'punch') {
+          const data = { ...rec.input.data };
+          // รูปอัปโหลดแล้ว (ส่งครั้งก่อนสะดุดหลังอัปโหลด) → ใช้รหัสเดิม ไม่อัปโหลดซ้ำ
+          if (rec.files?.[0] && !rec.photoId) { rec.photoId = (await store.uploadPunchPhoto(rec.input.projectId, rec.files[0], rec.opts?.note || '')).id; await save(rec).catch(() => {}); }
+          if (rec.photoId) data[rec.opts?.photoField === 'fixPhoto' ? 'fixPhoto' : 'photo'] = rec.photoId;
+          saved = await store.punchSave(rec.input.projectId, data);
+        } else saved = await store.saveDaily({ ...rec.input }, rec.files, { notify: rec.opts.notify, alert: rec.opts.alert || false });
         await drop(rec.id);
         res.sent++;
         try { onSent?.(rec, saved); } catch { /* ไม่กระทบการส่งรายการถัดไป */ }

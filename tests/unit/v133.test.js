@@ -51,3 +51,14 @@ test('checkSettings keeps only the allowed policy values', () => {
   assert.deepEqual(R.checkSettings({ inactiveDays: 3, closedGraceDays: -1 }), { inactiveDays: 0, closedGraceDays: 0 });
   assert.deepEqual(R.checkSettings({ inactiveDays: 'abc' }), { inactiveDays: 0 });
 });
+
+test('1.0.34 watermarkFor: off / contractors only / everyone', () => {
+  const p = proj(null);
+  assert.equal(R.watermarkFor({}, p, { email: 'con@vendor.co.th' }), false);
+  assert.equal(R.watermarkFor({ previewWatermark: 'outside' }, p, { email: 'con@vendor.co.th' }), true);
+  assert.equal(R.watermarkFor({ previewWatermark: 'outside' }, p, { email: 'sup@egat.co.th' }), false);
+  assert.equal(R.watermarkFor({ previewWatermark: 'outside' }, p, { email: 'own@egat.co.th' }), false);
+  assert.equal(R.watermarkFor({ previewWatermark: 'all' }, p, { email: 'sup@egat.co.th' }), true);
+  assert.deepEqual(R.checkSettings({ previewWatermark: 'x' }), { previewWatermark: '' });
+  assert.deepEqual(R.checkSettings({ previewWatermark: 'all' }), { previewWatermark: 'all' });
+});

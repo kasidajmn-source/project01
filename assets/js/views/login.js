@@ -60,6 +60,7 @@ export function openLogin({ reason = '' } = {}) {
         </form>
         <form id="lg-2" novalidate hidden>
           <p class="login-sent">ส่งรหัส 6 หลักไปที่ <b id="lg-to"></b> แล้ว<br><small class="muted">ตรวจในกล่องจดหมาย (หรือจดหมายขยะ) รหัสใช้ได้ 10 นาที</small></p>
+          <label class="check lg-shared"><input type="checkbox" name="shared" ${conf.shared ? 'checked' : ''}><span>เครื่องนี้ใช้ร่วมกับผู้อื่น<small>เช่น คอมพิวเตอร์ที่สำนักงานสนาม — ออกจากระบบเองเมื่อปิดเบราว์เซอร์ หรือไม่ได้ใช้งาน 30 นาที และเข้าสู่ระบบได้ไม่เกิน 1 วัน</small></span></label>
           <label class="field"><span>รหัสยืนยัน</span><input class="otp" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="••••••" required></label>
           <button class="btn btn-primary btn-block" type="submit">${icon('check')}เข้าสู่ระบบ</button>
           <div class="login-links"><button type="button" class="btn btn-ghost btn-sm" data-act="back">${icon('chevL')}เปลี่ยนอีเมล</button><button type="button" class="btn btn-ghost btn-sm" data-act="resend">ส่งรหัสอีกครั้ง</button></div>
@@ -118,7 +119,7 @@ export function openLogin({ reason = '' } = {}) {
       const btn = f2.querySelector('[type="submit"]');
       setBusy(btn, true, 'กำลังตรวจรหัส…');
       try {
-        const r = await gasBackend.verifyOtp(email, code.value, f1.elements.name.value.trim());
+        const r = await gasBackend.verifyOtp(email, code.value, f1.elements.name.value.trim(), undefined, !!f2.elements.shared?.checked);
         clearInterval(timer);
         if (r.register) { showRegister(r); return; }
         done = true;

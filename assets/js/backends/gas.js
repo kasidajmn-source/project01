@@ -5,7 +5,27 @@ import { conf, saveConf } from '../config.js';
 import { readAsBase64 } from '../ui.js';
 import { isDeviceOffline, offlineError } from '../net.js';
 
-async function api(action, payload = {}, { url = conf.url, key = conf.key, timeout = 90000 } = {}) {
+/** คำสั่งที่เรียกเองเป็นระยะ/ตอนเปิดระบบ — หมดอายุแล้วให้ขั้นตอนดึงข้อมูลตามปกติจัดการ (ไม่ใช่การกระทำของผู้ใช้) */
+const QUIET_ACTIONS = ['getAll', 'ping', 'chatSince', 'requestOtp', 'verifyOtp', 'requestAccess', 'accessInfo', 'auditFile', 'logout'];
+
+/** 1.0.36 รายการสำคัญ: เซิร์ฟเวอร์ขอให้ยืนยันรหัสทางอีเมลอีกครั้ง → เปิดหน้าต่างยืนยัน แล้วส่งคำสั่งเดิมซ้ำครั้งเดียว */
+async function api(action, payload = {}, opts = {}) {
+  try {
+    return await api0(action, payload, opts);
+  } catch (e) {
+    if (e.code !== 'stepup' || opts.noStepUp) throw e;
+    const { stepUp } = await import('../stepup.js');
+    const ok = await stepUp({
+      what: e.message,
+      request: () => api0('stepUpRequest', { what: String(e.message || '').replace(/^.*\(([^)]*)\)\s*$/, '$1') }),
+      verify: (code) => api0('stepUpVerify', { code }),
+    });
+    if (!ok) { const c = new Error('ยกเลิกแล้ว — ยังไม่ได้ทำรายการนี้'); c.code = 'cancelled'; throw c; }
+    return api0(action, payload, opts);
+  }
+}
+
+async function api0(action, payload = {}, { url = conf.url, key = conf.key, timeout = 90000 } = {}) {
   if (isDeviceOffline()) throw offlineError(); // 1.0.23 ไม่มีสัญญาณ: ไม่ต้องรอให้คำขอล้มเหลว
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), timeout);
@@ -26,7 +46,11 @@ async function api(action, payload = {}, { url = conf.url, key = conf.key, timeo
     if (!j.ok) {
       const e = new Error(j.error || 'เกิดข้อผิดพลาดที่เซิร์ฟเวอร์');
       e.code = j.code;
-      if (j.code === 'login' && conf.token) { conf.token = ''; saveConf(); }
+      if (j.code === 'login' && conf.token) {
+        conf.token = ''; saveConf();
+        // 1.0.35 เซสชันหมดอายุระหว่างทำงาน (กดบันทึก/ส่ง) → ให้หน้าเว็บขอเข้าสู่ระบบอีกครั้งโดยไม่ล้างข้อมูลที่กรอกค้างไว้
+        if (!QUIET_ACTIONS.includes(action)) window.dispatchEvent(new CustomEvent('pt:session-expired', { detail: { action } }));
+      }
       throw e;
     }
     return j.data;
@@ -72,10 +96,12 @@ export const gasBackend = {
   // ---------- เข้าสู่ระบบ ----------
   signedIn() { return !!conf.token; },
   requestOtp: (email, opts) => api('requestOtp', { email }, opts),
-  async verifyOtp(email, code, name, opts) {
-    const r = await api('verifyOtp', { email, code, name }, opts);
+  async verifyOtp(email, code, name, opts, shared = false) {
+    const r = await api('verifyOtp', { email, code, name, ...(shared ? { shared: true } : {}) }, opts);
     // 1.0.15 อีเมลที่ยังไม่มีสิทธิ์: ได้ตั๋วลงทะเบียน (ไม่ใช่การเข้าสู่ระบบ) — ไม่เก็บเป็นรหัสเข้าใช้
     if (r.register) return r;
+    conf.shared = !!shared; // 1.0.34 เครื่องที่ใช้ร่วมกัน
+    if (shared) { try { localStorage.removeItem('pt.cache.gas.v1'); } catch { /* ignore */ } } // 1.0.35 ไม่เหลือข้อมูลในเครื่อง
     conf.token = r.token;
     conf.email = r.me?.email || email;
     if (r.me?.name) conf.user = r.me.name;
@@ -110,12 +136,16 @@ export const gasBackend = {
     saveConf();
     return r;
   },
+  /** 1.0.35: ออกจากระบบเครื่องอื่นทั้งหมด (เครื่องนี้ยังใช้ต่อได้) */
+  logoutOthers: () => api('logoutOthers', {}, { timeout: 20000 }),
   /** 1.0.8: ผู้ดูแลระบบบังคับออกจากระบบ/ปลดล็อกอีเมลหนึ่ง */
   revokeSessions: (email) => api('revokeSessions', { email }),
   // 1.0.33 ความปลอดภัย
   securityReport: () => api('securityReport', {}, { timeout: 60000 }),
+  systemHealth: (opts = {}) => api('systemHealth', opts, { timeout: 60000 }),
   reactivateUser: (email) => api('reactivateUser', { email }),
   auditFile: (id) => api('auditFile', { id }, { timeout: 20000 }),
+  myLogins: () => api('myLogins', {}, { timeout: 30000 }),
 
   async getAll() {
     const d = await api('getAll');
@@ -132,10 +162,10 @@ export const gasBackend = {
   saveUpdate: (u, opts = {}) => api('saveUpdate', { update: u, ...opts }),
   deleteUpdate: (id) => api('deleteUpdate', { id }),
 
-  async uploadFile({ projectId, category, file, note = '', updateId = '', subId = '', id = '', chat = '', refId = '', dailyId = '', team = false }) {
+  async uploadFile({ projectId, category, file, note = '', updateId = '', subId = '', id = '', chat = '', refId = '', dailyId = '', team = false, punchId = '', qcId = '', planId = '', sign = false }) {
     const base64 = await readAsBase64(file);
     return api('uploadFile', {
-      projectId, category, note, updateId, subId, fileId: id, chat, refId, dailyId, ...(team ? { team: true } : {}),
+      projectId, category, note, updateId, subId, fileId: id, chat, refId, dailyId, ...(team ? { team: true } : {}), ...(punchId ? { punchId } : {}), ...(qcId ? { qcId } : {}), ...(planId ? { planId } : {}), ...(sign ? { sign: true } : {}),
       name: file.name, mime: file.type || 'application/octet-stream', base64,
     }, { timeout: 300000 });
   },
@@ -154,10 +184,24 @@ export const gasBackend = {
   toggleAction: (id, actionId, done) => api('toggleAction', { id, actionId, done }),
 
   // ---------- รายงานประจำวัน คลังแบบฟอร์ม อีเมลรายงาน (1.0.5) ----------
-  saveDaily: (daily, { notify = false } = {}) => api('saveDaily', { daily, notify }),
+  saveDaily: (daily, { notify = false, alert = false } = {}) => api('saveDaily', { daily, notify, ...(alert ? { alert: typeof alert === 'string' ? alert : true } : {}) }),
+  dailyReqAck: (b) => api('dailyReqAck', b), // 1.0.42
   // 1.0.18 ค่า K — เซิร์ฟเวอร์ตรวจสิทธิ์ (เฉพาะเจ้าของโครงการ ผู้ควบคุมงาน คณะกรรมการตรวจรับ)
   kGet: (projectId) => api('kGet', { projectId }),
   kSave: (o) => api('kSave', o),
+  punchList: (projectId) => api('punchList', { projectId }),
+  punchSave: (projectId, item) => api('punchSave', { projectId, item }),
+  punchDelete: (id) => api('punchDelete', { id }),
+  punchMine: () => api('punchMine', {}),
+  qcList: (projectId) => api('qcList', { projectId }),
+  qcSave: (projectId, item) => api('qcSave', { projectId, item }),
+  qcDelete: (id) => api('qcDelete', { id }),
+  qcTplSave: (projectId, templates) => api('qcTplSave', { projectId, templates }),
+  qualityAll: () => api('qualityAll', {}),
+  extrasList: (projectId) => api('extrasList', { projectId }),
+  chgList: (projectId) => api('chgList', { projectId }),
+  chgSave: (projectId, item) => api('chgSave', { projectId, item }),
+  chgDelete: (id) => api('chgDelete', { id }),
   kIndexSave: (rows) => api('kIndexSave', { rows }),
   // 1.0.19 ดึงดัชนีจาก Open API ของ สนค. ผ่านระบบหลังบ้าน (UrlFetchApp)
   kIndexFetch: (months, overwrite = false) => api('kIndexFetch', { months, overwrite }),

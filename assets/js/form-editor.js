@@ -17,7 +17,10 @@
   var SHORT = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
   var WD = ['อา', 'จ', 'อ', 'พ', 'พฤ', 'ศ', 'ส'];
   var DRAFT_PREFIX = 'pt.fd.';
-  var SIG_KEY = 'pt.sig';
+  // 1.0.35 ลายเซ็นของผู้ใช้ที่เปิดแบบฟอร์ม (ว่าง = ไม่จำ) · เครื่องที่ใช้ร่วมกับผู้อื่นเก็บเฉพาะในแท็บ
+  var SIG_KEY = body.getAttribute('data-sig') || '';
+  var PRIV = body.getAttribute('data-priv') === 'session';
+  function S() { try { return PRIV ? win.sessionStorage : win.localStorage; } catch (e) { return null; } }
   var SIG_PREF = 'pt.sig.remember';
   var MAX_DRAFTS = 40;
 
@@ -41,8 +44,8 @@
   function fmtNum(v) { return (Math.round(v * 100) / 100).toLocaleString('th-TH', { maximumFractionDigits: 2 }); }
   function all(sel, root) { return Array.prototype.slice.call((root || doc).querySelectorAll(sel)); }
   function txt(el) { return String(el.innerText != null && el.isContentEditable ? el.innerText : el.textContent).replace(/ /g, ' ').replace(/\n+$/, ''); }
-  function store(k, v) { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, v); return true; } catch (e) { return false; } }
-  function load(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+  function store(k, v) { try { var st = S(); if (!k || !st) return false; if (v == null) st.removeItem(k); else st.setItem(k, v); return true; } catch (e) { return false; } }
+  function load(k) { try { var st = S(); return k && st ? st.getItem(k) : null; } catch (e) { return null; } }
   function mk(tag, attrs, text) {
     var x = doc.createElement(tag);
     Object.keys(attrs || {}).forEach(function (k) { x.setAttribute(k, attrs[k]); });
@@ -537,22 +540,24 @@
   }
   function prune() {
     var keys = [];
-    for (var i = 0; i < localStorage.length; i++) {
-      var k = localStorage.key(i);
+    var st = S();
+    if (!st) return;
+    for (var i = 0; i < st.length; i++) {
+      var k = st.key(i);
       if (k && k.indexOf(DRAFT_PREFIX) === 0) {
         var at = 0;
-        try { at = JSON.parse(localStorage.getItem(k)).at || 0; } catch (e) { at = 0; }
+        try { at = JSON.parse(st.getItem(k)).at || 0; } catch (e) { at = 0; }
         keys.push([k, at]);
       }
     }
-    keys.sort(function (a, b) { return b[1] - a[1]; }).slice(MAX_DRAFTS).forEach(function (x) { localStorage.removeItem(x[0]); });
+    keys.sort(function (a, b) { return b[1] - a[1]; }).slice(MAX_DRAFTS).forEach(function (x) { st.removeItem(x[0]); });
   }
   var saveTimer = 0;
   function save() {
     saveTimer = 0;
     if (!KEY) return;
     try {
-      localStorage.setItem(KEY, JSON.stringify(snapshot()));
+      S().setItem(KEY, JSON.stringify(snapshot()));
       prune();
       say('บันทึกที่กรอกไว้ในเครื่องนี้แล้ว ' + clock(Date.now()));
     } catch (e) { /* เต็มหรือถูกปิด: ไม่จำร่าง แต่ยังกรอกและพิมพ์ได้ */ }
@@ -568,7 +573,7 @@
     STALE = 0;
     if (!KEY) return false;
     var s = null;
-    try { s = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (e) { s = null; }
+    try { s = JSON.parse(S().getItem(KEY) || 'null'); } catch (e) { s = null; }
     if (!s || typeof s !== 'object') return false;
     // ร่างจากเวอร์ชันก่อน (ยังไม่มีช่องลงชื่อ) ใช้ได้ถ้าช่องอื่นตรงกัน
     var n = String(s.n || '');

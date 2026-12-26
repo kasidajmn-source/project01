@@ -34,7 +34,7 @@ export function renderProjectSettings(el, ctx) {
   el.innerHTML = `
   <form class="settings" id="ps" novalidate>
     <section class="panel">
-      <header class="panel-head"><h2>ข้อมูลโครงการ</h2><button type="button" class="btn btn-sm" data-act="sign" title="ป้ายแสดงรายละเอียดงานก่อสร้าง — ไฟล์ขนาดจริงส่งร้านทำป้าย">${icon('image')}ป้ายโครงการ</button></header>
+      <header class="panel-head"><h2>ข้อมูลโครงการ</h2><span class="ph-acts"><button type="button" class="btn btn-sm" data-act="qr" title="QR โค้ดติดหน้างาน — สแกนเปิดโครงการ/รายงานวันนี้/รายการแก้ไขงาน">${icon('grid')}QR โค้ด</button><button type="button" class="btn btn-sm" data-act="sign" title="ป้ายแสดงรายละเอียดงานก่อสร้าง — ไฟล์ขนาดจริงส่งร้านทำป้าย">${icon('image')}ป้ายโครงการ</button></span></header>
       ${projectFieldsHTML(d, { full: true })}
     </section>
 
@@ -238,6 +238,7 @@ export function renderProjectSettings(el, ctx) {
   form.elements.contractValue?.addEventListener('change', drawInst);
   drawInst();
   el.querySelector('[data-act="sign"]').addEventListener('click', () => openSignMaker(store.project(p.id) || p));
+  el.querySelector('[data-act="qr"]')?.addEventListener('click', () => import('../qr.js').then((m) => m.openProjectQr(store.project(p.id) || p)).catch((e) => toast(e.message, 'bad')));
 
   // ---------- หมวดเอกสาร ----------
   const drawCats = () => {

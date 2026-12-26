@@ -2,14 +2,16 @@
 import { renderProjectChat } from './chat.js';
 import { store } from '../store.js';
 import { METHODS } from '../calc.js';
-import { esc, fmt, icon, gauge, chip, emptyState, moneyHTML, daysText } from '../ui.js';
+import { esc, fmt, icon, gauge, chip, emptyState, moneyHTML, daysText, toast, shareText } from '../ui.js';
 import { deltaHTML, roleChip } from './common.js';
-import { renderOverview } from './tab-overview.js';
+import { isStarred, toggleStar } from '../stars.js';
+import { renderOverview, projectText } from './tab-overview.js';
 import { renderBoq } from './tab-boq.js';
 import { renderUpdates } from './tab-updates.js';
 import { renderDaily } from './tab-daily.js';
 import { renderSubs } from './tab-subs.js';
 import { renderDocs } from './tab-docs.js';
+import { renderPhotos } from './tab-photos.js';
 import { renderMembers } from './tab-members.js';
 import { renderProjectSettings } from './tab-settings.js';
 import { renderK } from './tab-k.js';
@@ -22,7 +24,11 @@ const TABS = [
   ['boq', 'BOQ และแผนงาน', 'list'],
   ['updates', 'บันทึกความคืบหน้า', 'clipboard'],
   ['daily', 'รายงานประจำวัน', 'calendar'],
+  ['photos', 'รูปถ่าย', 'image'],
+  ['punch', 'รายการแก้ไขงาน', 'flag'],
+  ['qc', 'ตรวจงาน', 'check'],
   ['subs', 'เรื่องขออนุมัติ', 'send'],
+  ['changes', 'แก้ไขสัญญา', 'edit'],
   ['docs', 'เอกสาร', 'folder'],
   ['chat', 'สนทนาและประชุม', 'message'],
   ['k', 'ค่า K', 'calc'],
@@ -31,7 +37,13 @@ const TABS = [
 ];
 const RENDER = {
   overview: renderOverview, boq: renderBoq, updates: renderUpdates, daily: renderDaily, subs: renderSubs,
-  docs: renderDocs, members: renderMembers, settings: renderProjectSettings, chat: renderProjectChat, k: renderK,
+  // 1.0.37 รายการแก้ไขงาน: โหลดเมื่อเปิดแท็บ
+  punch: (el, ctx, sub) => import('./tab-punch.js').then((m) => m.renderPunch(el, ctx, sub)),
+  // 1.0.39 แบบตรวจงาน (QC)
+  qc: (el, ctx, sub) => import('./tab-qc.js').then((m) => m.renderQc(el, ctx, sub)),
+  // 1.0.39 ทะเบียนแก้ไขสัญญา (งานเพิ่ม-ลด ขยายเวลา)
+  changes: (el, ctx, sub) => import('./tab-changes.js').then((m) => m.renderChanges(el, ctx, sub)),
+  docs: renderDocs, photos: renderPhotos, members: renderMembers, settings: renderProjectSettings, chat: renderProjectChat, k: renderK,
   weekly: renderWeekly, // 1.0.27 รายงานประจำสัปดาห์ฉบับพิมพ์ (ไม่มีแท็บ — เปิดจากแท็บรายงานประจำวัน/ลิงก์ในอีเมล)
 };
 
@@ -51,7 +63,11 @@ export function renderProject(el, id, tab = 'overview', sub = '') {
   const tabs = TABS.filter(([k]) => (k !== 'settings' || store.can(p, 'editProject') || store.can(p, 'deleteProject'))
     && (k !== 'daily' || (!store.legacy && store.canSeeDaily(p)))
     // 1.0.18 ค่า K: เฉพาะเจ้าของโครงการ ผู้ควบคุมงาน และคณะกรรมการตรวจรับ
-    && (k !== 'k' || store.canK(p)));
+    && (k !== 'k' || store.canK(p))
+    // 1.0.37 รายการแก้ไขงาน: Google (Code.gs 1.0.37 ขึ้นไป) และโหมดทดลอง
+    && (k !== 'punch' || store.punchSupported())
+    && (k !== 'qc' || store.qcSupported())
+    && (k !== 'changes' || store.chgSupported()));
   if (!tabs.some((t) => t[0] === tab) && !(tab === 'weekly' && !store.legacy)) tab = 'overview';
   const a = store.analysis(p.id);
   const ps = store.pendingSummary(p.id);
@@ -88,7 +104,7 @@ export function renderProject(el, id, tab = 'overview', sub = '') {
     <div class="ph-main">
       <div class="ph-tags">${p.type ? `<span class="tag">${esc(p.type)}</span>` : ''}${chip(a.status)}${(p.tags || []).map((t) => `<span class="tag tag-ghost">${esc(t)}</span>`).join('')}
         ${roleBadge ? `<a class="ph-role" href="#/p/${pid}/members" title="ดูสิทธิ์ของคุณ">คุณคือ ${roleBadge}</a>` : ''}${p.code ? `<span class="ph-code">${esc(p.code)}</span>` : ''}</div>
-      <h1>${esc(p.name)}</h1>
+      <h1>${esc(p.name)}<button type="button" class="ph-star" data-act="star" aria-pressed="${isStarred(p.id)}" aria-label="ติดดาวโครงการนี้" title="ติดดาว — แสดงที่หน้าหลักและบนสุดของรายการโครงการ">${icon('star')}</button><button type="button" class="ph-star ph-share" data-act="share-sum" aria-label="ส่งสรุปโครงการ" title="ส่งสรุปสถานะโครงการเป็นข้อความ (กลุ่ม LINE/Teams)">${icon('share')}</button></h1>
       <dl class="facts">
         <div><dt>ผู้รับจ้าง</dt><dd>${esc(p.contractor || '–')}</dd></div>
         <div><dt>เลขที่สัญญา</dt><dd>${esc(p.contractNo || '–')}</dd></div>
@@ -116,6 +132,13 @@ export function renderProject(el, id, tab = 'overview', sub = '') {
   </nav>
   <div id="tab" class="tab-body"></div>`;
 
+  // 1.0.35 ติดดาวโครงการ
+  el.querySelector('[data-act="share-sum"]')?.addEventListener('click', () => shareText({ title: `สรุปโครงการ ${p.code || p.name}`, text: projectText(p, store.analysis(p.id)) })); // 1.0.45
+  el.querySelector('[data-act="star"]')?.addEventListener('click', (e) => {
+    const on = toggleStar(p.id);
+    e.currentTarget.setAttribute('aria-pressed', String(on));
+    toast(on ? 'ติดดาวแล้ว — แสดงที่หน้าหลักและบนสุดของรายการโครงการ' : 'เอาดาวออกแล้ว', 'info', 2600);
+  });
   // 1.0.32 แถบแท็บเลื่อนได้: เลื่อนแท็บที่เปิดอยู่มาให้เห็น · ขอบจางบอกว่ายังมีแท็บด้านซ้าย/ขวา
   scrollTabs(el.querySelector('.tabs'));
   const body = el.querySelector('#tab');

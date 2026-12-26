@@ -1,6 +1,7 @@
 // หน้าตั้งค่าระบบ: ที่เก็บข้อมูล (โหมดทดลอง / Google Drive / SharePoint), ผู้ใช้, หน่วยงาน, ประเภทโครงการ,
 // หมวดเอกสาร, เกณฑ์สถานะ, สำรองข้อมูล
 import { store, conf, saveConf, testConnection, backendFor } from '../store.js';
+import { purgePrivate } from '../config.js';
 import { openReportDialog, REPORT_KINDS, lastSentText, mailBlocker } from './reports.js';
 import { mailCardsHTML, readMailCards, bindMailCards, checkMailCards, openProjectMail } from './mailcards.js';
 import { msAuth, redirectUri } from '../backends/ms-auth.js';
@@ -13,20 +14,25 @@ import { openLogin } from './login.js';
 import { accessQueueHTML, bindAccessQueue } from './access.js';
 import { myRolesBlock, bindMyRoles } from './myaccess.js';
 import { myProfileBlock, bindMyProfile, accountsSectionHTML, bindAccounts } from './profile.js';
+import { myAwayBlock, bindMyAway } from '../away.js';
 import { FRAME_SANDBOX, emailDoc } from '../printhtml.js';
 import { applyMotion } from '../motion.js';
 import { mascot, mascotOn, setMascotOn, mascotName, hasCustomPack } from '../mascot.js';
 import { guideHidden, setGuideHidden, resetGuide } from '../guide.js';
+import { applyTheme } from '../theme.js';
+// 1.0.37 พูดแทนพิมพ์: ตรวจโดยไม่ต้องโหลดโมดูล
+const dictSupported = () => !!(globalThis.SpeechRecognition || globalThis.webkitSpeechRecognition);
+const dictEnabled = () => { try { return localStorage.getItem('pt.dict.off') !== '1'; } catch { return true; } };
+// 1.0.41 กลับไปงานของฉันหลังทำงานเสร็จ (ค่าเดียวกับ autoadvance.js — ไม่ต้องโหลดโมดูลเพื่ออ่าน)
+const advOn = () => { try { return localStorage.getItem('pt.autoadv') !== '0'; } catch { return true; } };
+import { stampMode, setStampOn } from '../photostamp.js'; // 1.0.45 · 1.0.46 GPS
 
 const R = globalThis.PTRules;
 
 /** รายชื่ออีเมล (คั่นด้วยจุลภาค/บรรทัดใหม่) → ข้อความสำหรับช่องกรอก */
 const listText = (v) => R.parseList(v).join(', ');
 
-export function applyTheme() {
-  const t = conf.theme === 'auto' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : conf.theme;
-  document.documentElement.dataset.theme = t;
-}
+export { applyTheme }; // 1.0.35 ย้ายไป theme.js (คงชื่อเดิมไว้ให้โมดูลอื่น)
 
 function listEditor(id, items) {
   return `<div class="tags-edit" id="${id}">
@@ -76,7 +82,7 @@ export function renderSettings(el) {
     : `<span class="conn-pill">${icon('device')}โหมดทดลอง (เก็บในเบราว์เซอร์)</span>`;
 
   el.innerHTML = `
-  ${pageHead('ตั้งค่า', `เวอร์ชัน ${APP_VERSION} · <a class="link" href="#/help">${icon('book')}คู่มือการเข้าใช้งานและสิทธิ์</a>`)}
+  ${pageHead('ตั้งค่า', `เวอร์ชัน ${APP_VERSION} · <a class="link" href="#/help">${icon('book')}คู่มือการเข้าใช้งานและสิทธิ์</a> · <button type="button" class="link-btn" data-act="diag">${icon('copy')}คัดลอกข้อมูลสำหรับแจ้งปัญหา</button>`)}
   <div class="settings">
 
     <section class="panel">
@@ -561,6 +567,7 @@ export function renderSettings(el) {
   // ---------- ผู้ใช้ ----------
   bindAccount(el);
   bindMyProfile(el, () => renderSettings(el));
+  bindMyAway(el, () => renderSettings(el));
   bindMyRoles(el, () => renderSettings(el));
   bindSystem(el);
   bindAccounts(el);
@@ -646,7 +653,8 @@ function accountSection(me) {
     }
   }
   const emailField = mode === 'gas'
-    ? `<div class="field"><span>อีเมลที่เข้าสู่ระบบ</span><div class="acc-line">${icon('mail')}<span><b>${esc(me.email || '–')}</b>${store.legacy ? '<small>(ระบบหลังบ้านเวอร์ชันเก่า ยังไม่ต้องเข้าสู่ระบบ)</small>' : ''}</span>${conf.token ? `<button type="button" class="btn btn-ghost btn-sm" data-act="logout">${icon('logout')}ออกจากระบบ</button>${store.serverOutdated('1.0.8') ? '' : menu({ btnCls: 'btn-sm btn-ghost', title: 'ตัวเลือกการเข้าสู่ระบบ', items: [{ act: 'logout-all', icon: 'shield', label: 'ออกจากระบบทุกเครื่อง', sub: 'เช่น ลืมออกจากระบบบนเครื่องสาธารณะ หรือมือถือหาย' }] })}` : ''}</div></div>`
+    ? `<div class="field"><span>อีเมลที่เข้าสู่ระบบ</span><div class="acc-line">${icon('mail')}<span><b>${esc(me.email || '–')}</b>${store.legacy ? '<small>(ระบบหลังบ้านเวอร์ชันเก่า ยังไม่ต้องเข้าสู่ระบบ)</small>' : ''}</span>${conf.token ? `<button type="button" class="btn btn-ghost btn-sm" data-act="logout">${icon('logout')}ออกจากระบบ</button>${store.serverOutdated('1.0.8') ? '' : menu({ btnCls: 'btn-sm btn-ghost', title: 'ตัวเลือกการเข้าสู่ระบบ', items: [...(store.serverOutdated('1.0.34') ? [] : [{ act: 'my-logins', icon: 'clock', label: 'ประวัติการเข้าสู่ระบบของฉัน', sub: 'ดูว่าเข้าสู่ระบบเมื่อไร กี่เครื่อง และมีการใส่รหัสผิดหรือไม่' }]), { act: 'logout-all', icon: 'shield', label: 'ออกจากระบบทุกเครื่อง', sub: 'เช่น ลืมออกจากระบบบนเครื่องสาธารณะ หรือมือถือหาย' }] })}` : ''}</div>
+      ${conf.token ? `<label class="check acc-shared"><input type="checkbox" id="acc-shared" ${conf.shared ? 'checked' : ''}><span>เครื่องนี้ใช้ร่วมกับผู้อื่น<small>ออกจากระบบเองเมื่อปิดเบราว์เซอร์ หรือไม่ได้ใช้งาน 30 นาที</small></span></label>` : ''}</div>`
     : mode === 'sharepoint' || mode === 'onedrive'
       ? `<div class="field"><span>บัญชี Microsoft</span><div class="acc-line">${icon('user')}<span><b>${esc(me.email || 'ยังไม่ได้ลงชื่อเข้าใช้')}</b></span>${me.email && !me.isAdmin ? '<button type="button" class="btn btn-ghost btn-sm" data-act="ms-signout">ออกจากระบบ Microsoft</button>' : ''}</div></div>`
       : `<label class="field"><span>อีเมลของคุณ <small class="muted">(ใช้ระบุบทบาทในโครงการ)</small></span><input id="me-email" type="email" value="${esc(conf.email)}" placeholder="name@egat.co.th"></label>`;
@@ -661,6 +669,29 @@ function accountSection(me) {
           <option value="light" ${conf.theme === 'light' ? 'selected' : ''}>สว่าง</option>
           <option value="dark" ${conf.theme === 'dark' ? 'selected' : ''}>มืด</option>
         </select></label>
+      <label class="field"><span>ขนาดตัวอักษร</span>
+        <select id="me-text">
+          <option value="md" ${!['lg', 'xl'].includes(conf.textSize) ? 'selected' : ''}>ปกติ</option>
+          <option value="lg" ${conf.textSize === 'lg' ? 'selected' : ''}>ใหญ่ (110%)</option>
+          <option value="xl" ${conf.textSize === 'xl' ? 'selected' : ''}>ใหญ่มาก (122%) — อ่านง่ายบนมือถือ</option>
+        </select></label>
+      <label class="field"><span>ความคมชัด</span>
+        <select id="me-contrast">
+          <option value="" ${!conf.contrast ? 'selected' : ''}>ตามเครื่อง (อัตโนมัติ)</option>
+          <option value="high" ${conf.contrast === 'high' ? 'selected' : ''}>สูง — ตัวอักษรเข้ม เส้นขอบชัด ลิงก์ขีดเส้นใต้</option>
+          <option value="normal" ${conf.contrast === 'normal' ? 'selected' : ''}>ปกติ</option>
+        </select></label>
+      <label class="field"><span>ความหนาแน่นของตารางและรายการ</span>
+        <select id="me-density">
+          <option value="" ${conf.density !== 'compact' ? 'selected' : ''}>สบายตา (ค่าเริ่มต้น)</option>
+          <option value="compact" ${conf.density === 'compact' ? 'selected' : ''}>กระชับ — เห็นรายการได้มากขึ้นในหนึ่งหน้าจอ</option>
+        </select></label>
+      ${dictSupported() ? `<label class="field"><span>พูดแทนพิมพ์ (ปุ่มไมโครโฟนในช่องข้อความยาว)</span>
+        <select id="me-dict"><option value="on" ${dictEnabled() ? 'selected' : ''}>แสดงปุ่มไมโครโฟน</option><option value="off" ${dictEnabled() ? '' : 'selected'}>ซ่อน</option></select></label>` : ''}
+      <label class="field"><span>ทำงานจาก "งานของฉัน" เสร็จแล้ว</span>
+        <select id="me-adv"><option value="on" ${advOn() ? 'selected' : ''}>กลับไปงานของฉันให้เอง (ทำงานถัดไปได้ทันที)</option><option value="off" ${advOn() ? '' : 'selected'}>อยู่ที่หน้านั้นต่อ</option></select></label>
+      <label class="field"><span>รูปหน้างาน (รายงานประจำวัน ตรวจงาน รายการแก้ไข)</span>
+        <select id="me-stamp"><option value="on" ${stampMode() === 'on' ? 'selected' : ''}>ประทับวันเวลาที่ถ่าย + ชื่อโครงการบนรูป</option><option value="gps" ${stampMode() === 'gps' ? 'selected' : ''}>ประทับ + พิกัด GPS ที่ถ่าย (ถ้ามีในรูป)</option><option value="off" ${stampMode() === 'off' ? 'selected' : ''}>ไม่ประทับ (ยังย่อรูปให้ส่งเร็ว)</option></select></label>
       <label class="field"><span>ภาพเคลื่อนไหว</span>
         <select id="me-motion">
           <option value="auto" ${(conf.motion || 'auto') === 'auto' ? 'selected' : ''}>ตามการตั้งค่าเครื่อง</option>
@@ -683,6 +714,7 @@ function accountSection(me) {
         </div></div>
     </div>
     ${myProfileBlock()}
+    ${myAwayBlock()}
     ${myRolesBlock()}
     ${mode === 'local' ? `
     <div class="actas-box">
@@ -719,9 +751,15 @@ function bindAccount(el) {
     toast('บันทึกอีเมลแล้ว');
   });
   el.querySelector('#me-theme').addEventListener('change', (e) => { conf.theme = e.target.value; saveConf(); applyTheme(); });
+  el.querySelector('#me-contrast')?.addEventListener('change', (e) => { conf.contrast = e.target.value; saveConf(); applyTheme(); toast(document.documentElement.dataset.contrast ? 'ใช้ความคมชัดสูง' : 'ใช้ความคมชัดปกติ', 'info'); });
+  el.querySelector('#me-density')?.addEventListener('change', (e) => { conf.density = e.target.value; saveConf(); applyTheme(); toast(e.target.value === 'compact' ? 'ใช้มุมมองกระชับ' : 'ใช้มุมมองสบายตา', 'info'); });
+  el.querySelector('#me-text')?.addEventListener('change', (e) => { conf.textSize = e.target.value; saveConf(); applyTheme(); toast(e.target.value === 'md' ? 'ใช้ตัวอักษรขนาดปกติ' : 'ขยายตัวอักษรแล้ว'); });
+  el.querySelector('#me-adv')?.addEventListener('change', (e) => { try { e.target.value === 'on' ? localStorage.removeItem('pt.autoadv') : localStorage.setItem('pt.autoadv', '0'); } catch { /* ไม่มีที่เก็บ */ } toast('บันทึกแล้ว'); });
+  el.querySelector('#me-dict')?.addEventListener('change', async (e) => { const on = e.target.value === 'on'; const m = await import('../dictate.js'); m.setEnabled(on); if (on) m.init(); });
   el.querySelector('#me-guide').addEventListener('change', (e) => { setGuideHidden(e.target.value === 'hide'); toast(e.target.value === 'hide' ? 'ซ่อนปุ่มไกด์แล้ว — เปิดบทเรียนได้จากหน้าคู่มือ' : 'แสดงปุ่มไกด์แล้ว', 'info'); });
   el.querySelector('[data-act="guide-reset"]').addEventListener('click', () => { resetGuide(); setGuideHidden(false); el.querySelector('#me-guide').value = 'show'; toast('ล้างสถานะบทเรียนแล้ว — เปิดบทเรียนได้จากปุ่มไกด์', 'info'); });
   el.querySelector('#me-mascot').addEventListener('change', (e) => { setMascotOn(e.target.value === 'on'); toast(e.target.value === 'on' ? `แสดง ${mascotName()} แล้ว` : 'ซ่อนมาสคอตแล้ว', 'info'); });
+  el.querySelector('#me-stamp')?.addEventListener('change', (e) => { const v = e.target.value; setStampOn(v); toast(v === 'gps' ? 'รูปหน้างานจะมีวันเวลา ชื่อโครงการ และพิกัด GPS (ถ้ากล้องบันทึกไว้)' : v === 'on' ? 'รูปหน้างานจะมีวันเวลาที่ถ่ายและชื่อโครงการ' : 'ไม่ประทับวันเวลาบนรูปแล้ว'); });
   el.querySelector('#me-motion').addEventListener('change', (e) => { conf.motion = e.target.value; saveConf(); applyMotion(); toast(conf.motion === 'off' ? 'ปิดภาพเคลื่อนไหวแล้ว' : 'ตั้งค่าภาพเคลื่อนไหวแล้ว', 'info'); });
   el.querySelector('[data-act="actas"]')?.addEventListener('click', () => {
     conf.actAs = el.querySelector('#me-actas').value;
@@ -729,6 +767,36 @@ function bindAccount(el) {
     window.dispatchEvent(new Event('pt:conn'));
     toast(conf.actAs ? `ทดลองในนาม ${store.me.name || conf.actAs}` : 'กลับเป็นตัวเองแล้ว', 'info');
     location.hash = '#/';
+  });
+  el.querySelector('[data-act="my-logins"]')?.addEventListener('click', () => openMyLogins());
+  // 1.0.35 ข้อมูลสำหรับแจ้งปัญหา (ไม่มีรหัสเข้าสู่ระบบ/ข้อมูลโครงการ)
+  el.querySelector('[data-act="diag"]')?.addEventListener('click', async () => {
+    let errs = [];
+    try { errs = JSON.parse(sessionStorage.getItem('pt.errlog') || '[]'); } catch { errs = []; }
+    const text = [
+      `ระบบติดตามโครงการ เวอร์ชัน ${APP_VERSION}${store.mode === 'gas' && store.meta.version ? ` · Code.gs ${store.meta.version}` : ''}`,
+      `ที่เก็บข้อมูล: ${store.backendLabel || store.mode} · ${store.online === false ? 'ออฟไลน์' : 'ออนไลน์'} · โครงการที่เห็น ${store.visibleProjects().length}`,
+      `เบราว์เซอร์: ${navigator.userAgent}`,
+      `หน้าจอ: ${window.innerWidth}×${window.innerHeight} · ภาษา ${navigator.language} · เวลา ${new Date().toString()}`,
+      `ข้อผิดพลาดล่าสุด (${errs.length}):`,
+      ...errs.slice(-10).map((x) => `- ${x.at} ${x.route} ${x.msg}${x.src ? ` (${x.src})` : ''}`),
+    ].join('\n');
+    try { await navigator.clipboard.writeText(text); toast('คัดลอกแล้ว — วางในอีเมลหรือแชตถึงผู้ดูแลระบบได้เลย', 'ok', 5000); }
+    catch { openModal({ title: 'ข้อมูลสำหรับแจ้งปัญหา', body: `<textarea class="diag-box" rows="12" readonly>${esc(text)}</textarea><p class="hint">เลือกทั้งหมดแล้วคัดลอก</p>` }); }
+  });
+  // 1.0.34 เครื่องนี้ใช้ร่วมกับผู้อื่น (เปลี่ยนได้โดยไม่ต้องเข้าสู่ระบบใหม่ — มีผลกับรหัสที่เก็บในเครื่องและการออกจากระบบอัตโนมัติ)
+  el.querySelector('#acc-shared')?.addEventListener('change', (e) => {
+    conf.shared = e.target.checked;
+    saveConf();
+    store.persist(); // ย้ายข้อมูลที่ดึงมาไปเก็บตามโหมดใหม่
+    if (conf.shared) {
+      // 1.0.35 เครื่องที่ใช้ร่วมกับผู้อื่น: ไม่เหลือข้อมูลส่วนตัวในเครื่อง (ข้อมูลที่ดึงมา ร่างที่พิมพ์ค้าง ร่างแบบฟอร์ม ลายเซ็นที่จำไว้ คำค้นล่าสุด)
+      try {
+        localStorage.removeItem(`pt.cache.${conf.mode}.v1`);
+        purgePrivate('local');
+      } catch { /* ignore */ }
+    }
+    toast(conf.shared ? 'เครื่องนี้: ออกจากระบบเองเมื่อปิดเบราว์เซอร์ หรือไม่ได้ใช้งาน 30 นาที · ล้างร่างและลายเซ็นที่จำไว้ในเครื่องแล้ว' : 'เครื่องนี้: จำการเข้าสู่ระบบไว้ตามอายุปกติ', 'info', 5000);
   });
   el.querySelector('[data-act="logout-all"]')?.addEventListener('click', async () => {
     if (!(await confirmBox({ title: 'ออกจากระบบทุกเครื่อง', message: 'ออกจากระบบบัญชีนี้บนทุกเครื่อง (รวมเครื่องนี้)? ทุกเครื่องต้องยืนยันอีเมลใหม่', ok: 'ออกจากระบบทุกเครื่อง', danger: true }))) return;
@@ -876,7 +944,7 @@ function bindSystem(el) {
         ...lists, slaWarnDays: warn, slaLateDays: late, appUrl: url,
         ...(el.querySelector('#sy-approval') ? { accessApproval: el.querySelector('#sy-approval').checked ? '1' : '0' } : {}),
         ...(el.querySelector('#sy-spmail') ? { spMail: el.querySelector('#sy-spmail').checked } : {}),
-        ...(el.querySelector('#sy-inactive') ? { inactiveDays: +el.querySelector('#sy-inactive').value || 0, closedGraceDays: +el.querySelector('#sy-closed').value || 0 } : {}),
+        ...(el.querySelector('#sy-inactive') ? { inactiveDays: +el.querySelector('#sy-inactive').value || 0, closedGraceDays: +el.querySelector('#sy-closed').value || 0, previewWatermark: el.querySelector('#sy-wm').value } : {}),
       });
       if (store.serverRules) await store.refresh();
       toast('บันทึกผู้ใช้และสิทธิ์แล้ว');
@@ -910,6 +978,7 @@ function jobsSection(me, S) {
     ${status}
     <p class="mj-scope-h"><b>ค่าเริ่มต้นของทุกโครงการ</b> <span class="muted small">— โครงการที่ตั้งค่าเองด้านล่างใช้ค่าของโครงการแทน (รายงานประจำวัน/สัปดาห์)</span></p>
     ${mailCardsHTML(r)}
+    ${incidentMailHTML(r)}
     ${store.direct ? `<label class="check check-block"><input type="checkbox" id="jb-auto" ${S.clientAutoSend ? 'checked' : ''}><span>ส่งอัตโนมัติเมื่อผู้ดูแลระบบเปิดแอปหลังถึงเวลา<small>ส่งจากบัญชีของผู้ดูแลคนแรกที่เปิดแอป ถ้าวันนั้นไม่มีผู้ดูแลเปิดแอป อีเมลรอบนั้นจะไม่ถูกส่ง</small></span></label>` : ''}
     <p class="hint">${icon('shield')}ทุกคนปรับการรับอีเมลของตนเองได้โดยให้เจ้าของโครงการเปลี่ยน "การรับอีเมล" ในแท็บสมาชิกและสิทธิ์ (ทุกเรื่อง / ผลการพิจารณา / เฉพาะเรื่องของตน / ไม่รับ)</p>
     <div class="save-row"><button type="button" class="btn btn-primary" data-act="save-jobs">${icon('check')}บันทึกการตั้งเวลา</button></div>
@@ -917,6 +986,21 @@ function jobsSection(me, S) {
     ${backupBlock(jobs)}
   </section>`;
 }
+
+/** 1.0.46 ผู้รับอีเมลแจ้งเหตุด้านความปลอดภัย (ส่งทันทีที่มีผู้บาดเจ็บ/ทรัพย์สินเสียหาย — ไม่มีตารางเวลา) */
+function incidentMailHTML(r) {
+  const x = r.incident || { to: ['owner', 'supervisor'], extra: [] };
+  const old = store.mode === 'gas' && store.serverOutdated('1.0.46');
+  return `<article class="mj-card mj-inc" id="mj-inc">
+    <header class="mj-head"><b>${icon('alert')}แจ้งเหตุด้านความปลอดภัย</b><span class="mj-when">ส่งทันทีเมื่อแจ้งเหตุบาดเจ็บ/ทรัพย์สินเสียหาย</span></header>
+    <div class="mj-body">
+      ${old ? `<p class="notice notice-warn">${icon('alert')}<span>ใช้ผู้รับที่ตั้งตรงนี้ได้หลังอัปเดต Code.gs เป็น 1.0.46 (ตอนนี้ส่งถึงผู้ควบคุมงาน)</span></p>` : ''}
+      <div class="mj-row"><span class="mj-k">ส่งถึง</span><div class="mj-to" role="group" aria-label="ผู้รับอีเมลแจ้งเหตุ">${R.MAIL_TO_KINDS.incident.map((t) => `<label class="mj-chip mj-chip-w"><input type="checkbox" data-mi-to value="${t}" ${x.to.includes(t) ? 'checked' : ''}><span>${esc(R.MAIL_TO[t].label)}</span></label>`).join('')}</div></div>
+      <label class="field mj-extra"><span>อีเมลเพิ่มเติม <small class="muted">เช่น เจ้าหน้าที่ความปลอดภัย (จป.) หัวหน้ากอง · คั่นด้วยจุลภาค</small></span><input data-mi-extra value="${esc(x.extra.join(', '))}" placeholder="safety@egat.co.th"></label>
+      <p class="hint mj-who">ไม่ส่งสำเนาถึงผู้แจ้งเอง · "ผู้รับจ้าง" = ผู้รับจ้างทุกคนในโครงการ (เลือกเมื่อต้องการให้รู้ทันทีเมื่อผู้ควบคุมงานแจ้ง) · ส่งทุกครั้งที่กด "แจ้งเหตุ" · เกือบเกิดอุบัติเหตุบันทึกอย่างเดียว</p>
+    </div></article>`;
+}
+const readIncMail = (sec) => ({ to: [...sec.querySelectorAll('[data-mi-to]:checked')].map((i) => i.value), extra: R.parseList(sec.querySelector('[data-mi-extra]')?.value || '') });
 
 /** 1.0.24 ผู้สร้างโครงการที่ไม่ได้อยู่ในรายชื่อคนในแผนก (รวมโดเมนทั้งโดเมน) — ให้ผู้ดูแลทบทวน */
 function creatorsReview(S) {
@@ -986,10 +1070,14 @@ function bindJobs(el) {
   });
   sec.querySelectorAll('[data-mj-proj]').forEach((b) => b.addEventListener('click', () => openProjectMail(b.dataset.mjProj, () => renderSettings(el))));
   const cardsRoot = sec.querySelector('.mj-list').parentElement;
-  let start = JSON.stringify(readMailCards(cardsRoot));
+  const readAll = () => ({ ...readMailCards(cardsRoot), incident: readIncMail(sec) });
+  let start = JSON.stringify(readAll());
   const save = async (btn) => {
-    const raw = readMailCards(cardsRoot);
+    const raw = readAll();
     if (!(await checkMailCards(cardsRoot, raw))) return false;
+    const badInc = raw.incident.extra.find((x) => !R.validEmail(x));
+    if (badInc) { toast(`"${badInc}" ไม่ใช่อีเมลที่ถูกต้อง`, 'bad'); sec.querySelector('[data-mi-extra]')?.focus(); return false; }
+    if (!raw.incident.to.length && !raw.incident.extra.length) { toast('เลือกผู้รับอีเมลแจ้งเหตุอย่างน้อย 1 กลุ่ม — เหตุบาดเจ็บต้องมีคนรู้ทันที', 'bad', 6000); return false; }
     const rules = R.mailRules({ mailRules: raw });
     if (btn) setBusy(btn, true, 'กำลังบันทึก…');
     try {
@@ -1002,12 +1090,12 @@ function bindJobs(el) {
         ...(sec.querySelector('#jb-auto') ? { clientAutoSend: sec.querySelector('#jb-auto').checked } : {}),
       });
       if (store.serverRules) await store.refresh();
-      start = JSON.stringify(readMailCards(cardsRoot));
+      start = JSON.stringify(readAll());
       toast('บันทึกการตั้งค่าอีเมลอัตโนมัติแล้ว');
       return true;
     } catch (ex) { toast(ex.message, 'bad', 6000); return false; } finally { if (btn) setBusy(btn, false); }
   };
-  bindMailCards(cardsRoot, { kinds: R.MAIL_KINDS, isDirty: () => JSON.stringify(readMailCards(cardsRoot)) !== start, save: () => save(null) });
+  bindMailCards(cardsRoot, { kinds: R.MAIL_KINDS, isDirty: () => JSON.stringify(readAll()) !== start, save: () => save(null) });
   sec.querySelector('[data-act="save-jobs"]').addEventListener('click', (e) => save(e.currentTarget));
 }
 
@@ -1118,9 +1206,41 @@ function securityPolicyHTML(S, dis) {
   return `<h3 class="sub-h" id="sys-security">ความปลอดภัย</h3>
     <div class="form-grid">
       <label class="field"><span>ระงับบัญชีที่ไม่ได้ใช้งานนาน <small class="muted">เข้าสู่ระบบไม่ได้จนกว่าผู้ดูแลระบบเปิดใช้อีกครั้ง · ไม่ใช้กับผู้ดูแลระบบและผู้ใช้ใหม่</small></span>
-        <select id="sy-inactive" ${dis}>${opt(R.INACTIVE_OPTIONS, S.inactiveDays || 0, (n) => (n ? `ไม่ได้ใช้งานเกิน ${n} วัน` : 'ไม่ระงับ (ค่าเริ่มต้น)'))}</select></label>
+        <select id="sy-inactive" ${dis}>${opt(R.INACTIVE_OPTIONS, S.inactiveDays || 0, (n) => (n ? `ไม่ได้ใช้งานเกิน ${n} วัน${n === 90 ? ' (แนะนำ)' : ''}` : 'ไม่ระงับ (ค่าเริ่มต้น)'))}</select></label>
       <label class="field"><span>ผู้รับจ้างดูโครงการที่ปิดแล้วได้อีก <small class="muted">ครบกำหนดแล้ว ผู้รับจ้างและทีมผู้รับจ้างเปิดโครงการ/ไฟล์ไม่ได้ · คนฝั่ง กฟผ. ไม่ถูกจำกัด</small></span>
-        <select id="sy-closed" ${dis}>${opt(R.CLOSED_GRACE_OPTIONS, S.closedGraceDays || 0, (n) => (n ? `${n} วันหลังปิดโครงการ` : 'ไม่จำกัด (ค่าเริ่มต้น)'))}</select></label>
+        <select id="sy-closed" ${dis}>${opt(R.CLOSED_GRACE_OPTIONS, S.closedGraceDays || 0, (n) => (n ? `${n} วันหลังปิดโครงการ${n === 30 ? ' (แนะนำ)' : ''}` : 'ไม่จำกัด (ค่าเริ่มต้น)'))}</select></label>
+      <label class="field"><span>ลายน้ำบนตัวอย่างไฟล์ <small class="muted">แสดงอีเมลผู้เปิดและเวลาทับบนเอกสาร/รูปที่เปิดดูในระบบ — ลดการแคปหน้าจอส่งต่อ</small></span>
+        <select id="sy-wm" ${dis}>${[['', 'ไม่แสดง (ค่าเริ่มต้น)'], ['outside', 'เฉพาะผู้รับจ้างที่เปิดดู'], ['all', 'ทุกคนที่เปิดดู']].map(([v, l]) => `<option value="${v}"${String(S.previewWatermark || '') === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
     </div>
-    <p class="hint">${icon('shield')}การเข้าสู่ระบบ: คนในองค์กรครั้งละ 30 วัน · ผู้รับจ้างและอีเมลนอกองค์กรครั้งละ 7 วัน · ${store.me.isAdmin ? `<a class="link" href="#/security">${icon('shield')}เปิดหน้าตรวจความปลอดภัย</a> — ดูบัญชีที่ไม่ได้ใช้ ผู้รับจ้างในโครงการที่ปิด การแชร์ไฟล์ และบันทึกการเข้าสู่ระบบ/เปิดไฟล์` : ''}</p>`;
+    <p class="hint">${icon('shield')}การเข้าสู่ระบบ: คนในองค์กรครั้งละ 30 วัน · ผู้รับจ้างและอีเมลนอกองค์กรครั้งละ 7 วัน · เพิ่ม/เอาผู้ดูแลระบบออก ระบบแจ้งผู้ดูแลทุกคนทางอีเมล · ${store.me.isAdmin ? `<a class="link" href="#/security">${icon('shield')}เปิดหน้าตรวจความปลอดภัย</a> — ดูบัญชีที่ไม่ได้ใช้ ผู้รับจ้างในโครงการที่ปิด การแชร์ไฟล์ และบันทึกการเข้าสู่ระบบ/เปิดไฟล์` : ''}</p>`;
+}
+
+/** 1.0.34 ประวัติการเข้าสู่ระบบของตัวเอง — เห็นจำนวนเครื่องที่เข้าอยู่ และการใส่รหัสผิด (ถ้าไม่ใช่คุณ → ออกจากระบบทุกเครื่อง) */
+async function openMyLogins() {
+  const m = openModal({ title: 'ประวัติการเข้าสู่ระบบของฉัน', size: 'md', body: '<div class="loading"><span class="spin"></span>กำลังดึงข้อมูล…</div>' });
+  let r;
+  try { r = await store.backend.myLogins(); } catch (e) { m.el.querySelector('.modal-body').innerHTML = `<p class="notice notice-bad">${icon('alert')}<span>${esc(e.message)}</span></p>`; return; }
+  const when = (iso) => (iso ? `${fmt.date(iso.slice(0, 10))} ${new Date(iso).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Bangkok' })}` : '–');
+  const bad = r.recent.filter((x) => /fail|locked|blocked|rate/.test(x.action)).length;
+  m.el.querySelector('.modal-body').innerHTML = `
+    <div class="ml-sum">
+      <div><span>เข้าสู่ระบบอยู่</span><b class="num">${r.sessions} เครื่อง</b></div>
+      <div><span>หมดอายุอย่างช้า</span><b>${esc(r.exp ? fmt.date(r.exp.slice(0, 10)) : '–')}</b></div>
+      <div><span>ครั้งละ</span><b>${esc(r.days)} วัน</b></div>
+    </div>
+    ${bad ? `<p class="notice notice-warn">${icon('alert')}<span>มีการใส่รหัสผิดหรือถูกระงับ ${bad} ครั้งในรายการด้านล่าง — ถ้าไม่ใช่คุณ ให้กด "ออกจากระบบทุกเครื่อง" และแจ้งผู้ดูแลระบบ</span></p>` : ''}
+    ${r.recent.length ? `<ol class="ml-list">${r.recent.map((x) => `<li class="${/fail|locked|blocked|rate/.test(x.action) ? 'is-bad' : ''}"><time>${esc(when(x.at))}</time><b>${esc(x.label)}</b><small class="muted">${x.by ? `โดย ${esc(x.by)} · ` : ''}${esc(x.detail)}</small></li>`).join('')}</ol>`
+    : '<p class="muted">ยังไม่มีบันทึก — ระบบเริ่มบันทึกตั้งแต่อัปเดตเป็นเวอร์ชัน 1.0.33</p>'}
+    <p class="hint">${icon('shield')}จำนวนเครื่องนับรวมเครื่องนี้ · ถ้ามากกว่าที่คุณใช้จริง ให้กด "ออกจากระบบเครื่องอื่น" (เครื่องนี้ยังใช้ต่อได้)</p>
+    ${r.sessions > 1 && !store.serverOutdated('1.0.35') ? `<p class="ml-acts"><button type="button" class="btn btn-sm" data-act="logout-others">${icon('logout')}ออกจากระบบเครื่องอื่น (${r.sessions - 1} เครื่อง)</button></p>` : ''}`;
+  m.el.querySelector('[data-act="logout-others"]')?.addEventListener('click', async (e) => {
+    if (!(await confirmBox({ title: 'ออกจากระบบเครื่องอื่น', message: `ออกจากระบบบัญชีนี้บนเครื่องอื่นทั้งหมด ${r.sessions - 1} เครื่อง? เครื่องนี้ยังใช้ต่อได้ · เครื่องอื่นต้องยืนยันอีเมลใหม่`, ok: 'ออกจากระบบเครื่องอื่น', danger: true }))) return;
+    const btn = e.currentTarget;
+    setBusy(btn, true, 'กำลังออกจากระบบ…');
+    try {
+      const x = await store.backend.logoutOthers();
+      toast(`ออกจากระบบเครื่องอื่นแล้ว ${x.removed || 0} เครื่อง`);
+      m.close(); openMyLogins();
+    } catch (err) { toast(err.message, 'bad', 6000); setBusy(btn, false); }
+  });
 }

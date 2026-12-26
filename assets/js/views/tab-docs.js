@@ -1,10 +1,11 @@
 // แท็บเอกสาร: คลังไฟล์แยกตามหมวด เก็บใน Google Drive หรือ SharePoint (หรือในเบราว์เซอร์เมื่อใช้โหมดทดลอง)
 import { store } from '../store.js';
 import {
-  esc, fmt, icon, emptyState, toast, confirmBox, promptBox, openModal, setBusy, fileKind, fileBadge, debounce, onCleanup,
+  esc, fmt, icon, emptyState, toast, promptBox, openModal, setBusy, fileKind, fileBadge, debounce, onCleanup, undoable,
   menu, safeUrl,
 } from '../ui.js';
 
+const R = globalThis.PTRules;
 const st = { pid: null, q: '', view: 'list' };
 
 export function renderDocs(el, ctx, sub) {
@@ -127,8 +128,15 @@ export function renderDocs(el, ctx, sub) {
     else if (t.dataset.dl) downloadFile(f);
     else if (t.dataset.edit) editDialog(ctx, f, cats);
     else if (t.dataset.del) {
-      if (!(await confirmBox({ title: 'ลบไฟล์', message: `ลบ "${esc(f.name)}"?${store.cloud && f.driveId ? ` ไฟล์ใน ${host} จะถูกย้ายไปถังขยะ/ถังรีไซเคิล (กู้คืนได้ภายหลัง)` : ''}`, ok: 'ลบไฟล์', danger: true }))) return;
-      try { await store.deleteFile(f.id); toast('ลบไฟล์แล้ว'); ctx.rerender(); } catch (ex) { toast(ex.message, 'bad'); }
+      // 1.0.37 ลบทันทีแบบเลิกทำได้ 6 วินาที (แทนหน้าต่างยืนยัน)
+      const row = t.closest('tr, li, .file-row, .doc-row') || t.parentElement;
+      const h0 = location.hash;
+      undoable({
+        message: `ลบ "${f.name}" แล้ว${store.cloud && f.driveId ? ` (ไฟล์ใน ${host} ไปอยู่ในถังขยะ)` : ''}`,
+        hide: () => { if (row) row.hidden = true; },
+        restore: () => { if (row) row.hidden = false; },
+        commit: async () => { await store.deleteFile(f.id); if (location.hash === h0) ctx.rerender(); },
+      });
     }
   });
 
@@ -306,12 +314,21 @@ export async function preview(f, pre = null) {
   } else {
     body = safeUrl(u.preview) ? `<iframe class="pv-frame" src="${esc(safeUrl(u.preview))}" title="${esc(f.name)}" allow="autoplay" referrerpolicy="no-referrer"></iframe>` : emptyState({ ic: 'alert', title: 'เปิดตัวอย่างไฟล์นี้ไม่ได้' });
   }
+  // 1.0.34 ลายน้ำ (ตามนโยบายของผู้ดูแลระบบ): อีเมลผู้เปิดและเวลา ทับบนตัวอย่าง — ลดการแคปหน้าจอส่งต่อ
+  const wm = R.watermarkFor(store.settings, f.projectId ? store.project(f.projectId) : null, store.me)
+    ? watermarkHTML(`${store.me.email || store.me.name || ''} · ${new Date().toLocaleString('th-TH', { dateStyle: 'short', timeStyle: 'short' })}`) : '';
   const m = openModal({
     title: f.name, size: 'xl',
-    body: `<div class="pv">${body}</div>${f.note ? `<p class="hint">${esc(f.note)}</p>` : ''}`,
+    body: `<div class="pv${wm ? ' has-wm' : ''}">${body}${wm}</div>${f.note ? `<p class="hint">${esc(f.note)}</p>` : ''}`,
     footer: `${safeUrl(u.open) ? `<a class="btn" href="${esc(safeUrl(u.open))}" target="_blank" rel="noopener noreferrer">${icon('external')}เปิดใน ${store.fileHost}</a>` : ''}
       <button class="btn btn-primary" data-dl>${icon('download')}ดาวน์โหลด</button>`,
     onClose: () => { if (u.local) setTimeout(() => URL.revokeObjectURL(u.preview), 500); },
   });
   m.el.querySelector('[data-dl]').addEventListener('click', () => downloadFile(f, u.local && u.blob ? { ...u, download: URL.createObjectURL(u.blob) } : null));
+}
+
+/** 1.0.34 ลายน้ำซ้ำทแยงทั้งพื้นที่ตัวอย่าง (คลิกทะลุได้) */
+export function watermarkHTML(text) {
+  const t = esc(text);
+  return `<div class="pv-wm" aria-hidden="true">${Array.from({ length: 24 }, () => `<span>${t}</span>`).join('')}</div>`;
 }

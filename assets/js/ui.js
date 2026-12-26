@@ -1,6 +1,7 @@
 // ตัวช่วยด้านหน้าจอ: ไอคอน, รูปแบบตัวเลข/วันที่, modal, toast, gauge
 import { STATUS, num } from './calc.js';
 import { mascot, cheerAllowed } from './mascot.js';
+import { privateStore } from './config.js';
 
 export const $ = (s, el = document) => el.querySelector(s);
 export const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -25,6 +26,7 @@ const ICONS = {
   book: '<path d="M4 19.5V5a2 2 0 0 1 2-2h14v16H6a2 2 0 0 0-2 2z"/><path d="M4 19.5A2 2 0 0 0 6 21.5h14"/><path d="M8.5 7.5h7M8.5 11h5"/>',
   sliders: '<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7"/>',
   upload: '<path d="M12 15V4M7.5 8.5 12 4l4.5 4.5"/><path d="M4 15v3.5A2.5 2.5 0 0 0 6.5 21h11a2.5 2.5 0 0 0 2.5-2.5V15"/>',
   download: '<path d="M12 4v11M7.5 10.5 12 15l4.5-4.5"/><path d="M4 15v3.5A2.5 2.5 0 0 0 6.5 21h11a2.5 2.5 0 0 0 2.5-2.5V15"/>',
   file: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>',
@@ -45,6 +47,8 @@ const ICONS = {
   print: '<path d="M7 9V3h10v6"/><rect x="3" y="9" width="18" height="8" rx="2"/><path d="M7 14h10v7H7z"/>',
   table: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M3 15h18M9 4v16"/>',
   check: '<path d="m5 12 5 5 9-10"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.6v.4"/>',
+  bell: '<path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/>',
   alert: '<path d="M12 3.5 2.5 20h19z"/><path d="M12 10v4.5M12 17.2v.3"/>',
   calendar: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
   folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
@@ -258,6 +262,91 @@ document.addEventListener('keydown', (e) => {
   inp.click();
 });
 
+/**
+ * 1.0.34 เก็บข้อความที่พิมพ์ค้างไว้ในเครื่อง (ช่องข้อความ/ตัวเลือก ไม่รวมไฟล์) — เปิดฟอร์มเดิมอีกครั้งกู้คืนให้ พร้อมปุ่ม "ล้างทิ้ง"
+ * เก็บไม่เกิน 14 วัน · ออกจากระบบแล้วล้างทั้งหมด (store.forget) · บันทึกสำเร็จ/ยกเลิก → เรียก clear()
+ */
+export const FORM_DRAFT_PREFIX = 'pt-fdraft:';
+export function formDraft(form, key, { skip = [], maxAgeDays = 14 } = {}) {
+  const K = FORM_DRAFT_PREFIX + key;
+  const els = () => [...form.elements].filter((x) => x.name && !skip.includes(x.name) && !/^(file|submit|button|password|hidden|reset)$/.test(x.type));
+  const read = () => {
+    const o = {};
+    for (const x of els()) {
+      if (x.type === 'checkbox') o[x.name] = x.checked;
+      else if (x.type === 'radio') { if (x.checked) o[x.name] = x.value; }
+      else o[x.name] = x.value;
+    }
+    return o;
+  };
+  const initial = JSON.stringify(read());
+  let saved = null;
+  try { saved = JSON.parse(privateStore()?.getItem(K) || 'null'); } catch { saved = null; }
+  if (saved && (!saved.t || Date.now() - saved.t > maxAgeDays * 864e5)) { try { privateStore()?.removeItem(K); } catch { /* ignore */ } saved = null; }
+  let restored = false;
+  if (saved?.v && JSON.stringify(saved.v) !== initial && Object.values(saved.v).some((v) => typeof v === 'string' && v.trim())) {
+    // ตัวเลือก (select) ก่อน เพื่อให้ช่องที่ขึ้นกับตัวเลือกแสดงก่อนใส่ค่า
+    const list = els().sort((a, b) => (b.tagName === 'SELECT') - (a.tagName === 'SELECT'));
+    for (const x of list) {
+      if (!(x.name in saved.v)) continue;
+      const v = saved.v[x.name];
+      if (x.type === 'checkbox') x.checked = !!v;
+      else if (x.type === 'radio') x.checked = x.value === v;
+      else if (x.tagName === 'SELECT' && ![...x.options].some((o) => o.value === v)) continue;
+      else x.value = v;
+      if (x.tagName === 'SELECT' || x.type === 'radio' || x.type === 'checkbox') x.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    restored = true;
+    const bar = document.createElement('p');
+    bar.className = 'notice notice-info draft-bar';
+    bar.setAttribute('role', 'status');
+    const when = new Date(saved.t).toLocaleString('th-TH', { dateStyle: 'medium', timeStyle: 'short' });
+    bar.innerHTML = `${icon('refresh')}<span>กู้คืนข้อความที่พิมพ์ค้างไว้เมื่อ ${esc(when)} แล้ว (ไฟล์แนบต้องเลือกใหม่)</span><button type="button" class="btn btn-sm btn-ghost" data-draft-clear>ล้างทิ้ง</button>`;
+    form.prepend(bar);
+    bar.querySelector('[data-draft-clear]').addEventListener('click', () => {
+      try { privateStore()?.removeItem(K); } catch { /* ignore */ }
+      const v0 = JSON.parse(initial);
+      for (const x of els()) {
+        if (!(x.name in v0)) continue;
+        if (x.type === 'checkbox') x.checked = !!v0[x.name]; else if (x.type === 'radio') x.checked = x.value === v0[x.name]; else x.value = v0[x.name];
+        if (x.tagName === 'SELECT') x.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      bar.remove();
+      guard.dirty = false;
+    });
+  }
+  let t = 0;
+  const save = () => {
+    clearTimeout(t);
+    t = setTimeout(() => {
+      try {
+        const v = JSON.stringify(read());
+        const ps = privateStore(); if (v === initial) ps?.removeItem(K); else ps?.setItem(K, JSON.stringify({ t: Date.now(), v: JSON.parse(v) }));
+      } catch { /* เต็ม/ปิดไว้ — ไม่เป็นไร */ }
+    }, 400);
+  };
+  form.addEventListener('input', save);
+  form.addEventListener('change', save);
+  return { restored, clear() { clearTimeout(t); try { privateStore()?.removeItem(K); } catch { /* ignore */ } } };
+}
+export function clearFormDrafts() {
+  for (const st of [() => localStorage, () => sessionStorage]) {
+    try { const S = st(); Object.keys(S).filter((k) => k.startsWith(FORM_DRAFT_PREFIX) || k.startsWith('pt.dy.draft.')).forEach((k) => S.removeItem(k)); } catch { /* ignore */ }
+  }
+}
+
+/** 1.0.35 คัดลอกลิงก์ของหน้าในระบบ (ส่งให้สมาชิกทาง LINE/Teams/อีเมล — ผู้รับต้องเข้าสู่ระบบและมีสิทธิ์ดู) */
+export async function copyPageLink(hash, what = 'หน้านี้') {
+  const url = `${location.href.split('#')[0]}${hash}`;
+  try {
+    await navigator.clipboard.writeText(url);
+    toast(`คัดลอกลิงก์${what}แล้ว — ส่งให้สมาชิกโครงการเปิดได้ (ต้องเข้าสู่ระบบและมีสิทธิ์ดู)`, 'ok', 4500);
+  } catch {
+    openModal({ title: 'ลิงก์ของ' + what, size: 'sm', body: `<p class="hint">คัดลอกลิงก์นี้ไปส่งต่อ (กดค้างแล้วเลือกคัดลอก)</p><input class="copy-field" readonly value="${esc(url)}" aria-label="ลิงก์">` });
+    setTimeout(() => document.querySelector('.copy-field')?.select(), 60);
+  }
+}
+
 export function toast(msg, tone = 'ok', ms = 3200) {
   const root = document.getElementById('toasts');
   const el = document.createElement('div');
@@ -266,13 +355,45 @@ export function toast(msg, tone = 'ok', ms = 3200) {
   // บันทึกสำเร็จ: มาสคอตกระโดดดีใจ (ไม่เกินทุก 2 นาที เพื่อไม่ให้รบกวน)
   const cheer = tone === 'ok' && cheerAllowed() ? mascot({ pose: 'cheer', size: 'xs', cls: 'toast-msc' }) : '';
   if (cheer) el.classList.add('has-msc');
-  el.innerHTML = `${cheer || icon(tone === 'bad' ? 'alert' : tone === 'info' ? 'refresh' : 'check')}<span>${esc(msg)}</span>`;
+  el.innerHTML = `${cheer || icon(tone === 'bad' ? 'alert' : tone === 'info' ? 'info' : 'check')}<span>${esc(msg)}</span>`;
   root.appendChild(el);
   requestAnimationFrame(() => el.classList.add('in'));
   const close = () => { el.classList.remove('in'); setTimeout(() => el.remove(), 250); };
   setTimeout(close, ms);
   el.addEventListener('click', close);
   return close;
+}
+
+/**
+ * 1.0.37 ลบแบบเลิกทำได้ (แนวคิดจาก Gmail): ซ่อนทันที → แถบ "เลิกทำ" (หรือ Ctrl+Z) ภายใน ms → ลบจริง
+ * hide/restore: ซ่อน/แสดงรายการบนหน้าจอ · commit: ลบจริง (ผิดพลาด = แสดงกลับและแจ้ง)
+ */
+export function undoable({ message, hide = () => {}, restore = () => {}, commit, done = '', ms = 6000 }) {
+  hide();
+  const root = document.getElementById('toasts');
+  const el = document.createElement('div');
+  el.className = 'toast toast-undo';
+  el.setAttribute('role', 'status');
+  el.innerHTML = `${icon('trash')}<span>${esc(message)}</span><button type="button" class="undo-btn" aria-keyshortcuts="Control+Z">เลิกทำ</button><i class="undo-bar" style="animation-duration:${ms}ms" aria-hidden="true"></i>`;
+  root.appendChild(el);
+  requestAnimationFrame(() => el.classList.add('in'));
+  let state = 'wait';
+  const close = () => { el.classList.remove('in'); setTimeout(() => el.remove(), 250); };
+  const off = () => { clearTimeout(timer); removeEventListener('pagehide', run); document.removeEventListener('keydown', onKey, true); };
+  async function run() {
+    if (state !== 'wait') return;
+    state = 'run'; off(); close();
+    try { await commit(); if (done) toast(done); } catch (e) { restore(); toast(e?.message || 'ลบไม่สำเร็จ', 'bad', 6000); }
+  }
+  const undo = () => { if (state !== 'wait') return; state = 'undone'; off(); close(); restore(); toast('เลิกทำแล้ว', 'info'); };
+  function onKey(e) {
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z' && !e.target.closest?.('input, textarea, select, [contenteditable]')) { e.preventDefault(); undo(); }
+  }
+  const timer = setTimeout(run, ms);
+  addEventListener('pagehide', run);
+  document.addEventListener('keydown', onKey, true);
+  el.querySelector('.undo-btn').addEventListener('click', (e) => { e.stopPropagation(); undo(); });
+  return { undo, commitNow: run };
 }
 
 // ---------- modal ----------
@@ -295,10 +416,17 @@ export function openModal({ title, body = '', footer = '', size = 'md', onClose,
   document.body.classList.add('has-modal');
   requestAnimationFrame(() => wrap.classList.add('in'));
   let closed = false;
-  const close = (result) => {
+  // 1.0.43 ปุ่มย้อนกลับ (มือถือ/เบราว์เซอร์) ปิดหน้าต่างนี้ — เดิมกลับไปหน้าก่อนแต่หน้าต่างยังค้างอยู่บนหน้าใหม่
+  const hid = `m${Date.now().toString(36)}${++modalSeq}`;
+  // 1.0.44 ถ้ากำลังถอยรายการของหน้าต่างที่เพิ่งปิด (ปิดแล้วเปิดใหม่ทันที) → รอให้ถอยเสร็จก่อน ไม่งั้นการถอยไปปิดหน้าต่างใหม่
+  const pushMine = () => { if (closed) return; try { history.pushState({ ...(history.state && typeof history.state === 'object' ? history.state : {}), ptModal: hid }, '', location.href); } catch { /* ignore */ } };
+  if (backPending) pendingPush.push(pushMine);
+  else try { history.pushState({ ...(history.state && typeof history.state === 'object' ? history.state : {}), ptModal: hid }, '', location.href); } catch { /* บางเบราว์เซอร์จำกัดจำนวน */ }
+  const close = (result, { fromPop = false } = {}) => {
     if (closed) return;
     closed = true;
     modalStack = modalStack.filter((m) => m !== api);
+    if (!fromPop) setTimeout(dropDeadEntries, 0);
     wrap.classList.remove('in');
     setTimeout(() => {
       wrap.remove();
@@ -309,7 +437,7 @@ export function openModal({ title, body = '', footer = '', size = 'md', onClose,
   };
   wrap.addEventListener('mousedown', (e) => { if (e.target === wrap && dismissable) close(); });
   wrap.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', () => close()));
-  const api = { el: wrap.querySelector('.modal'), close };
+  const api = { el: wrap.querySelector('.modal'), close, hid };
   modalStack.push(api);
   setTimeout(() => {
     const f = wrap.querySelector('[autofocus], input:not([type=hidden]):not([disabled]), select, textarea, .btn-primary');
@@ -317,10 +445,66 @@ export function openModal({ title, body = '', footer = '', size = 'md', onClose,
   }, 30);
   return api;
 }
+let modalSeq = 0;
+// 1.0.44 การถอยประวัติที่ระบบสั่งเอง (ไม่ใช่ผู้ใช้กดย้อนกลับ) — popstate ครั้งนั้นไม่ปิดหน้าต่าง
+let backPending = false;
+let pendingPush = [];
+let backTimer = 0;
+function flushPush() {
+  backPending = false;
+  clearTimeout(backTimer);
+  const q = pendingPush; pendingPush = [];
+  q.forEach((f) => f());
+}
+function selfBack() {
+  backPending = true;
+  clearTimeout(backTimer);
+  backTimer = setTimeout(flushPush, 600); // บางกรณีไม่มีรายการให้ถอย (popstate ไม่มา)
+  history.back();
+}
+/** ปิดหน้าต่างด้วยปุ่ม/Esc แล้ว — ถอยรายการประวัติของหน้าต่างที่ปิดไปแล้วออก (ไม่ให้กดย้อนกลับแล้ว "ไม่เกิดอะไร") */
+function dropDeadEntries() {
+  const sid = history.state && history.state.ptModal;
+  if (!sid) return;
+  const top = modalStack[modalStack.length - 1];
+  if (top && top.hid === sid) return;
+  if (backPending) return;
+  selfBack();
+}
+window.addEventListener('popstate', (e) => {
+  const sid = e.state && e.state.ptModal;
+  if (backPending) {
+    // การถอยที่ระบบสั่ง: ถ้ายังอยู่บนรายการของหน้าต่างที่ปิดแล้ว ถอยต่อ · ไม่งั้นใส่รายการของหน้าต่างที่เปิดระหว่างรอ
+    const live = sid && modalStack.some((m) => m.hid === sid);
+    if (sid && !live) { history.back(); return; }
+    flushPush();
+    return;
+  }
+  if (modalStack.length) {
+    // ย้อนกลับมาที่รายการของหน้าต่างใด → ปิดหน้าต่างที่เปิดทีหลังมันทั้งหมด (ไม่พบ = ปิดทั้งหมด)
+    const idx = sid ? modalStack.findIndex((m) => m.hid === sid) : -1;
+    for (let i = modalStack.length - 1; i > idx; i--) modalStack[i].close(undefined, { fromPop: true });
+    return;
+  }
+  if (sid) selfBack(); // รายการของหน้าต่างที่ปิดไปแล้ว — ข้ามไป
+});
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && modalStack.length) {
     e.preventDefault();
     modalStack[modalStack.length - 1].close();
+    return;
+  }
+  // 1.0.35 กด Tab วนอยู่ในหน้าต่างที่เปิดอยู่ (ไม่หลุดไปปุ่มของหน้าด้านหลัง)
+  if (e.key === 'Tab' && modalStack.length) {
+    const box = modalStack[modalStack.length - 1].el;
+    const list = [...box.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), iframe, [tabindex]:not([tabindex="-1"]), [contenteditable="true"]')]
+      .filter((x) => x.offsetParent !== null || x === document.activeElement);
+    if (!list.length) { e.preventDefault(); return; }
+    const first = list[0], last = list[list.length - 1];
+    const inside = box.contains(document.activeElement);
+    if (!inside) { e.preventDefault(); (e.shiftKey ? last : first).focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    else if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
   }
 });
 
@@ -445,16 +629,27 @@ export function fileBadge(rec) {
   return `<span class="fbadge fb-${kind}">${esc(kind === 'image' ? '' : ext || '?')}${kind === 'image' ? icon('image') : ''}</span>`;
 }
 
+// 1.0.44 สัญญาณหน้างานช้า: กดบันทึกแล้วนานเกิน 8 วินาที → บอกว่ายังส่งอยู่ (ไม่ให้กดซ้ำ/ปิดหน้า) · เกิน 30 วินาทีบอกอีกครั้ง
+const busyTimers = new WeakMap();
 export function setBusy(btn, busy, text) {
   if (!btn) return;
+  clearTimeout(busyTimers.get(btn));
   if (busy) {
     btn.dataset.label = btn.innerHTML;
     btn.disabled = true;
     btn.classList.add('is-busy');
+    btn.setAttribute('aria-busy', 'true');
     if (text) btn.innerHTML = `<span class="spin"></span>${esc(text)}`;
+    const slow = (ms, msg, next) => busyTimers.set(btn, setTimeout(() => {
+      if (!btn.isConnected || !btn.classList.contains('is-busy')) return;
+      toast(msg, 'info', 6000);
+      if (next) next();
+    }, ms));
+    slow(8000, 'สัญญาณช้า — ระบบยังส่งข้อมูลอยู่ ไม่ต้องกดซ้ำ', () => slow(22000, 'ยังส่งไม่เสร็จ — ถ้าสัญญาณหลุด ระบบจะแจ้งให้ลองใหม่ (ข้อมูลที่กรอกยังอยู่)'));
   } else {
     btn.disabled = false;
     btn.classList.remove('is-busy');
+    btn.removeAttribute('aria-busy');
     if (btn.dataset.label) btn.innerHTML = btn.dataset.label;
   }
 }
@@ -476,4 +671,65 @@ export function readAsBase64(file) {
     r.onerror = () => reject(r.error);
     r.readAsDataURL(file);
   });
+}
+
+/** 1.0.39 ส่งลิงก์ให้คนอื่น: มือถือเปิดเมนูแชร์ของเครื่อง (LINE/Teams/อีเมล) · คอมคัดลอกลิงก์ให้ — ผู้รับต้องเข้าสู่ระบบและมีสิทธิ์จึงจะเปิดได้ */
+export async function shareLink({ title = '', text = '', hash = location.hash } = {}) {
+  const url = `${location.origin}${location.pathname}${hash}`;
+  const coarse = window.matchMedia?.('(pointer: coarse)').matches;
+  if (coarse && navigator.share) {
+    try { await navigator.share({ title, text, url }); return 'shared'; } catch (e) { if (e?.name === 'AbortError') return 'cancel'; }
+  }
+  try { await navigator.clipboard.writeText(`${text ? `${text}\n` : ''}${url}`); toast('คัดลอกลิงก์แล้ว — วางใน LINE/Teams/อีเมลได้เลย (ผู้รับต้องมีสิทธิ์ในโครงการ)'); return 'copied'; } catch { toast(url, 'info', 10000); return 'shown'; }
+}
+
+/** 1.0.45 ส่งข้อความ (สรุปรายงาน) — มือถือเปิดเมนูแชร์ (LINE/Teams) · คอมคัดลอกไว้วาง */
+export async function shareText({ title = '', text = '' } = {}) {
+  const coarse = window.matchMedia?.('(pointer: coarse)').matches;
+  if (coarse && navigator.share) {
+    try { await navigator.share({ title, text }); return 'shared'; } catch (e) { if (e?.name === 'AbortError') return 'cancel'; }
+  }
+  try { await navigator.clipboard.writeText(text); toast('คัดลอกสรุปแล้ว — วางในกลุ่ม LINE/Teams ได้เลย'); return 'copied'; } catch { /* ไม่มีสิทธิ์คลิปบอร์ด */ }
+  // สุดท้าย: แสดงให้เลือกคัดลอกเอง
+  const m = openModal({ title: title || 'สรุป', size: 'sm', body: `<textarea class="share-ta" rows="12" readonly aria-label="ข้อความสรุป">${esc(text)}</textarea><p class="hint">เลือกข้อความทั้งหมดแล้วคัดลอก</p>`, footer: '<button class="btn" data-close>ปิด</button>' });
+  m.el.querySelector('textarea').select();
+  return 'shown';
+}
+
+/** 1.0.39 แจ้งข้อผิดพลาดใต้ช่องกรอก (แบบ Stripe/GOV.UK) แทนข้อความลอยที่หายไป — โฟกัสช่องนั้น โปรแกรมอ่านหน้าจออ่านข้อความ และล้างเองเมื่อเริ่มแก้ */
+export function fieldError(input, msg) {
+  if (!input) { toast(msg, 'bad'); return; }
+  const host = input.closest('.field') || input.parentElement;
+  host.querySelector(':scope > .f-err')?.remove();
+  const el = document.createElement('small');
+  el.className = 'f-err';
+  el.id = `ferr-${Math.random().toString(36).slice(2, 9)}`;
+  el.setAttribute('role', 'alert');
+  el.textContent = msg;
+  host.appendChild(el);
+  const before = input.getAttribute('aria-describedby') || '';
+  input.setAttribute('aria-invalid', 'true');
+  input.setAttribute('aria-describedby', `${before} ${el.id}`.trim());
+  input.focus();
+  const clear = () => {
+    el.remove();
+    input.removeAttribute('aria-invalid');
+    if (before) input.setAttribute('aria-describedby', before); else input.removeAttribute('aria-describedby');
+    input.removeEventListener('input', clear); input.removeEventListener('change', clear);
+  };
+  input.addEventListener('input', clear); input.addEventListener('change', clear);
+}
+
+/** 1.0.40 แสดงข้อมูลที่จำไว้ก่อน แล้วดึงของใหม่เบื้องหลัง (stale-while-revalidate) — วาดใหม่เมื่อมีคนอื่นแก้ และไม่มีหน้าต่างเปิดค้าง */
+export function revalidate(el, wasCached, load, redraw) {
+  if (!wasCached) return;
+  const sig = (xs) => (xs || []).map((x) => `${x.id}:${x.updatedAt}`).sort().join('|');
+  const busy = () => !!document.querySelector('.modal-wrap, .modal');
+  Promise.resolve().then(() => load()).then(([before, fresh]) => {
+    if (!el.isConnected || sig(before) === sig(fresh)) return;
+    // อย่ารบกวนคนที่กำลังกรอกในหน้าต่าง — รอให้ปิดก่อน (ไม่เกิน 2 นาที)
+    let n = 0;
+    const go = () => { if (!el.isConnected) return; if (busy() && n++ < 150) { setTimeout(go, 800); return; } if (!busy()) redraw(fresh); };
+    go();
+  }).catch(() => {});
 }

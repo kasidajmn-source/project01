@@ -5,7 +5,7 @@
 // ตรวจว่าตรงกันหรือไม่:             node tools/sync-rules.mjs --check
 import { readFileSync, writeFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const gsPath = join(root, 'backend/Code.gs');
@@ -49,8 +49,34 @@ function swSection(check) {
   return m[1] === want;
 }
 
+/** 1.0.35 ไฟล์ที่หน้าแรกต้องใช้ (import แบบคงที่จาก app.js) → <link rel="modulepreload"> ใน index.html
+ *  เบราว์เซอร์ดึงพร้อมกันตั้งแต่ต้น ไม่ต้องรอเปิดทีละชั้น (ลึก ~10 ชั้น) — เปิดครั้งแรกบนมือถือเร็วขึ้น */
+function bootModules() {
+  const base = join(root, 'assets/js');
+  const deps = (f) => {
+    const src = readFileSync(f, 'utf8');
+    return [...src.matchAll(/^\s*import\s+(?:[^'"]*?from\s+)?['"](\.[^'"]+)['"]/gm)].map((m) => join(dirname(f), m[1]));
+  };
+  const seen = new Set();
+  const walk = (f) => { if (seen.has(f)) return; seen.add(f); deps(f).forEach(walk); };
+  walk(join(base, 'app.js'));
+  seen.delete(join(base, 'app.js'));
+  return [...seen].map((f) => relative(root, f).split('\\').join('/')).sort((x, y) => x.localeCompare(y));
+}
+function preloadSection(check) {
+  const p = join(root, 'index.html');
+  const src = readFileSync(p, 'utf8');
+  const m = /( *)<!-- PRELOAD BEGIN[^>]*-->\n([\s\S]*?)\n *<!-- PRELOAD END -->/.exec(src);
+  if (!m) { console.error('ไม่พบ <!-- PRELOAD BEGIN --> / <!-- PRELOAD END --> ใน index.html'); process.exit(1); }
+  const ind = m[1];
+  const want = bootModules().map((f) => `${ind}<link rel="modulepreload" href="${f}">`).join('\n');
+  if (!check && m[2] !== want) writeFileSync(p, src.replace(m[0], `${ind}<!-- PRELOAD BEGIN (สร้างโดย tools/sync-rules.mjs) -->\n${want}\n${ind}<!-- PRELOAD END -->`));
+  return m[2] === want;
+}
+
 const check = process.argv.includes('--check');
 const swSame = swSection(check);
+const preSame = preloadSection(check);
 let gs = readFileSync(gsPath, 'utf8');
 const a = section(gs, 'RULES', rules, check);
 gs = a.gs;
@@ -60,6 +86,7 @@ const c = section(gs, 'SHEETIMG', sheetBlock(), check);
 gs = c.gs;
 if (check) {
   if (!swSame) { console.error('รายการไฟล์/เวอร์ชันใน sw.js ไม่ตรงกับไฟล์ของแอป — รัน node tools/sync-rules.mjs'); process.exit(1); }
+  if (!preSame) { console.error('รายการ modulepreload ใน index.html ไม่ตรงกับไฟล์ที่หน้าแรกใช้ — รัน node tools/sync-rules.mjs'); process.exit(1); }
   if (!c.same) { console.error('Code.gs ยังไม่ตรงกับ sheetimg.js — รัน node tools/sync-rules.mjs'); process.exit(1); }
   if (a.same && b.same) { console.log('Code.gs มีกฎและการคำนวณตรงกับ rules.js / calc.js · sw.js มีรายการไฟล์ครบ'); process.exit(0); }
   console.error(`Code.gs ยังไม่ตรงกับ ${[!a.same && 'rules.js', !b.same && 'calc.js'].filter(Boolean).join(' และ ')} — รัน node tools/sync-rules.mjs`);

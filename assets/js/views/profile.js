@@ -155,7 +155,7 @@ export function accountsSectionHTML() {
   return `<section class="panel" id="sys-accounts">
     <header class="panel-head"><h2>บัญชีผู้ใช้งาน</h2><span class="muted">ทุกบัญชีที่เข้าสู่ระบบแล้ว สมาชิกโครงการ และรายชื่อในค่ากลาง — ตั้งรูป/ตำแหน่งให้แต่ละคนได้</span></header>
     <div class="ac-tools"><label class="field field-inline ac-search"><span>${icon('search')}</span><input type="search" id="ac-q" placeholder="ค้นหาชื่อ อีเมล หรือโครงการ" aria-label="ค้นหาบัญชี"></label>
-      <label class="field field-inline"><span>แสดง</span><select id="ac-f"><option value="">ทั้งหมด</option><option value="nophoto">ยังไม่มีรูป</option><option value="internal">ภายใน (ไม่รวมผู้รับจ้าง)</option><option value="contractor">ผู้รับจ้าง</option><option value="never">ยังไม่เคยเข้าสู่ระบบ</option></select></label>
+      <label class="field field-inline"><span>แสดง</span><select id="ac-f"><option value="">ทั้งหมด</option><option value="nophoto">ยังไม่มีรูป</option><option value="internal">ภายใน (ไม่รวมผู้รับจ้าง)</option><option value="contractor">ผู้รับจ้าง</option><option value="never">ยังไม่เคยเข้าสู่ระบบ</option><option value="away">ไม่อยู่วันนี้</option></select></label>
       <span class="muted small" id="ac-n"></span></div>
     <div id="ac-list" class="ac-list"><p class="muted">กำลังโหลดรายชื่อบัญชี…</p></div>
     ${store.mode === 'gas' && !store.serverOutdated('1.0.29') ? `<div class="ac-sec"><h3>${icon('shield')}ไฟล์ของโครงการกับผู้รับจ้าง</h3>
@@ -168,12 +168,13 @@ export function bindAccounts(el) {
   const listEl = sec?.querySelector('#ac-list');
   if (!listEl) return;
   let all = [];
+  const awayNowOf = (a) => R.awayNow(a.away, store.thaiNow().date); // 1.0.44
   const isCon = (a) => a.projects.length && a.projects.every((x) => x.role === 'contractor');
   const draw = () => {
     const q = sec.querySelector('#ac-q').value.trim().toLowerCase();
     const f = sec.querySelector('#ac-f').value;
     const rows = all.filter((a) => (!q || [a.name, a.email, a.title, a.org, ...a.projects.map((x) => `${x.code} ${x.name}`)].join(' ').toLowerCase().includes(q))
-      && (!f || (f === 'nophoto' ? !a.v : f === 'internal' ? !isCon(a) : f === 'contractor' ? isCon(a) : f === 'never' ? !a.user : true)));
+      && (!f || (f === 'nophoto' ? !a.v : f === 'internal' ? !isCon(a) : f === 'contractor' ? isCon(a) : f === 'never' ? !a.user : f === 'away' ? !!awayNowOf(a) : true)));
     sec.querySelector('#ac-n').textContent = `${rows.length.toLocaleString('th-TH')} จาก ${all.length.toLocaleString('th-TH')} บัญชี · มีรูป ${all.filter((a) => a.v).length.toLocaleString('th-TH')}`;
     if (!rows.length) { listEl.innerHTML = '<p class="muted">ไม่พบบัญชีที่ตรงกับการค้นหา</p>'; return; }
     listEl.innerHTML = `<ul class="ac-rows">${rows.slice(0, 300).map((a) => {
@@ -181,7 +182,7 @@ export function bindAccounts(el) {
       const roleCount = {};
       ps.forEach((x) => { const l = x.role === 'helper' ? 'ผู้ช่วยงาน' : R.ROLES[x.role]?.label || x.role; roleCount[l] = (roleCount[l] || 0) + 1; });
       return `<li class="ac-row">${avatarHTML(a.email, a.name, 44)}
-        <div class="ac-who"><b>${esc(a.name || a.email)}</b><small>${esc(a.email)}</small>${a.title || a.org ? `<small>${esc([a.title, a.org].filter(Boolean).join(' · '))}</small>` : ''}</div>
+        <div class="ac-who"><b>${esc(a.name || a.email)}</b><small>${esc(a.email)}</small>${a.title || a.org ? `<small>${esc([a.title, a.org].filter(Boolean).join(' · '))}</small>` : ''}${awayNowOf(a) ? `<span class="away-chip">${icon('clock')}ไม่อยู่ถึง ${esc(fmt.date(a.away.until))}</span>` : ''}</div>
         <div class="ac-roles">${ROLE_TAGS(a).map(([l, c]) => `<span class="tag ${c}">${esc(l)}</span>`).join('')}
           ${ps.length ? `<span class="ac-proj" title="${esc(ps.map((x) => `${x.code || x.name} — ${x.role === 'helper' ? 'ผู้ช่วยงาน' : R.ROLES[x.role]?.label || x.role}`).join('\n'))}">${ps.length.toLocaleString('th-TH')} โครงการ · ${esc(Object.entries(roleCount).map(([l, n]) => `${l}${n > 1 ? ` ${n}` : ''}`).join(', '))}</span>` : (ROLE_TAGS(a).length ? '' : '<span class="muted small">ยังไม่มีบทบาท</span>')}</div>
         <div class="ac-login">${a.user ? `<small>เข้าสู่ระบบล่าสุด</small>${esc(a.lastLoginAt ? fmt.dateTime(a.lastLoginAt) : '–')}` : '<small class="muted">ยังไม่เคยเข้าสู่ระบบ</small>'}</div>

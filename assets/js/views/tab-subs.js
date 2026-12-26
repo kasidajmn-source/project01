@@ -1,15 +1,23 @@
 // แท็บเรื่องขออนุมัติ / แจ้งปัญหา: รายการเรื่อง, รายละเอียดและการพิจารณา, ส่งเรื่องใหม่, รายการเอกสารที่ต้องส่ง
 import { store } from '../store.js';
-import { esc, fmt, icon, emptyState, toast, confirmBox, setBusy, guard, debounce, fileBadge } from '../ui.js';
+import { esc, fmt, icon, emptyState, toast, confirmBox, setBusy, guard, debounce, fileBadge, formDraft, copyPageLink } from '../ui.js';
+import { advance } from '../autoadvance.js';
+import { attachQuickReplies, rememberReply } from '../quickreply.js';
 import { roleChip, personName, personLabel, subChip, ageBadge, dueText, mailNote } from './common.js';
 import { preview } from './tab-docs.js';
 import { todayISO } from '../calc.js';
 import { voteEditorHTML, bindVoteEditor, votePanelHTML, bindVotePanel } from './vote.js';
 import { openForm } from '../forms.js';
 import { libraryBox, bindLibraryBox } from './library.js';
+import { awayNoticeHTML, awayText } from '../away.js';
+import { acceptPanelHTML, fillAcceptPanel } from './accept.js'; // 1.0.46 ข้อมูลประกอบการตรวจรับ // 1.0.44 ผู้พิจารณาไม่อยู่
 
 const R = globalThis.PTRules;
 const st = { pid: null, q: '', cat: '', status: 'open', mine: false, reqEdit: null };
+// 1.0.37 มุมมองบอร์ด (แบบ Trello/Jira) — จำค่าไว้ในเครื่อง
+const VIEW_KEY = 'pt.subs.view';
+const getView = () => { try { return localStorage.getItem(VIEW_KEY) === 'board' ? 'board' : 'list'; } catch { return 'list'; } };
+const setView = (v) => { try { localStorage.setItem(VIEW_KEY, v); } catch { /* ไม่มีที่เก็บ */ } };
 const nowIso = () => new Date().toISOString();
 window.addEventListener('pt:discard', () => { st.reqEdit = null; });
 
@@ -73,6 +81,7 @@ function renderList(el, ctx) {
     mine: pending.filter((x) => x.mine).length,
   };
   const newBtn = canSubmit ? `<a class="btn btn-primary" href="#/p/${pid}/subs/new">${icon('plus')}ส่งเรื่องใหม่</a>` : '';
+  const view = getView();
 
   if (!all.length) {
     el.innerHTML = `<section class="panel">${emptyState({
@@ -97,16 +106,25 @@ function renderList(el, ctx) {
   <div class="toolbar">
     <label class="search">${icon('search')}<input type="search" placeholder="ค้นหาเลขที่ ชื่อเรื่อง ผู้ส่ง" value="${esc(st.q)}" id="s-q" aria-label="ค้นหาเรื่อง"></label>
     <select id="s-cat" aria-label="หมวดเรื่อง"><option value="">ทุกหมวด</option>${cats.map((c) => `<option ${st.cat === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
-    <select id="s-status" aria-label="สถานะ">
+    <select id="s-status" aria-label="สถานะ" ${view === 'board' ? 'hidden' : ''}>
       ${[['open', 'รอพิจารณา'], ['all', 'ทุกสถานะ'], ['approved', 'ผ่าน'], ['rejected', 'ไม่ผ่าน'], ['cancelled', 'ยกเลิก'], ['warn', 'สีเหลือง (ค้าง/เกินกำหนด)'], ['late', `สีแดง (ค้าง ${sla.late} วันขึ้นไป)`]]
     .map(([k, v]) => `<option value="${k}" ${st.status === k ? 'selected' : ''}>${v}</option>`).join('')}
     </select>
-    <div class="tb-actions">${newBtn}</div>
+    <div class="tb-actions"><div class="seg seg-sm sv-toggle" role="group" aria-label="มุมมอง">
+      <button type="button" class="${view === 'list' ? 'is-on' : ''}" aria-pressed="${view === 'list'}" data-view="list">${icon('list')}รายการ</button>
+      <button type="button" class="${view === 'board' ? 'is-on' : ''}" aria-pressed="${view === 'board'}" data-view="board">${icon('grid')}บอร์ด</button></div>${newBtn}</div>
   </div>
-  <section class="panel panel-flush"><ul class="sublist" id="s-list"></ul></section>
+  ${view === 'board' ? '<div class="sb-board" id="s-board"></div>' : '<section class="panel panel-flush"><ul class="sublist" id="s-list"></ul></section>'}
   <p class="hint legend-row"><span><i class="dot dot-ok"></i>ปกติ</span><span><i class="dot dot-warn"></i>ค้าง ${sla.warn} วันขึ้นไป หรือเกินกำหนดพิจารณาของขั้นนั้น</span><span><i class="dot dot-late"></i>ค้าง ${sla.late} วันขึ้นไป</span><span>นับจากวันที่ได้รับเรื่องในขั้นตอนปัจจุบัน</span></p>`;
 
+  const drawBoard = () => {
+    const q = st.q.trim().toLowerCase();
+    const list = all.filter(({ sub, mine }) => (!st.mine || mine) && (!st.cat || sub.category === st.cat)
+      && (!q || `${R.subNo(sub)} ${sub.title} ${sub.submittedByName} ${sub.submittedBy} ${sub.category}`.toLowerCase().includes(q)));
+    el.querySelector('#s-board').innerHTML = boardHTML(p, list);
+  };
   const draw = () => {
+    if (view === 'board') { drawBoard(); return; }
     const q = st.q.trim().toLowerCase();
     const list = all.filter(({ sub, sla: t, mine }) => {
       if (st.mine && !mine) return false;
@@ -128,11 +146,45 @@ function renderList(el, ctx) {
   el.querySelector('#s-q').addEventListener('input', debounce((e) => { st.q = e.target.value; draw(); }, 120));
   el.querySelector('#s-cat').addEventListener('change', (e) => { st.cat = e.target.value; draw(); });
   el.querySelector('#s-status').addEventListener('change', (e) => { st.status = e.target.value; st.mine = false; renderList(el, ctx); });
+  el.querySelectorAll('[data-view]').forEach((b) => b.addEventListener('click', () => { setView(b.dataset.view); renderList(el, ctx); el.querySelector(`[data-view="${b.dataset.view}"]`)?.focus(); }));
   el.querySelectorAll('[data-k]').forEach((b) => b.addEventListener('click', () => {
     const k = b.dataset.k;
     if (k === 'mine') { st.mine = !st.mine; st.status = 'open'; } else { st.mine = false; st.status = st.status === k && k !== 'open' ? 'open' : k; }
     renderList(el, ctx);
   }));
+}
+
+/**
+ * 1.0.37 บอร์ด: คอลัมน์ตามขั้นการพิจารณาของเรื่องที่รอพิจารณา (เรียงตามลำดับขั้น) → ไม่ผ่าน (รอผู้ส่งแก้) → ผ่าน
+ * เปลี่ยนสถานะด้วยการพิจารณาในหน้าเรื่องเท่านั้น (ต้องมีความเห็น) จึงไม่มีการลากการ์ด
+ */
+function boardHTML(p, list) {
+  const cols = new Map();
+  const col = (key, title, order, tone) => { if (!cols.has(key)) cols.set(key, { title, order, tone, items: [] }); return cols.get(key); };
+  for (const x of list) {
+    const s = x.sub;
+    if (s.status === 'pending') {
+      const i = s.currentStep || 0;
+      const label = s.steps?.[i]?.label || `ขั้นที่ ${i + 1}`;
+      col(`p:${label}`, label, i, 'warn').items.push(x);
+    } else if (s.status === 'rejected') col('rejected', 'ไม่ผ่าน · รอผู้ส่งแก้ไข', 100, 'bad').items.push(x);
+    else if (s.status === 'approved') col('approved', 'ผ่านแล้ว', 101, 'ok').items.push(x);
+  }
+  if (!cols.size) return `<p class="muted pad">ไม่พบเรื่องตามเงื่อนไขนี้</p>`;
+  const LIMIT = 30;
+  return [...cols.values()].sort((a, b) => a.order - b.order).map((c) => {
+    const items = c.items.sort((a, b) => (c.tone === 'warn' ? b.sla.age - a.sla.age : String(b.sub.closedAt || b.sub.updatedAt).localeCompare(String(a.sub.closedAt || a.sub.updatedAt))));
+    return `<section class="sb-col sb-${c.tone}" aria-label="${esc(c.title)} ${items.length} เรื่อง">
+      <h3><span>${esc(c.title)}</span><b class="num">${items.length}</b></h3>
+      <ul>${items.slice(0, LIMIT).map(({ sub, sla, mine }) => `<li><a class="sb-card tone-${sub.status === 'pending' ? sla.tone : 'done'}" href="#/p/${encodeURIComponent(p.id)}/subs/${encodeURIComponent(sub.id)}">
+        <span class="sb-top"><span class="num">${esc(R.subNo(sub))}</span>${sub.rev > 1 ? `<small>ครั้งที่ ${sub.rev}</small>` : ''}${mine ? '<span class="chip chip-me">รอคุณ</span>' : ''}</span>
+        <b>${esc(sub.title)}</b>
+        <span class="sb-meta"><span class="f-cat">${esc(sub.category)}</span><span>${esc(sub.submittedByName || personName(p, sub.submittedBy))}</span></span>
+        ${sub.status === 'pending' ? `<span class="sb-foot">${ageBadge(sla)}<small class="muted">${esc(R.currentApprovers(sub, p).map((e) => personName(p, e)).join(', '))}</small></span>` : `<small class="muted">${esc(R.thaiDateTime(sub.closedAt || sub.updatedAt))}</small>`}
+      </a></li>`).join('')}</ul>
+      ${items.length > LIMIT ? `<p class="muted sb-more">และอีก ${items.length - LIMIT} เรื่อง — ใช้มุมมองรายการเพื่อค้นหา</p>` : ''}
+    </section>`;
+  }).join('');
 }
 
 /** แถวของเรื่องหนึ่งเรื่อง (ใช้ในหน้าโครงการและหน้างานของฉัน) */
@@ -152,7 +204,7 @@ export function subRow(p, { sub, sla, mine }, { showProject = false } = {}) {
           ${sub.vote ? `<span class="vote-tag ${sub.vote.status === 'closed' ? 'is-done' : ''}">${icon('users')}${sub.vote.status === 'closed' ? `โหวตแล้ว: ${esc(R.optionLabel(sub.vote, sub.vote.result))}` : `กำลังโหวต ${R.tally(sub, p).total}/${R.tally(sub, p).eligible}`}</span>` : ''}</span>
       </span>
       <span class="sr-step">${pending
-        ? `<span>ขั้นที่ ${(sub.currentStep || 0) + 1}/${sub.steps.length} · ${esc(step?.label || '')}</span><small>${dueText(sla)}</small>${approvers.length ? `<small class="muted">ผู้พิจารณา: ${esc(approvers.map((e) => personName(p, e)).join(', '))}</small>` : ''}`
+        ? `<span>ขั้นที่ ${(sub.currentStep || 0) + 1}/${sub.steps.length} · ${esc(step?.label || '')}</span><small>${dueText(sla)}</small>${approvers.length ? `<small class="muted">ผู้พิจารณา: ${esc(approvers.map((e) => personName(p, e)).join(', '))}</small>` : ''}${approvers.some((e) => store.awayOf(e)) ? `<small class="away-chip">${icon('clock')}${esc(approvers.filter((e) => store.awayOf(e)).map((e) => `${store.personName(e) || personName(p, e)} ${awayText(store.awayOf(e))}`).join(', '))}</small>` : ''}`
         : `<span>${sub.status === 'approved' ? 'อนุมัติแล้ว' : sub.status === 'rejected' ? 'ตีกลับ' : 'ยกเลิกแล้ว'}</span><small>เมื่อ ${esc(R.thaiDateTime(sub.closedAt || sub.updatedAt))}</small>`}</span>
       <span class="sr-state">${mine ? '<span class="chip chip-me">รอคุณพิจารณา</span>' : ''}${pending ? ageBadge(sla) : ''}${subChip(sub.status)}</span>
     </a>
@@ -169,7 +221,7 @@ function fileList(p, ids, { compact = false } = {}) {
     <button type="button" class="att" data-file="${esc(f.id)}">${fileBadge(f)}<span><b>${esc(f.name)}</b><small>${f.size ? fmt.size(f.size) : ''}${f.uploadedBy ? ` · ${esc(f.uploadedBy)}` : ''}</small></span></button></li>`).join('')}</ul>`;
 }
 
-const ACT_ICON = { submit: 'send', resubmit: 'refresh', approve: 'check', reject: 'xcircle', comment: 'message', cancel: 'x', openVote: 'users', vote: 'check', closeVote: 'lock' };
+const ACT_ICON = { submit: 'send', resubmit: 'refresh', approve: 'check', reject: 'xcircle', comment: 'message', cancel: 'x', openVote: 'users', vote: 'check', closeVote: 'lock', nudge: 'bell' };
 
 function renderDetail(el, ctx, id) {
   const { p } = ctx;
@@ -219,7 +271,7 @@ function renderDetail(el, ctx, id) {
   <div class="sub-detail">
     <div class="sd-main">
       <section class="panel sd-head tone-${pending ? sla.tone : 'done'}">
-        <div class="sd-tags"><span class="sd-no num">${esc(R.subNo(sub))}</span>${subChip(sub.status)}${sub.rev > 1 ? `<span class="tag">ส่งครั้งที่ ${sub.rev}</span>` : ''}<span class="f-cat">${esc(sub.category)}</span>${pending ? ageBadge(sla) : ''}</div>
+        <div class="sd-tags"><span class="sd-no num">${esc(R.subNo(sub))}</span>${subChip(sub.status)}${sub.rev > 1 ? `<span class="tag">ส่งครั้งที่ ${sub.rev}</span>` : ''}<span class="f-cat">${esc(sub.category)}</span>${pending ? ageBadge(sla) : ''}<button type="button" class="sd-link" data-act="copy-link" title="คัดลอกลิงก์เรื่องนี้ ส่งให้สมาชิกโครงการ">${icon('copy')}<span>คัดลอกลิงก์</span></button></div>
         <h2>${esc(sub.title)}</h2>
         <dl class="sd-facts">
           <div><dt>ผู้ส่ง</dt><dd>${esc(sub.submittedByName || personName(p, sub.submittedBy))}<small>${esc(personLabel(p, sub.submittedBy) !== (sub.submittedByName || '') ? (R.ROLES[R.roleOf(p, sub.submittedBy)]?.label || sub.submittedBy) : sub.submittedBy)}</small></dd></div>
@@ -234,8 +286,8 @@ function renderDetail(el, ctx, id) {
       </section>
 
       ${sub.status === 'approved' && /ขยายเวลา|เปลี่ยนแปลงงาน/.test(sub.category || '') && store.can(p, 'editProject')
-        ? `<p class="notice">${icon('calendar')}<span><b>อนุมัติขยายเวลา/เปลี่ยนแปลงงานแล้ว</b> — ระบบไม่เปลี่ยนสัญญาให้เอง ปรับ <b>วันสิ้นสุดสัญญา</b> หรือ <b>มูลค่าสัญญา</b> ตามที่อนุมัติ เพื่อให้แผนงาน S-Curve และวันคงเหลือถูกต้อง
-          <a class="btn btn-sm" href="#/p/${pid}/settings">${icon('edit')}แก้ข้อมูลสัญญา</a></span></p>` : ''}
+        ? `<p class="notice">${icon('calendar')}<span><b>อนุมัติขยายเวลา/เปลี่ยนแปลงงานแล้ว</b> — ${store.chgSupported() ? 'บันทึกในทะเบียนแก้ไขสัญญา แล้วกด "ปรับสัญญาตามนี้" ระบบจะแก้ <b>วันสิ้นสุดสัญญา</b>/<b>มูลค่าสัญญา</b> ให้และเก็บค่าเดิมเป็นหลักฐาน' : 'ระบบไม่เปลี่ยนสัญญาให้เอง ปรับ <b>วันสิ้นสุดสัญญา</b> หรือ <b>มูลค่าสัญญา</b> ตามที่อนุมัติ เพื่อให้แผนงาน S-Curve และวันคงเหลือถูกต้อง'}
+          ${store.chgSupported() ? `<a class="btn btn-sm btn-primary" href="#/p/${pid}/changes/from-${encodeURIComponent(sub.id)}">${icon('plus')}บันทึกในทะเบียนแก้ไขสัญญา</a>` : ''}<a class="btn btn-sm" href="#/p/${pid}/settings">${icon('edit')}แก้ข้อมูลสัญญา</a></span></p>` : ''}
       <section class="panel">
         <header class="panel-head"><h2>ขั้นตอนการพิจารณา</h2><span class="ph-acts">${annexBtns(sub)}${/วัสดุ/.test(sub.category || '') ? `<button type="button" class="btn btn-sm" data-act="fm001" title="แบบ FM-001/QP-CMD-MS-005 รายละเอียดผลการตรวจวัสดุก่อสร้าง — กรอกข้อมูลโครงการและวัสดุให้แล้ว">${icon('print')}ผลการตรวจวัสดุ FM-001</button>` : ''}<button type="button" class="btn btn-sm" data-act="f01" title="หนังสือขออนุมัติ บันทึกการขออนุมัติ/ผลการตรวจสอบ และผลการพิจารณาทุกขั้น — กรอกเพิ่มบนเว็บแล้วบันทึก PDF ได้">${icon('print')}หนังสือขออนุมัติ PT-F01</button></span></header>
         <ol class="stepper">${sub.steps.map((x, i) => {
@@ -269,6 +321,7 @@ function renderDetail(el, ctx, id) {
     </div>
 
     <aside class="sd-side">
+      ${acceptPanelHTML(p, sub)}
       ${canDecide ? `
       <section class="panel act-panel act-decide" id="act-decide">
         <header class="panel-head"><h2>${icon('shield')}พิจารณาเรื่องนี้</h2></header>
@@ -303,13 +356,13 @@ function renderDetail(el, ctx, id) {
       ${canComment ? `
       <section class="panel act-panel">
         <header class="panel-head"><h2>${icon('message')}แสดงความเห็น / สอบถาม</h2></header>
-        <label class="field"><textarea id="c-comment" rows="3" placeholder="พิมพ์ข้อความ" aria-label="ความเห็น"></textarea></label>
+        <label class="field"><textarea id="c-comment" rows="3" placeholder="พิมพ์ข้อความ · พิมพ์ @ เพื่อกล่าวถึงสมาชิก" aria-label="ความเห็น"></textarea></label>
         ${dropHTML('c')}
         <div class="act-btns"><button class="btn" data-do="comment">${icon('send')}ส่งความเห็น</button></div>
       </section>` : ''}
       ${!canDecide && !canResubmit && !canComment && !R.canVote(sub, p, me) ? `<section class="panel"><p class="muted">${icon('eye')} คุณดูเรื่องนี้ได้อย่างเดียว</p></section>` : ''}
       ${R.canVote(sub, p, me) && !R.ballotOf(sub, me.email) ? `<button type="button" class="panel act-panel vote-cta" data-jump="#vote">${icon('users')}<span><b>รอคุณโหวตเลือกรูปแบบ</b><small>${esc(sub.vote.question)}</small></span></button>` : ''}
-      ${pending && !canDecide ? `<section class="panel"><p class="hint">${icon('mail')}ผู้พิจารณาขั้นนี้ได้รับแจ้งทางอีเมลแล้ว ผลการพิจารณาจะแจ้งให้ผู้เกี่ยวข้องทราบทางอีเมล</p></section>` : ''}
+      ${pending && !canDecide ? `<section class="panel">${awayNoticeHTML(R.currentApprovers(sub, p))}<p class="hint">${icon('mail')}ผู้พิจารณาขั้นนี้ได้รับแจ้งทางอีเมลแล้ว ผลการพิจารณาจะแจ้งให้ผู้เกี่ยวข้องทราบทางอีเมล</p>${nudgeHTML(sub, p, me)}</section>` : ''}
       ${canCancel ? `<button class="btn btn-ghost btn-danger-text" data-do="cancel">${icon('x')}ยกเลิกเรื่องนี้</button>` : ''}
     </aside>
   </div>
@@ -324,6 +377,7 @@ function renderDetail(el, ctx, id) {
     const f = store.data.files.find((x) => x.id === b.dataset.file);
     if (f) preview(f);
   }));
+  fillAcceptPanel(el, p, sub); // 1.0.46
   el.querySelector('[data-act="f01"]')?.addEventListener('click', () => openForm('sub', { p, sub }));
   el.querySelector('[data-act="fm001"]')?.addEventListener('click', () => openForm('material', { p, sub }));
   // 1.0.17 แบบผนวกท้ายสัญญาตามหมวด/ชื่อเรื่อง
@@ -332,6 +386,14 @@ function renderDetail(el, ctx, id) {
     openForm(k, k === 'pay' ? { p, inst: instOf(sub) } : { p });
   }));
   const drops = {};
+  // 1.0.38 พิมพ์ @ เพื่อกล่าวถึงสมาชิกในความเห็น
+  import('../mention.js').then((mn) => {
+    const list = R.members(p).filter((m) => m.email && R.norm(m.email) !== R.norm(store.me.email))
+      .map((m) => ({ email: m.email, name: m.name || R.memberName(p, m.email) || '', roleLabel: [R.ROLES[m.role]?.label || '', awayText(store.awayOf(m.email))].filter(Boolean).join(' · ') }));
+    ['#c-comment', '#d-comment'].forEach((sel) => mn.attachMentions(el.querySelector(sel), list));
+  }).catch(() => {});
+  attachQuickReplies(el.querySelector('#d-comment'), ['approve', 'reject']); // 1.0.41 ข้อความด่วน
+  attachQuickReplies(el.querySelector('#r-comment'), ['resubmit']); // 1.0.42 สิ่งที่แก้ไขก่อนส่งใหม่
   for (const k of ['d', 'r', 'c']) if (el.querySelector(`#${k}-drop`)) drops[k] = bindDrop(el, k);
   const readRf = bindSubForm(el, 'r');
   const ov = canOpenVote ? bindVoteEditor(el, 'ov') : null;
@@ -344,12 +406,14 @@ function renderDetail(el, ctx, id) {
       guard.dirty = false;
       const label = {
         approve: res.sub.status === 'approved' ? 'อนุมัติเรื่องแล้ว' : 'ผ่านและส่งต่อขั้นถัดไปแล้ว', reject: 'ตีกลับเรื่องแล้ว', resubmit: 'ส่งเรื่องใหม่แล้ว',
-        cancel: 'ยกเลิกเรื่องแล้ว', comment: 'ส่งความเห็นแล้ว', openVote: 'เปิดโหวตแล้ว',
+        cancel: 'ยกเลิกเรื่องแล้ว', comment: 'ส่งความเห็นแล้ว', openVote: 'เปิดโหวตแล้ว', nudge: 'ส่งเตือนผู้พิจารณาแล้ว',
         vote: res.event === 'voteClosed' ? `บันทึกการโหวตแล้ว — ได้ข้อยุติ: ${R.optionLabel(res.sub.vote, res.sub.vote.result)}` : res.event === 'voteTie' ? 'บันทึกการโหวตแล้ว — คะแนนเท่ากัน รอประธานกรรมการชี้ขาด' : 'บันทึกการโหวตแล้ว',
         closeVote: `ปิดโหวตแล้ว — ผล: ${R.optionLabel(res.sub.vote, res.sub.vote?.result)}`,
       }[action];
       toast(`${label}${mailNote(res.mail, store.mode)}`, res.mail?.error ? 'bad' : 'ok', 6000);
       ctx.rerender();
+      if (['approve', 'reject', 'vote', 'resubmit'].includes(action)) advance({ delay: 1200 }); // 1.0.41 เปิดจากงานของฉัน → กลับไปทำเรื่องถัดไป
+      return true;
     } catch (e) {
       toast(e.message, 'bad', 7000);
       setBusy(btn, false);
@@ -367,6 +431,7 @@ function renderDetail(el, ctx, id) {
     t.scrollIntoView({ behavior: 'smooth', block: 'start' });
     t.querySelector('textarea, input:not([type="file"]), button')?.focus({ preventScroll: true });
   }));
+  el.querySelector('.sd-link')?.addEventListener('click', () => copyPageLink(`#/p/${encodeURIComponent(p.id)}/subs/${encodeURIComponent(sub.id)}`, `เรื่อง ${R.subNo(sub)}`));
   el.querySelectorAll('[data-do]').forEach((btn) => btn.addEventListener('click', async () => {
     const action = btn.dataset.do;
     if (action === 'openVote') {
@@ -386,21 +451,40 @@ function renderDetail(el, ctx, id) {
           : `ตีกลับ ${esc(R.subNo(sub))} ให้ผู้ส่งแก้ไข เหตุผล: "${esc(comment)}"`,
         ok: action === 'approve' ? 'ยืนยันผ่าน' : 'ยืนยันไม่ผ่าน', danger: action === 'reject',
       }))) return;
-      run(btn, action, { comment }, drops.d.files);
+      run(btn, action, { comment }, drops.d.files).then((ok) => { if (ok) rememberReply(action, comment); });
     } else if (action === 'resubmit') {
       const title = el.querySelector('#r-title').value.trim();
       if (!title) { toast('กรุณาระบุชื่อเรื่อง', 'bad'); return; }
       const comment = el.querySelector('#r-comment').value.trim();
-      run(btn, 'resubmit', { comment, changes: { title, detail: el.querySelector('#r-detail').value, comment, form: readRf() } }, drops.r.files);
+      run(btn, 'resubmit', { comment, changes: { title, detail: el.querySelector('#r-detail').value, comment, form: readRf() } }, drops.r.files).then((ok) => { if (ok) rememberReply('resubmit', comment); });
     } else if (action === 'comment') {
       const comment = el.querySelector('#c-comment').value.trim();
       if (!comment && !drops.c.files.length) { toast('กรุณาพิมพ์ความเห็น', 'bad'); return; }
       run(btn, 'comment', { comment }, drops.c.files);
+    } else if (action === 'nudge') {
+      // 1.0.43 ส่งเตือนผู้พิจารณา (อีเมลถึงผู้พิจารณาขั้นนี้ · วันละครั้ง)
+      const names = R.currentApprovers(sub, p).map((e) => personName(p, e)).join(', ');
+      // 1.0.44 ผู้พิจารณาไม่อยู่ → บอกก่อนส่ง (อีเมลยังส่งถึงผู้พิจารณา — ติดต่อผู้แทนเองได้)
+      const awayL = R.currentApprovers(sub, p).filter((e) => store.awayOf(e)).map((e) => { const a = store.awayOf(e); return `${personName(p, e)} ${awayText(a)}${a.backup ? ` — ติดต่อแทน: ${store.personName(a.backup) || a.backup}` : ''}`; });
+      if (!(await confirmBox({ title: 'ส่งเตือนผู้พิจารณา', message: `${awayL.length ? `<span class="away-chip">${icon('clock')}${esc(awayL.join(' · '))}</span><br>` : ''}ส่งอีเมลเตือน <b>${esc(names)}</b> ว่า ${esc(R.subNo(sub))} รอพิจารณาอยู่?<br><small class="muted">ส่งเตือนได้วันละครั้ง</small>`, ok: 'ส่งเตือน' }))) return;
+      run(btn, 'nudge', { comment: '' }, []);
     } else if (action === 'cancel') {
       if (!(await confirmBox({ title: 'ยกเลิกเรื่อง', message: `ยกเลิก ${esc(R.subNo(sub))} ${esc(sub.title)}? ผู้พิจารณาจะได้รับแจ้งทางอีเมล`, ok: 'ยกเลิกเรื่อง', danger: true }))) return;
       run(btn, 'cancel', { comment: '' }, []);
     }
   }));
+}
+
+/** 1.0.43 ปุ่มส่งเตือนผู้พิจารณา / บอกว่าส่งได้อีกเมื่อไร */
+function nudgeHTML(sub, p, me) {
+  if (store.mode === 'gas' && store.serverOutdated('1.0.43')) return '';
+  const n = R.nudgeInfo(sub, p, me, new Date().toISOString());
+  const mine = R.norm(sub.submittedBy) === R.norm(me.email);
+  if (!n.can && !(mine || R.isOwner(p, me))) return '';
+  if (/เฉพาะ|เอง|ไม่ได้รอ/.test(n.why)) return '';
+  const last = n.last ? `<small class="muted">เตือนล่าสุด ${esc(fmt.dateTime(n.last))}</small>` : '';
+  if (n.can) return `<div class="nudge">${last}<button type="button" class="btn btn-sm" data-do="nudge">${icon('bell')}ส่งเตือนผู้พิจารณา</button></div>`;
+  return `<div class="nudge">${last}<small class="muted">${esc(n.why)}${n.next ? ` (${esc(fmt.dateTime(n.next))})` : ''}</small></div>`;
 }
 
 // ---------- 1.0.14 ข้อมูลหนังสือขออนุมัติ PT-F01: ตารางสิ่งที่เสนอ เอกสารแนบ ประเภทงาน (กรอกครั้งเดียว แบบฟอร์มดึงไปเอง) ----------
@@ -510,12 +594,18 @@ function renderNew(el, ctx) {
   const reqs = store.reqsOf(p.id).map((r) => ({ r, s: R.reqStatus(r, p, subs, today) }))
     .filter((x) => x.s.state !== 'approved' && x.s.state !== 'pending');
   const pre = reqs.find((x) => x.r.id === q.get('req'))?.r;
-  const preCat = pre?.category && wfs.some((c) => c.name === pre.category) ? pre.category : (q.get('cat') || wfs[0].name);
+  // 1.0.37 แจ้งเหตุ/อุบัติเหตุด่วน (?tpl=incident): ใช้หมวดแจ้งปัญหา + แบบฟอร์มรายละเอียดที่ต้องรายงาน
+  const incident = q.get('tpl') === 'incident';
+  const probCat = wfs.find((c) => /ปัญหา|อุปสรรค|เหตุ/.test(c.name))?.name;
+  const preCat = pre?.category && wfs.some((c) => c.name === pre.category) ? pre.category : (incident && probCat) || (q.get('cat') || wfs[0].name);
+  const nowTh = { date: store.thaiNow().date, time: new Date(Date.now() + 7 * 3600e3).toISOString().slice(11, 16) };
+  const incTitle = incident ? `แจ้งเหตุ: ` : '';
+  const incDetail = incident ? `วันเวลาที่เกิดเหตุ: ${fmt.dateLong(nowTh.date)} เวลา ${nowTh.time} น.\nสถานที่/จุดเกิดเหตุ: \nลักษณะเหตุการณ์ (อุบัติเหตุ / เกือบเกิดอุบัติเหตุ / ทรัพย์สินเสียหาย / อื่น ๆ): \nผู้บาดเจ็บ/ผู้เกี่ยวข้อง: \nการดำเนินการเบื้องต้น (ปฐมพยาบาล นำส่ง รพ. ปิดพื้นที่): \nความเสียหาย/ผลกระทบต่องาน: \nแนวทางป้องกันไม่ให้เกิดซ้ำ: ` : '';
 
   el.innerHTML = `
   <nav class="crumbs crumbs-in"><a href="#/p/${pid}/subs">${icon('chevL')}เรื่องทั้งหมด</a></nav>
   <form class="panel sub-form" id="nf" novalidate>
-    <header class="panel-head"><h2>${icon('send')}ส่งเรื่องขออนุมัติ / แจ้งปัญหา</h2><span class="muted">ในนาม ${esc(me.name || me.email)}</span></header>
+    <header class="panel-head"><h2>${incident ? `${icon('alert')}แจ้งเหตุ/อุบัติเหตุ (ด่วน)` : `${icon('send')}ส่งเรื่องขออนุมัติ / แจ้งปัญหา`}</h2><span class="muted">ในนาม ${esc(me.name || me.email)}</span></header>
     <div class="form-grid">
       <label class="field"><span>หมวดเรื่อง <em>*</em></span>
         <select name="category">${wfs.map((c) => `<option ${c.name === preCat ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>
@@ -524,8 +614,8 @@ function renderNew(el, ctx) {
         <small class="hint">เลือกเพื่อให้ระบบบันทึกว่าส่งเอกสารนี้แล้ว และนับว่าส่งตรงเวลาหรือล่าช้า</small></label>
       <div class="field span-2" id="nf-flow"></div>
       <div class="span-2" id="nf-lib"></div>
-      <label class="field span-2"><span>ชื่อเรื่อง <em>*</em></span><input name="title" value="${esc(pre?.title || '')}" placeholder="เช่น ขออนุมัติใช้เหล็กเส้น SD40 ยี่ห้อ ..." required maxlength="200"></label>
-      <label class="field span-2"><span>รายละเอียด</span><textarea name="detail" rows="5" placeholder="รายละเอียดของเรื่อง เหตุผล ผลกระทบต่องาน หรือสิ่งที่ต้องการให้พิจารณา"></textarea></label>
+      <label class="field span-2"><span>ชื่อเรื่อง <em>*</em></span><input name="title" value="${esc(pre?.title || incTitle)}" placeholder="เช่น ขออนุมัติใช้เหล็กเส้น SD40 ยี่ห้อ ..." required maxlength="200"></label>
+      <label class="field span-2"><span>รายละเอียด</span><textarea name="detail" rows="${incident ? 9 : 5}" placeholder="รายละเอียดของเรื่อง เหตุผล ผลกระทบต่องาน หรือสิ่งที่ต้องการให้พิจารณา">${esc(incDetail)}</textarea></label>
       <div class="span-2">${subFormHTML('n', null, /วัสดุ|แบบ|Shop/i.test(preCat))}</div>
       <div class="span-2">${dropHTML('n')}</div>
       <div class="field span-2 vote-toggle">
@@ -579,7 +669,10 @@ function renderNew(el, ctx) {
     if (r.category && wfs.some((c) => c.name === r.category)) { form.elements.category.value = r.category; flow(); }
   });
   flow();
-  el.querySelector('[data-act="cancel"]').addEventListener('click', () => { guard.dirty = false; });
+  // 1.0.34 ข้อความที่พิมพ์ค้างไว้ (เช่น ปิดหน้าเว็บก่อนส่ง) กู้คืนได้
+  const fd = formDraft(form, `sub:${p.id}`, { skip: q.get('req') ? ['requiredId'] : incident ? ['title', 'detail', 'category'] : [] });
+  if (fd.restored) guard.dirty = true;
+  el.querySelector('[data-act="cancel"]').addEventListener('click', () => { guard.dirty = false; fd.clear(); });
 
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -600,6 +693,7 @@ function renderNew(el, ctx) {
         ...(vote ? { vote } : {}), ...(readSf() ? { form: readSf() } : {}),
       }, files, (msg) => { btn.innerHTML = `<span class="spin"></span>${esc(msg)}`; });
       guard.dirty = false;
+      fd.clear();
       toast(`ส่งเรื่อง ${R.subNo(res.sub)} แล้ว${mailNote(res.mail, store.mode)}`, res.mail?.error ? 'bad' : 'ok', 6000);
       location.hash = `#/p/${pid}/subs/${encodeURIComponent(res.sub.id)}`;
     } catch (ex) { toast(ex.message, 'bad', 7000); setBusy(btn, false); }

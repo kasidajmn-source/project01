@@ -1,6 +1,7 @@
 import { esc, fmt, gauge, chip, daysText, icon } from '../ui.js';
 import { store, conf, saveConf } from '../store.js';
 import { buildDemo } from '../demo.js';
+import { isStarred } from '../stars.js';
 
 export function projectRow(p, a, { showType = false } = {}) {
   const sub = [p.code, p.contractor].filter(Boolean).map((s) => `<span>${esc(s)}</span>`).join('');
@@ -8,7 +9,7 @@ export function projectRow(p, a, { showType = false } = {}) {
   const role = store.legacy ? null : store.roleOf(p);
   return `<a class="prow" href="#/p/${encodeURIComponent(p.id)}">
     <div class="prow-id">
-      <span class="prow-name">${esc(p.name)}</span>
+      <span class="prow-name">${isStarred(p.id) ? `<span class="prow-star" title="ติดดาว">${icon('star')}<span class="sr-only">ติดดาว</span></span>` : ''}${esc(p.name)}</span>
       <span class="prow-sub">${showType && p.type ? `<span class="tag">${esc(p.type)}</span>` : ''}${sub}${role ? roleChip(role) : ''}${ps?.pending ? `<span class="age age-${ps.late ? 'late' : ps.warn ? 'warn' : 'ok'}" title="เรื่องขออนุมัติรอพิจารณา">${icon('send')}รอพิจารณา ${ps.pending}</span>` : ''}</span>
     </div>
     <div class="prow-prog">
@@ -43,7 +44,10 @@ export function roleChip(role, extra = '') {
 
 /** ชื่อของอีเมลในโครงการ (ถ้าไม่รู้จัก แสดงอีเมล) */
 export function personName(p, email) {
-  return R.memberName(p, email) || email || '';
+  const n = R.memberName(p, email);
+  // 1.0.44 สมาชิกที่ไม่ได้ใส่ชื่อในโครงการ → ใช้ชื่อบัญชี (เข้าสู่ระบบแล้ว) แทนอีเมล
+  if (n && n !== R.norm(email)) return n;
+  return store.personName?.(email) || n || email || '';
 }
 
 /** ชื่อพร้อมบทบาท เช่น "สมชาย (ผู้ควบคุมงาน)" */

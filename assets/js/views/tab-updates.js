@@ -3,7 +3,7 @@ import { store } from '../store.js';
 import {
   sortUpdates, cumulative, progressFromCum, planAt, weekNo, ratio, num, todayISO, METHODS, timeFraction, isAutoItem,
 } from '../calc.js';
-import { esc, fmt, icon, emptyState, toast, confirmBox, setBusy, guard } from '../ui.js';
+import { esc, fmt, icon, emptyState, toast, confirmBox, setBusy, guard, formDraft } from '../ui.js';
 import { deltaHTML, mailNote, personName } from './common.js';
 import { PHOTO_CATEGORY_HINT } from '../defaults.js';
 
@@ -305,7 +305,10 @@ function renderEditor(el, ctx, id) {
   drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('is-over'); addPhotos(e.dataTransfer.files); });
   drawThumbs();
 
-  el.querySelector('[data-act="cancel"]').addEventListener('click', () => { guard.dirty = false; ed.id = null; });
+  // 1.0.34 ผลการดำเนินงาน/ปัญหาที่พิมพ์ค้างไว้ กู้คืนได้ (ปริมาณงานรายรายการจำไว้ระหว่างเปิดหน้าเว็บอยู่แล้ว)
+  const fd = formDraft(form, `upd:${p.id}:${existing?.id || 'new'}`, { skip: ['date'] });
+  if (fd.restored) guard.dirty = true;
+  el.querySelector('[data-act="cancel"]').addEventListener('click', () => { guard.dirty = false; ed.id = null; fd.clear(); });
 
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -343,6 +346,7 @@ function renderEditor(el, ctx, id) {
         catch (ex) { failed++; toast(ex.message, 'bad', 6000); }
       }
       guard.dirty = false;
+      fd.clear();
       ed.id = null; ed.entries = {}; ed.photos = [];
       toast(failed ? `บันทึกแล้ว แต่อัปโหลดรูปไม่สำเร็จ ${failed} รูป` : `บันทึกความคืบหน้าแล้ว${mailNote(saved._mail, store.mode)}`, failed || saved._mail?.error ? 'bad' : 'ok', 5000);
       location.hash = `#/p/${pid}/overview`;

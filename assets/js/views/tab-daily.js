@@ -2,7 +2,10 @@
 // และส่งรายงานประจำวัน/ประจำสัปดาห์ทางอีเมล พิมพ์แบบฟอร์ม กฟผ. FM-002 (บันทึกการควบคุมงานประจำวัน) FM-001 (ผลการตรวจวัสดุ) และ PT-F03/F05/F06
 // 1.0.15: ผู้รับจ้างบันทึก Daily Report & Request (PT-F07) เอง · งานที่ทำกรอกตามหมวด/รายการ BOQ · บันทึกแล้วได้ไฟล์ PDF ในแท็บเอกสาร
 import { store } from '../store.js';
-import { esc, fmt, icon, emptyState, toast, confirmBox, setBusy, guard, menu } from '../ui.js';
+import { privateStore } from '../config.js';
+import { esc, fmt, icon, emptyState, toast, confirmBox, setBusy, guard, menu, openModal, fieldError, shareText } from '../ui.js';
+import { attachQuickReplies, rememberReply } from '../quickreply.js';
+import { advance } from '../autoadvance.js';
 import { mailNote, personName } from './common.js';
 import { openForm } from '../forms.js';
 import { signatureFromFile } from '../sigfile.js';
@@ -13,6 +16,7 @@ import { suggestions, learned, splitLine, joinLine, tradeLabel } from '../vocab.
 import { saveDailyPdf, savedSignature, rememberSignature, openDailyForm, dailyFormCtx, mountFormPreview, dailyDocStale } from '../daily-pdf.js';
 import '../annotate.js';
 import { dayOf, hasPlan } from '../calc.js';
+import { openIncident, canReportIncident, openIncidentPrint } from './incident.js'; // 1.0.46
 import { pending as outboxPending, queueDaily, drop as outboxDrop, flush as outboxFlush, flushing as outboxBusy } from '../outbox.js';
 import { isDeviceOffline, isOfflineError } from '../net.js';
 
@@ -31,11 +35,50 @@ const PDF_PREF = 'pt.dy.pdf';
 // 1.0.22 ร่างรายงานที่ยังไม่บันทึก (เก็บในเครื่องนี้ — กันข้อมูลหายเมื่อสลับแอปไปถ่ายรูปหรือเน็ตหลุด) · รูปไม่เก็บในร่าง
 const DRAFT_PREF = 'pt.dy.draft.';
 const draftKey = (pid, kind, id) => `${DRAFT_PREF}${pid}|${kind || 'sup'}|${id || 'new'}`;
-const readDraft = (k) => { try { const x = JSON.parse(localStorage.getItem(k) || 'null'); return x && x.data && x.at ? x : null; } catch { return null; } };
-const writeDraft = (k, data) => { try { localStorage.setItem(k, JSON.stringify({ at: new Date().toISOString(), data })); } catch { /* เต็ม/ปิด — ไม่เป็นไร */ } };
-const dropDraft = (k) => { try { localStorage.removeItem(k); } catch { /* ignore */ } };
+// 1.0.35 เครื่องที่ใช้ร่วมกับผู้อื่น: ร่างเก็บเฉพาะในแท็บนี้ (privateStore)
+const readDraft = (k) => { try { const x = JSON.parse(privateStore()?.getItem(k) || 'null'); return x && x.data && x.at ? x : null; } catch { return null; } };
+const writeDraft = (k, data) => { try { privateStore()?.setItem(k, JSON.stringify({ at: new Date().toISOString(), data })); } catch { /* เต็ม/ปิด — ไม่เป็นไร */ } };
+const dropDraft = (k) => { try { privateStore()?.removeItem(k); } catch { /* ignore */ } };
 const pdfPref = () => { try { return localStorage.getItem(PDF_PREF) !== '0'; } catch { return true; } };
 const setPdfPref = (on) => { try { localStorage.setItem(PDF_PREF, on ? '1' : '0'); } catch { /* ignore */ } };
+
+/** 1.0.37 ถามพิกัดหน้างาน: ตำแหน่งปัจจุบันของเครื่อง หรือพิกัด/ลิงก์ Google Maps · จำไว้กับโครงการได้ (ผู้แก้ข้อมูลโครงการ) */
+function askGeo(p, W) {
+  return new Promise((resolve) => {
+    let done = false;
+    const canSave = store.can(p, 'editProject');
+    const m = openModal({
+      title: 'พิกัดหน้างาน', size: 'sm',
+      onClose: () => { if (!done) resolve(null); },
+      body: `<p class="hint">ใช้ดึงสภาพอากาศของหน้างาน — ระบบส่งเฉพาะพิกัดและวันที่ไปที่ Open-Meteo (บริการข้อมูลอากาศฟรี)</p>
+        <button type="button" class="btn btn-block" data-act="here">${icon('pin')}ใช้ตำแหน่งปัจจุบันของเครื่อง (อยู่หน้างาน)</button>
+        <label class="field" style="margin-top:12px"><span>หรือพิกัด / ลิงก์ Google Maps</span><input name="geo" placeholder="เช่น 13.8072, 100.5579 หรือวางลิงก์ maps.google.com" autocomplete="off"></label>
+        ${canSave ? '<label class="check"><input type="checkbox" name="keep" checked>จำพิกัดนี้ไว้กับโครงการ (ครั้งหน้ากดปุ่มเดียว)</label>' : ''}
+        <div class="save-row"><button type="button" class="btn btn-primary" data-act="ok">${icon('check')}ใช้พิกัดนี้</button></div>`,
+    });
+    const inp = m.el.querySelector('[name="geo"]');
+    const finish = async (geo) => {
+      done = true;
+      if (canSave && m.el.querySelector('[name="keep"]')?.checked) {
+        try { await store.saveProject({ ...store.project(p.id), geo: `${geo.lat},${geo.lon}` }, { invite: false }); } catch (e) { toast(`จำพิกัดไม่สำเร็จ: ${e.message}`, 'bad'); }
+      }
+      m.close();
+      resolve(geo);
+    };
+    m.el.querySelector('[data-act="here"]').addEventListener('click', async (e) => {
+      setBusy(e.currentTarget, true, 'กำลังหาตำแหน่ง…');
+      try { const g = await W.hereGeo(); inp.value = `${g.lat}, ${g.lon}`; await finish(g); } catch (err) { toast(err.message, 'bad', 6000); setBusy(e.currentTarget, false); }
+    });
+    m.el.querySelector('[data-act="ok"]').addEventListener('click', () => {
+      const g = W.parseGeo(inp.value);
+      if (!g) { toast('ไม่พบพิกัดในข้อความ — ใส่เป็น "ละติจูด, ลองจิจูด" เช่น 13.8072, 100.5579', 'bad', 6000); inp.focus(); return; }
+      finish(g);
+    });
+  });
+}
+
+// 1.0.37 รายการตรวจความปลอดภัยประจำวัน (แนวคิดจาก Raken safety checklist) — กดแล้วเติมในช่องความปลอดภัย
+const SAFETY_CHECKS = ['ประชุมความปลอดภัยก่อนเริ่มงาน (Toolbox Talk)', 'สวมอุปกรณ์ป้องกันส่วนบุคคล (PPE) ครบ', 'นั่งร้าน/งานที่สูงมีราวกันตกและเข็มขัดนิรภัย', 'งานขุดมีป้องกันดินพังและป้ายเตือน', 'ระบบไฟฟ้าชั่วคราวมีเบรกเกอร์กันดูด', 'พื้นที่ทำงานสะอาด เป็นระเบียบ', 'ไม่มีอุบัติเหตุ'];
 
 /** ชนิดรายงาน: '' = ผู้ควบคุมงาน (FM-002) · contractor = ผู้รับจ้าง (PT-F07) */
 const KIND = {
@@ -45,7 +88,7 @@ const KIND = {
 const baseOf = (p, kind) => `#/p/${encodeURIComponent(p.id)}/daily${KIND[kind].path}`;
 
 const today = () => store.thaiNow().date;
-const weatherText = (d) => [R.WEATHER[d.weather?.am] && `เช้า${R.WEATHER[d.weather.am]}`, R.WEATHER[d.weather?.pm] && `บ่าย${R.WEATHER[d.weather.pm]}`, R.WEATHER[d.weather?.night] && `กลางคืน${R.WEATHER[d.weather.night]}`, d.weather?.pm25 !== '' && d.weather?.pm25 != null && `PM2.5 ${d.weather.pm25}`].filter(Boolean).join(' · ') || '–';
+const weatherText = (d) => [R.WEATHER[d.weather?.am] && `เช้า${R.WEATHER[d.weather.am]}`, R.WEATHER[d.weather?.pm] && `บ่าย${R.WEATHER[d.weather.pm]}`, R.WEATHER[d.weather?.night] && `กลางคืน${R.WEATHER[d.weather.night]}`, d.weather?.pm25 !== '' && d.weather?.pm25 != null && `PM2.5 ${d.weather.pm25}`, d.weather?.rain !== '' && d.weather?.rain != null && `ฝน ${d.weather.rain} มม.`].filter(Boolean).join(' · ') || '–';
 const linesOf = (t) => String(t || '').split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
 const qtyText = (q, u) => (q ? `${q}${u ? ` ${u}` : ''}` : '');
 const boqLabel = (it) => (it ? `${it.no ? `${it.no} ` : ''}${it.desc}` : '');
@@ -71,6 +114,8 @@ export function renderDaily(el, ctx, sub = '') {
   const [a, b] = parts;
   const canW = store.canWriteDaily(p, kind);
   if (a === 'new') { location.replace(`${baseOf(p, kind)}/${today()}/edit`); return; }
+  // 1.0.37 สถิติรายเดือน (#/p/<id>/daily[/c]/stats[/YYYY-MM])
+  if (a === 'stats') { import('./daily-stats.js').then((m) => { if (el.isConnected) m.renderDailyStats(el, ctx, kind, b, { kindTabs, baseOf, weatherText, K: KIND[kind] }); }); return; }
   if (/^\d{4}-\d{2}-\d{2}$/.test(a || '')) {
     const d = store.dailyAt(p.id, a, kind);
     if (b === 'edit' || !d) {
@@ -128,8 +173,10 @@ function renderList(el, ctx, kind) {
         { icon: 'calendar', label: 'รายงานประจำวัน (วันนี้)', attrs: 'data-mail="daily"' },
         { icon: 'list', label: 'รายงานประจำสัปดาห์', sub: 'S-Curve · แผนเทียบผลงาน · ปัญหาอุปสรรค · รูปถ่าย — ถึงคณะกรรมการตรวจรับ เจ้าของ และผู้ควบคุมงาน', attrs: 'data-mail="weekly"' },
       ] }) : ''}
+      ${list.length ? `<a class="btn" href="${base}/stats" title="คนงานรายวัน วันฝนตก/หยุดงาน ความครบถ้วน · ส่งออก Excel">${icon('chart')}สถิติรายเดือน</a>` : ''}
       ${kind === 'contractor' ? `<button class="btn" data-blank>${icon('print')}แบบฟอร์มเปล่า PT-F07</button>` : ''}
       ${kind === '' && store.canSeeWeekly(p.id) ? `<a class="btn" href="#/p/${encodeURIComponent(p.id)}/weekly/${t}" title="ดูทั้งฉบับแล้วพิมพ์/บันทึก PDF">${icon('print')}รายงานประจำสัปดาห์ (PDF)</a>` : ''}
+      ${canW && !outdated && canReportIncident(p) ? `<button type="button" class="btn btn-alarm dy-inc-btn" data-act="incident" title="เกิดเหตุแล้วแจ้งทันที — บันทึกลงรายงานวันนี้และแจ้งเจ้าของโครงการ">${icon('alert')}แจ้งเหตุ</button>` : ''}
       ${canW && !outdated ? `<a class="btn btn-primary" id="dy-today" href="${base}/${t}${todayRec ? '' : '/edit'}">${icon(todayRec ? 'eye' : 'plus')}${todayRec ? `${K.short}วันนี้` : `บันทึก${K.short}วันนี้`}</a>` : ''}
     </div>
   </div>
@@ -138,11 +185,11 @@ function renderList(el, ctx, kind) {
   <div class="dy-strip" role="list" aria-label="14 วันล่าสุด">${days.map((iso) => {
     const d = store.dailyAt(p.id, iso, kind);
     const c = seeC ? store.dailyAt(p.id, iso, 'contractor') : null;
-    const tone = d ? (d.stoppage?.stopped ? 'warn' : 'ok') : (inRange(iso) ? 'miss' : 'none');
+    const tone = d ? (R.INCIDENT_ALERT?.[d.incident] ? 'bad' : d.stoppage?.stopped || d.incident ? 'warn' : 'ok') : (inRange(iso) ? 'miss' : 'none');
     const dow = ['อา', 'จ', 'อ', 'พ', 'พฤ', 'ศ', 'ส'][new Date(`${iso}T00:00:00Z`).getUTCDay()];
     const href = d || canW ? `${base}/${iso}${d ? '' : '/edit'}` : '';
-    return `<${href ? `a href="${href}"` : 'span'} role="listitem" class="dy-day dy-${tone} ${iso === t ? 'is-today' : ''}${c ? ' has-c' : ''}" title="${esc(fmt.dateLong(iso))}${d ? ` — ${esc(weatherText(d))}, คนงาน ${R.manpowerTotal(d)} คน${d.stoppage?.stopped ? ', หยุดงาน' : ''}` : ' — ยังไม่ได้บันทึก'}${c ? ' · ผู้รับจ้างส่ง Daily Report แล้ว' : ''}">
-      <small>${dow}</small><b>${+iso.slice(8)}</b>${icon(d ? (d.stoppage?.stopped ? 'alert' : 'check') : 'x')}</${href ? 'a' : 'span'}>`;
+    return `<${href ? `a href="${href}"` : 'span'} role="listitem" class="dy-day dy-${tone} ${iso === t ? 'is-today' : ''}${c ? ' has-c' : ''}" title="${esc(fmt.dateLong(iso))}${d ? ` — ${esc(weatherText(d))}, คนงาน ${R.manpowerTotal(d)} คน${d.stoppage?.stopped ? ', หยุดงาน' : ''}${d.incident && R.INCIDENT[d.incident] ? `, ${R.INCIDENT[d.incident]}` : ''}` : ' — ยังไม่ได้บันทึก'}${c ? ' · ผู้รับจ้างส่ง Daily Report แล้ว' : ''}">
+      <small>${dow}</small><b>${+iso.slice(8)}</b>${icon(d ? (d.stoppage?.stopped || d.incident ? 'alert' : 'check') : 'x')}</${href ? 'a' : 'span'}>`;
   }).join('')}</div>
   <div class="dy-layout">
     <section class="panel panel-flush">
@@ -154,7 +201,7 @@ function renderList(el, ctx, kind) {
           <td class="nowrap"><a class="link" href="${base}/${d.date}"><b>${fmt.date(d.date)}</b></a><small class="dy-by" title="${esc(d.createdBy || '')}">${esc(shortName(d.createdBy))}</small></td>
           <td class="nowrap" data-l="อากาศ">${esc(weatherText(d))}</td>
           <td class="r num" data-l="คนงาน">${R.manpowerTotal(d)}</td>
-          <td class="c-note">${esc(String(d.work || '').replace(/\t/g, ' ').slice(0, 140))}${(d.files || []).length ? ` <span class="muted small">${icon('image')}${d.files.length}</span>` : ''}${store.dailyDocs(d).length ? ` <span class="muted small" title="มีไฟล์ PDF ในแท็บเอกสาร">${icon('file')}PDF</span>` : ''}</td>
+          <td class="c-note">${d.incident && R.INCIDENT[d.incident] ? `<span class="dy-inc-tag ${R.INCIDENT_ALERT[d.incident] ? 'is-bad' : 'is-warn'}">${icon('alert')}${esc(R.INCIDENT[d.incident])}</span> ` : ''}${esc(String(d.work || '').replace(/\t/g, ' ').slice(0, 140))}${(d.files || []).length ? ` <span class="muted small">${icon('image')}${d.files.length}</span>` : ''}${store.dailyDocs(d).length ? ` <span class="muted small" title="มีไฟล์ PDF ในแท็บเอกสาร">${icon('file')}PDF</span>` : ''}</td>
           ${kind === 'contractor'
             ? `<td class="c-note" data-l="ขอทำ">${esc(reqText(d).slice(0, 120)) || '<span class="muted">–</span>'}</td>`
             : `<td class="dy-stopc" data-l="หยุดงาน">${d.stoppage?.stopped ? `<span class="t-issue">${icon('alert')}${esc(`${d.stoppage.hours ? `${d.stoppage.hours} ชม. ` : ''}${d.stoppage.reason || ''}`)}</span>` : '<span class="muted">–</span>'}</td>`}
@@ -178,6 +225,7 @@ function renderList(el, ctx, kind) {
   if (kind === '') bindLibraryBox(el, forms);
   bindPendingBox(el);
   el.querySelector('[data-blank]')?.addEventListener('click', () => openDailyForm(p, 'cdaily', { day: t, mode: 'header' }));
+  el.querySelector('[data-act="incident"]')?.addEventListener('click', () => openIncident(p, { onDone: (saved) => { const to = saved ? `${baseOf(p, saved.kind || '')}/${saved.date}` : base; if (location.hash === to) window.dispatchEvent(new HashChangeEvent('hashchange')); else location.hash = to; } }));
   el.querySelectorAll('[data-print]').forEach((b) => b.addEventListener('click', () => {
     const d = list.find((x) => x.id === b.dataset.print);
     openDailyForm(p, K.form, { rec: d });
@@ -193,7 +241,7 @@ function pendingBox(p, kind) {
   return `<section class="panel dy-pending" id="dy-pending" aria-live="polite">
     <header class="panel-head"><h2>${icon('clock')}รอส่ง ${list.length} รายงาน</h2><span class="muted small">${isDeviceOffline() ? 'ยังไม่มีสัญญาณ — ระบบจะส่งให้เองเมื่อกลับมาออนไลน์' : busy ? 'กำลังส่ง…' : 'ส่งได้แล้ว'}</span></header>
     <ul class="dy-plist">${list.map((r) => `<li>
-      <span><b>${esc(fmt.dateLong(r.input.date))}</b> <small class="muted">บันทึกในเครื่องนี้ ${esc(fmt.dateTime(r.at))} · งาน ${(r.input.rows || []).length} รายการ · รูป ${r.files.length} รูป</small>
+      <span><b>${esc(fmt.dateLong(r.input.date))}</b>${r.opts?.alert && R.INCIDENT[r.opts.alert] ? ` <span class="dy-inc-tag is-bad">${icon('alert')}แจ้งเหตุ: ${esc(R.INCIDENT[r.opts.alert])}</span>` : r.input.incident && R.INCIDENT[r.input.incident] ? ` <span class="dy-inc-tag ${R.INCIDENT_ALERT[r.input.incident] ? 'is-bad' : 'is-warn'}">${icon('alert')}${esc(R.INCIDENT[r.input.incident])}</span>` : ''} <small class="muted">บันทึกในเครื่องนี้ ${esc(fmt.dateTime(r.at))} · งาน ${(r.input.rows || []).length} รายการ · รูป ${r.files.length} รูป${r.opts?.alert && R.INCIDENT_ALERT[r.opts.alert] ? ' · ส่งแล้วอีเมลแจ้งเหตุตามไป' : ''}</small>
         ${r.error ? `<small class="dy-perr">${icon('alert')}ส่งไม่สำเร็จ: ${esc(r.error)}</small>` : ''}</span>
       <span class="row-actions"><button type="button" class="btn btn-sm btn-primary" data-ob-send="${esc(r.id)}" ${isDeviceOffline() || busy ? 'disabled' : ''}>${icon('refresh')}ส่งตอนนี้</button>
         <button type="button" class="btn btn-sm btn-ghost" data-ob-drop="${esc(r.id)}">${icon('trash')}ทิ้ง</button></span></li>`).join('')}</ul>
@@ -266,8 +314,11 @@ function renderView(el, ctx, d, kind) {
     kind === '' && { act: 'cdaily', icon: 'print', label: 'Daily Report and Daily Request PT-F07' },
     kind === '' && d.materials && { act: 'mat', icon: 'print', label: 'ผลการตรวจวัสดุ FM-001' },
     kind === '' && d.instructions && { act: 'instr', icon: 'print', label: 'ใบสั่งการ PT-F06' },
+    kind === '' && d.instructions && store.punchSupported() && store.canPunchInspect(p.id) && { act: 'to-punch', icon: 'flag', label: 'สร้างรายการแก้ไขงานจากข้อสั่งการ' },
     kind === '' && globalThis.PTRules.canUseStaffForms(store.me, p) && { act: 'accel', icon: 'print', label: 'หนังสือแจ้งเร่งรัดงาน PT-F10' },
     kind === '' && store.canSendReport('daily', p.id) && { act: 'mail', icon: 'mail', label: 'ส่งรายงานนี้ทางอีเมล' },
+    canW && d.date === today() && canReportIncident(p) && { act: 'incident', icon: 'alert', label: 'แจ้งเหตุด้านความปลอดภัย' },
+    (d.incident || /^\[\d\d:\d\d น\.\]/m.test(d.safety || '')) && { act: 'inc-print', icon: 'print', label: 'พิมพ์รายงานเหตุการณ์ความปลอดภัย' },
     canW && { sep: true },
     canW && { act: 'pdf', icon: 'file', label: 'สร้างไฟล์ PDF เก็บในแท็บเอกสาร' },
     canW && { act: 'sign', icon: 'edit', label: 'เปิดแบบฟอร์มเพื่อลงชื่อ แล้วบันทึกเข้าเอกสาร' },
@@ -281,14 +332,16 @@ function renderView(el, ctx, d, kind) {
       ${prevD ? `<a class="btn btn-sm" href="${base}/${prevD.date}" title="วันก่อนหน้า">${icon('chevL')}${fmt.date(prevD.date)}</a>` : ''}
       ${nextD ? `<a class="btn btn-sm" href="${base}/${nextD.date}" title="วันถัดไป">${fmt.date(nextD.date)}${icon('chevR')}</a>` : ''}
       ${menu({ items })}
+      <button type="button" class="btn btn-sm" data-act="share-text" title="สรุปเป็นข้อความ ส่งในกลุ่ม LINE/Teams">${icon('share')}ส่งสรุป</button>
       ${canW ? `<a class="btn btn-primary" href="${base}/${d.date}/edit">${icon('edit')}แก้ไข</a>` : ''}
     </div>
   </div>
   <section class="panel dy-view">
-    <header class="dy-vh"><h2>${esc(kind === 'contractor' ? 'Daily Report & Request' : 'รายงานประจำวัน')}ที่ ${esc(fmt.dateLong(d.date))}</h2>
+    <header class="dy-vh"><h2>${esc(kind === 'contractor' ? 'Daily Report & Request ' : 'รายงานประจำวัน')}ที่ ${esc(fmt.dateLong(d.date))}</h2>
       <span class="muted small">บันทึกโดย ${esc(d.createdBy || d.createdByEmail)} · ${esc(fmt.dateTime(d.updatedAt || d.createdAt))}</span></header>
     ${other ? `<p class="notice dy-other">${icon(KIND[R.dailyKind(other)].ic)}<span>${kind === '' ? 'ผู้รับจ้างส่ง Daily Report & Request ของวันนี้แล้ว' : 'มีรายงานของผู้ควบคุมงานวันนี้แล้ว'} — <a class="link" href="${baseOf(p, R.dailyKind(other))}/${other.date}">เปิดดู</a></span></p>`
       : (kind === 'contractor' && store.canWriteDaily(p, '') && !store.isContractorOf(p) ? `<p class="notice dy-other">${icon('clipboard')}<span>ยังไม่มีรายงานของผู้ควบคุมงานวันนี้ — <a class="link" href="${baseOf(p, '')}/${d.date}/edit?from=c">บันทึกโดยดึงข้อมูลจากรายงานนี้</a></span></p>` : '')}
+    ${(d.request || []).length && store.dailyReqOn ? reqBlock(p, d) : ''}
     <div class="seg seg-sm dy-vmode" role="group" aria-label="มุมมองรายงาน">
       <button type="button" data-vmode="form" aria-pressed="${vm === 'form'}">${icon('file')}แบบฟอร์ม ${esc(K.code)}</button>
       <button type="button" data-vmode="data" aria-pressed="${vm === 'data'}">${icon('list')}ข้อมูลรายงาน</button>
@@ -311,10 +364,11 @@ function renderView(el, ctx, d, kind) {
     }))}` : ''}
     ${work.length ? `<h3 class="dy-h">งานที่ดำเนินการ</h3>${table(['รายละเอียดของงาน', 'ปริมาณงาน'], work.map(([w, q, u]) => `<tr><td>${esc(w)}</td><td class="r num">${esc(qtyText(q, u))}</td></tr>`))}` : ''}
     ${boqRows.length ? `<h3 class="dy-h">ปริมาณงานตาม BOQ <small class="muted">บันทึกเป็นความคืบหน้าของวันนี้แล้ว</small></h3>${table(['รายการ BOQ', 'ปริมาณ'], boqRows.map(([it, q]) => `<tr><td>${esc(boqLabel(it))}</td><td class="r num">${esc(`${(+q).toLocaleString('th-TH', { maximumFractionDigits: 2 })} ${it.unit || ''}`)}</td></tr>`))}` : ''}
-    ${(d.request || []).length ? `<h3 class="dy-h">งานที่ขอทำวันถัดไป (Daily Request)</h3>${table(['รายละเอียดของงาน', 'ปริมาณ', 'ช่าง/คนงาน'], d.request.map((r) => `<tr><td>${esc(r.work)}</td><td class="r num">${esc(qtyText(r.qty, r.unit))}</td><td class="r num">${esc(r.men ?? '')}</td></tr>`))}` : ''}
+    ${(d.request || []).length ? `<h3 class="dy-h">งานที่ขอทำวันถัดไป (Daily Request)</h3>${reqBlock(p, d, false, true)}` : ''}
     ${mats.length ? `<h3 class="dy-h">วัสดุเข้าหน่วยงาน</h3>${table(['ชนิด', 'ปริมาณ'], mats.map(([w, q, u]) => `<tr><td>${esc(w)}</td><td class="r num">${esc(qtyText(q, u))}</td></tr>`))}` : ''}
+    ${d.incident && globalThis.PTRules.INCIDENT[d.incident] ? `<p class="notice ${globalThis.PTRules.INCIDENT_ALERT[d.incident] ? 'notice-bad' : 'notice-warn'} dy-incident">${icon('alert')}<span>เหตุด้านความปลอดภัย: <b>${esc(globalThis.PTRules.INCIDENT[d.incident])}</b></span></p>` : ''}
     ${[['ปัญหาและอุปสรรค', d.problems], ['การแก้ไข', d.solutions], ['ความปลอดภัย/อุบัติเหตุ', d.safety], ['ข้อสั่งการ/ข้อแนะนำต่อผู้รับจ้าง', d.instructions]]
-    .filter(([, v]) => v).map(([k, v]) => `<h3 class="dy-h">${esc(k)}</h3><div class="dy-text">${esc(v)}</div>`).join('')}
+    .filter(([, v]) => v).map(([k, v]) => `<h3 class="dy-h">${esc(k)}</h3><div class="dy-text">${esc(v)}</div>${v === d.instructions && kind === '' && store.punchSupported() && store.canPunchInspect(p.id) ? `<p class="dy-topunch"><button type="button" class="btn btn-sm" data-act="to-punch">${icon('flag')}สร้างเป็นรายการแก้ไขงาน</button> <small class="muted">ติดตามจนผู้รับจ้างแก้เสร็จ</small></p>` : ''}`).join('')}
     ${files.length ? `<h3 class="dy-h">ภาพประกอบ (${files.length})</h3><div class="dy-figs">${files.map((f, i) => `<figure><button class="fthumb" data-f="${esc(f.id)}" title="${esc(f.name)}"><img alt="" data-thumb="${esc(f.id)}"></button><figcaption><b>รูปที่ ${i + 1}</b> ${esc(d.captions?.[f.id] || '')}</figcaption></figure>`).join('')}</div>` : ''}
     </div>
     <h3 class="dy-h">ไฟล์รายงาน (PDF) <small class="muted">เก็บในแท็บเอกสาร หมวด ${esc(R.DAILY_DOC_CATEGORY)}</small></h3>
@@ -339,16 +393,37 @@ function renderView(el, ctx, d, kind) {
   el.querySelector('[data-act="pv-open"]').addEventListener('click', () => openDailyForm(p, K.form, { rec: d }));
   el.querySelector('[data-act="print"]').addEventListener('click', () => openDailyForm(p, K.form, { rec: d }));
   el.querySelector('[data-act="instr"]')?.addEventListener('click', () => openForm('instruction', { p, daily: d }));
+  // 1.0.38 ข้อสั่งการ → รายการแก้ไขงาน (บรรทัดแรกเป็นชื่อรายการ ทั้งหมดเป็นรายละเอียด)
+  el.querySelectorAll('[data-act="to-punch"]').forEach((tp) => tp.addEventListener('click', () => {
+    const lines = String(d.instructions || '').split('\n').map((x) => x.replace(/^[\s\d.)\-•✓]+/, '').trim()).filter(Boolean);
+    try { sessionStorage.setItem('pt.punch.prefill', JSON.stringify({ title: (lines[0] || '').slice(0, 200), note: `ข้อสั่งการในรายงานประจำวันที่ ${fmt.date(d.date)}:\n${d.instructions}`.slice(0, 2000) })); } catch { /* ไม่มีที่เก็บ */ }
+    location.hash = `#/p/${encodeURIComponent(p.id)}/punch/new`;
+  }));
   el.querySelector('[data-act="accel"]')?.addEventListener('click', () => openForm('accel', { p, date: d.date }));
   el.querySelector('[data-act="cdaily"]')?.addEventListener('click', () => {
     // มี Daily Report ของผู้รับจ้าง = ฉบับของโครงการ · ยังไม่มี = สำเนาจากรายงานนี้ (ใช้ภายนอก)
     const c = store.dailyAt(p.id, d.date, 'contractor');
     openDailyForm(p, 'cdaily', c ? { rec: c } : { rec: d, mode: 'copy' });
   });
+  wireReqAck(el, ctx, d);
   el.querySelector('[data-act="mat"]')?.addEventListener('click', () => openForm('material', { p, date: d.date }));
+  el.querySelector('[data-act="incident"]')?.addEventListener('click', () => openIncident(p, { onDone: () => { if (el.isConnected) window.dispatchEvent(new HashChangeEvent('hashchange')); } }));
+  el.querySelector('[data-act="inc-print"]')?.addEventListener('click', () => openIncidentPrint(p, d));
   el.querySelector('[data-act="mail"]')?.addEventListener('click', () => openReportDialog('daily', { projectId: p.id, date: d.date }));
   el.querySelector('[data-act="sign"]')?.addEventListener('click', () => openDailyForm(p, K.form, { rec: d }));
   el.querySelector('[data-act="pdf"]')?.addEventListener('click', () => makePdf(p, d, { sign: savedSignature() }));
+  // 1.0.45 สรุปเป็นข้อความสำหรับกลุ่ม LINE/Teams
+  el.querySelector('[data-act="share-text"]')?.addEventListener('click', () => {
+    const R = globalThis.PTRules;
+    const ack = store.dailyReqOn ? R.dailyReqState(d) : '';
+    const text = globalThis.PTRules.dailyText(d, p, {
+      dateText: fmt.dateLong(d.date),
+      boqName: (id) => { const it = byId(id); return it ? it.desc : ''; },
+      url: `${location.origin}${location.pathname}${base}/${d.date}`,
+      ackText: ack ? R.DAILY_REQ_STATE[ack] || '' : '',
+    });
+    shareText({ title: `${kind === 'contractor' ? 'Daily Report' : 'รายงานประจำวัน'} ${fmt.date(d.date)}`, text });
+  });
   el.querySelector('[data-act="pdf2"]')?.addEventListener('click', () => makePdf(p, d, { sign: savedSignature() }));
   el.querySelectorAll('[data-f]').forEach((b) => b.addEventListener('click', () => preview(files.find((f) => f.id === b.dataset.f))));
   el.querySelectorAll('[data-doc]').forEach((b) => b.addEventListener('click', () => preview(docs.find((f) => f.id === b.dataset.doc))));
@@ -356,6 +431,61 @@ function renderView(el, ctx, d, kind) {
   el.querySelector('[data-act="del"]')?.addEventListener('click', async () => {
     if (!(await confirmBox({ title: `ลบ${K.short}`, message: `ลบรายงานวันที่ ${esc(fmt.dateLong(d.date))}?${linked ? ' ปริมาณงานตาม BOQ ที่บันทึกพร้อมรายงานนี้จะถูกลบด้วย' : ''} (รูปถ่ายและไฟล์ PDF ยังอยู่ในแท็บเอกสาร)`, ok: 'ลบ', danger: true }))) return;
     try { await store.deleteDaily(d.id); toast('ลบรายงานแล้ว'); location.hash = base; } catch (ex) { toast(ex.message, 'bad'); }
+  });
+}
+
+/** 1.0.42 คำขอทำงานวันถัดไป: ตาราง + ผลอนุญาต · ผู้ควบคุมงาน/เจ้าของโครงการติ๊กอนุญาตทีละรายการแล้วกดอนุญาต (ผู้รับจ้างได้อีเมล) */
+function reqBlock(p, d, editing = false, plain = false) {
+  const st = R.dailyReqState(d);
+  const a = st !== 'wait' ? d.reqAck : null;
+  const on = store.dailyReqOn;
+  const canAck = on && R.canAckDailyReq(p, store.me);
+  const form = !plain && canAck && (st === 'wait' || editing);
+  const head = [...(form ? ['อนุญาต'] : []), 'รายละเอียดของงาน', 'ปริมาณ', 'ช่าง/คนงาน'];
+  const mark = (i) => (a && !form ? (a.rows[i] ? `<span class="dq-ok" title="อนุญาต">${icon('check')}</span>` : `<span class="dq-no" title="ไม่อนุญาต">${icon('x')}</span>`) : '');
+  const trs = d.request.map((r, i) => `<tr${a && !form && !a.rows[i] ? ' class="dq-row-no"' : ''}>${form ? `<td><label class="check"><input type="checkbox" data-dq="${i}" ${!a || a.rows[i] ? 'checked' : ''} aria-label="อนุญาต ${esc(r.work)}"></label></td>` : ''}<td>${mark(i)}${esc(r.work)}</td><td class="r num">${esc(qtyText(r.qty, r.unit))}</td><td class="r num">${esc(r.men ?? '')}</td></tr>`).join('');
+  const tbl = `<div class="table-wrap"><table class="hist dy-tbl"><thead><tr>${head.map((h, i) => `<th${i && i === head.length - 1 ? ' class="r"' : ''}>${esc(h)}</th>`).join('')}</tr></thead><tbody>${trs}</tbody></table></div>`;
+  if (!on || plain) return tbl;
+  const status = `<div class="dq-status"><span class="chip dq-st dq-${st}">${esc(R.DAILY_REQ_STATE[st])}</span>${a ? `<span class="muted">โดย ${esc(a.by)} · ${esc(fmt.dateTime(a.at))}</span>` : ''}${canAck && a && !editing ? `<button type="button" class="btn btn-sm btn-ghost" data-dq-edit>${icon('edit')}แก้ผล</button>` : ''}${!canAck && st === 'wait' ? '<span class="muted">รอผู้ควบคุมงานพิจารณา — ผู้รับจ้างได้ผลทางอีเมล</span>' : ''}</div>`;
+  const stale = st === 'wait' && d.reqAck ? `<p class="muted dq-stale">${icon('info')}ผู้รับจ้างแก้คำขอหลังพิจารณาแล้ว — ต้องพิจารณาใหม่</p>` : '';
+  const note = a && a.note && !form ? `<p class="dq-note">${esc(a.note)}</p>` : '';
+  const ackForm = form ? `<div class="dq-form">
+      <label class="field"><span>หมายเหตุถึงผู้รับจ้าง <small class="muted">(ต้องใส่ถ้าไม่อนุญาตบางรายการ)</small></span><textarea rows="2" maxlength="500" data-dq-note placeholder="เช่น ให้ประสานผู้ควบคุมงานก่อนเริ่มเท">${esc(a?.note || '')}</textarea></label>
+      <div class="dq-acts"><button type="button" class="btn btn-primary" data-dq-go>${icon('check')}<span>อนุญาตทั้งหมด</span></button>${editing ? '<button type="button" class="btn" data-dq-cancel>ยกเลิก</button>' : ''}</div>
+    </div>` : '';
+  // อยู่เหนือปุ่มสลับมุมมอง (เห็นทั้งมุมมองแบบฟอร์มและข้อมูล) — ตารางเต็มอยู่ในมุมมองข้อมูลรายงาน
+  return `<div class="dq" data-dq-box><h3 class="dy-h">คำขอทำงานวันถัดไป (Daily Request)</h3>${status}${stale}${note}${form ? tbl : ''}${ackForm}</div>`;
+}
+function wireReqAck(el, ctx, d) {
+  const box = el.querySelector('[data-dq-box]');
+  if (!box) return;
+  const redraw = (editing) => { box.outerHTML = reqBlock(ctx.p, d, editing); wireReqAck(el, ctx, d); };
+  box.querySelector('[data-dq-edit]')?.addEventListener('click', () => { redraw(true); el.querySelector('[data-dq-box] input[data-dq]')?.focus(); });
+  box.querySelector('[data-dq-cancel]')?.addEventListener('click', () => redraw(false));
+  const go = box.querySelector('[data-dq-go]');
+  if (!go) return;
+  const ta = box.querySelector('[data-dq-note]');
+  attachQuickReplies(ta, ['dreq', 'dreqno']);
+  const list = () => [...box.querySelectorAll('input[data-dq]')];
+  const label = () => {
+    const n = list().filter((x) => x.checked).length, all = list().length;
+    go.querySelector('span').textContent = n === all ? 'อนุญาตทั้งหมด' : n ? `อนุญาต ${n} จาก ${all} รายการ` : 'ไม่อนุญาต';
+    go.classList.toggle('btn-danger', !n);
+  };
+  box.addEventListener('change', (e) => { if (e.target.matches('input[data-dq]')) label(); });
+  label();
+  go.addEventListener('click', async () => {
+    const rows = list().map((x) => x.checked);
+    const note = ta.value.trim();
+    if (rows.some((x) => !x) && !note) { fieldError(ta, 'ใส่เหตุผลที่ไม่อนุญาตให้ผู้รับจ้าง'); return; }
+    setBusy(go, true, 'กำลังบันทึก…');
+    try {
+      const saved = await store.dailyReqAck(d.id, { rows, note });
+      rememberReply(rows.every(Boolean) ? 'dreq' : 'dreqno', note);
+      toast(`${R.DAILY_REQ_STATE[R.dailyReqState(saved)]}${mailNote(saved._mail, store.mode)}`, saved._mail?.error ? 'bad' : 'ok', 5000);
+      Object.assign(d, saved);
+      if (!advance()) renderView(el, ctx, d, 'contractor');
+    } catch (ex) { toast(ex.message || 'บันทึกไม่สำเร็จ', 'bad', 6000); setBusy(go, false); }
   });
 }
 
@@ -549,7 +679,7 @@ function renderEditor(el, ctx, date, existing, kind, prefill = null) {
   const draft = !prefill ? readDraft(dKey) : null;
   const draftOk = draft && (!existing || String(draft.at) > String(existing.updatedAt || existing.createdAt || ''));
   // ส่วน "บันทึกเพิ่มเติม" เปิดเองเมื่อมีข้อมูล
-  const hasMore = !!(d.weather?.night || (d.weather?.pm25 !== '' && d.weather?.pm25 != null) || linesOf(d.materials).length || d.stoppage?.stopped || d.safety || d.instructions);
+  const hasMore = !!(d.weather?.night || (d.weather?.pm25 !== '' && d.weather?.pm25 != null) || (d.weather?.rain !== '' && d.weather?.rain != null) || linesOf(d.materials).length || d.stoppage?.stopped || d.safety || d.instructions || d.incident);
   const wxSeg = (name) => `<div class="seg seg-sm dy-wx" role="radiogroup" aria-label="${name === 'am' ? 'อากาศช่วงเช้า' : 'อากาศช่วงบ่าย'}">${W.map(([k, l]) => `<label><input type="radio" name="${name}" value="${k}" ${d.weather?.[name] === k ? 'checked' : ''}>${esc(l)}</label>`).join('')}</div>`;
   el.innerHTML = `${kindTabs(p, kind)}
   <form class="panel upd dy-form" id="dyf" novalidate data-kind="${kind || 'sup'}">
@@ -564,7 +694,7 @@ function renderEditor(el, ctx, date, existing, kind, prefill = null) {
     ${outboxPending({ projectId: p.id, kind }).some((r) => r.input.date === date && (r.input.id || '') === (existing?.id || '')) ? `<p class="notice notice-warn">${icon('clock')}<span>มีรายงานของวันนี้ที่บันทึกตอนไม่มีสัญญาณและยังรอส่งอยู่ในเครื่องนี้ — ดูที่หน้ารายการ${esc(K.short)} (ส่งหรือทิ้งก่อน เพื่อไม่ให้ซ้ำกัน)</span></p>` : ''}
     ${contractorRec ? `<p class="notice dy-other">${icon('users')}<span>ผู้รับจ้างส่ง Daily Report ของวันนี้แล้ว (${R.manpowerTotal(contractorRec)} คน)</span><button type="button" class="btn btn-sm" data-act="from-c">${icon('copy')}ดึงข้อมูลจากรายงานผู้รับจ้าง</button></p>` : ''}
 
-    <section class="dy-sec" aria-labelledby="dy-s1"><h3 class="dy-sh" id="dy-s1"><span class="dy-n">1</span>สภาพอากาศและเวลาทำงาน</h3>
+    <section class="dy-sec" aria-labelledby="dy-s1"><h3 class="dy-sh" id="dy-s1"><span class="dy-n">1</span>สภาพอากาศและเวลาทำงาน<button type="button" class="btn btn-sm btn-ghost dy-wxauto" data-act="wx-auto" title="ดึงสภาพอากาศของวันที่ในรายงานจากพิกัดหน้างาน (Open-Meteo)">${icon('cloud')}ดึงสภาพอากาศอัตโนมัติ</button></h3>
       <div class="form-grid">
         <div class="field"><span>ช่วงเช้า</span>${wxSeg('am')}</div>
         <div class="field"><span>ช่วงบ่าย <small class="muted">เลือกช่วงเช้าแล้ว ระบบใส่ให้เหมือนกัน เปลี่ยนได้</small></span>${wxSeg('pm')}</div>
@@ -579,6 +709,13 @@ function renderEditor(el, ctx, date, existing, kind, prefill = null) {
         ? `เลือกรายการ BOQ แล้วใส่<b>ปริมาณของวันนี้</b> หรือ <b>% สะสม</b> (ระบบคำนวณให้) · งานนอก BOQ ไม่ต้องเลือกรายการ พิมพ์รายละเอียดได้เลย${kind === '' ? (canProg ? ' · ความคืบหน้าของโครงการอัปเดตให้อัตโนมัติ' : '') : ' · ผู้ควบคุมงานเป็นผู้ยืนยันเป็นความคืบหน้า'}`
         : 'พิมพ์งานทีละรายการ ใส่ปริมาณและหน่วยถ้ามี · กด Enter เพื่อไปช่องถัดไป/เพิ่มแถว'}</p>
       <div class="dy-chips" id="dy-plan" hidden></div>
+      ${(() => { // 1.0.43 งานที่ขอไว้ในรายงานก่อนหน้า (Daily Request) → งานที่ทำวันนี้ ในคลิกเดียว
+        if (kind !== 'contractor' || !last || !(last.request || []).length || (existing && (existing.rows || []).length)) return '';
+        const st0 = R.dailyReqState(last);
+        const list = st0 === 'no' ? [] : last.request.filter((r, i) => st0 === 'wait' || last.reqAck.rows[i]);
+        if (!list.length) return '';
+        return `<div class="dy-chips dy-fromreq"><button type="button" class="chip-btn" data-act="from-req">${icon('check')}เพิ่มงานที่${st0 === 'wait' ? 'ขอไว้' : 'ได้รับอนุญาต'}เมื่อ ${esc(fmt.date(last.date))} (${list.length} รายการ)</button></div>`;
+      })()}
       <div class="dy-rows dy-wrows" id="dy-work">${st.work.map((r, i) => WR.html(r, i)).join('')}</div>
       <button type="button" class="btn btn-sm btn-ghost" data-addrow="dy-work">${icon('plus')}เพิ่มรายการ</button>
       ${manualMode ? `<label class="field dy-mpct"><span>ความคืบหน้ารวมของโครงการ ณ วันนี้ (%) <small class="muted">ไม่แสดงในแบบฟอร์ม${prevManual != null ? ` · ครั้งก่อน ${fmt.num(prevManual)}%` : ''}</small></span>
@@ -605,7 +742,7 @@ function renderEditor(el, ctx, date, existing, kind, prefill = null) {
       <ol class="dy-photos" id="dy-list"></ol>
     </section>
 
-    ${showReq ? `<section class="dy-sec" aria-labelledby="dy-s5"><h3 class="dy-sh" id="dy-s5"><span class="dy-n">6</span>งานที่ขอทำวันถัดไป <small class="muted">Daily Request ในแบบ PT-F07${kind === 'contractor' ? ' — ผู้ควบคุมงานเห็นและพิจารณาได้' : ''}</small></h3>${rowsBox('dy-req', COLS['dy-req'], st.req, 'เพิ่มงาน')}</section>` : ''}
+    ${showReq ? `<section class="dy-sec" aria-labelledby="dy-s5"><h3 class="dy-sh" id="dy-s5"><span class="dy-n">6</span>งานที่ขอทำวันถัดไป <small class="muted">Daily Request ในแบบ PT-F07${kind === 'contractor' ? ' — ผู้ควบคุมงานเห็นและพิจารณาได้' : ''}</small></h3>${rowsBox('dy-req', COLS['dy-req'], st.req, 'เพิ่มงาน')}<div class="dy-chips" id="dy-rplan" hidden></div></section>` : ''}
 
     <details class="dy-more" id="dy-more"${hasMore ? ' open' : ''}>
       <summary><span class="dy-sh">${icon('plus')}บันทึกเพิ่มเติม <small class="muted">วัสดุเข้าหน่วยงาน · การหยุดงาน · ความปลอดภัย${kind === '' ? ' · ข้อสั่งการ' : ''} · อากาศกลางคืน/PM2.5</small></span></summary>
@@ -614,11 +751,15 @@ function renderEditor(el, ctx, date, existing, kind, prefill = null) {
         <div class="field"><span>การหยุดงาน</span>
           <label class="check"><input type="checkbox" name="stopped" ${d.stoppage?.stopped ? 'checked' : ''}>มีการหยุดงาน/งานล่าช้า</label>
           <div class="dy-stop" ${d.stoppage?.stopped ? '' : 'hidden'}><input name="hours" type="number" min="0" max="24" step="0.5" value="${esc(d.stoppage?.hours || '')}" placeholder="ชั่วโมง" aria-label="จำนวนชั่วโมง"><input name="reason" value="${esc(d.stoppage?.reason || '')}" maxlength="500" placeholder="สาเหตุ เช่น ฝนตกหนัก รอวัสดุ" aria-label="สาเหตุ"></div></div>
-        <label class="field"><span>ความปลอดภัย/อุบัติเหตุ</span><textarea name="safety" rows="2" maxlength="2000" placeholder="ถ้าไม่มีให้เว้นว่าง">${esc(d.safety || '')}</textarea></label>
+        <label class="field"><span>เหตุด้านความปลอดภัยวันนี้ <small class="muted">ใช้นับ "ปลอดอุบัติเหตุ N วัน" · บาดเจ็บ/เสียหาย แจ้งเจ้าของโครงการทันที</small></span>
+          ${store.mode === 'gas' && store.serverOutdated?.('1.0.45') ? '<small class="muted">บันทึกเหตุได้หลังผู้ดูแลระบบอัปเดต Code.gs เป็น 1.0.45 — ระหว่างนี้เขียนในช่องความปลอดภัยด้านล่าง</small>' : `<select name="incident"><option value="">ไม่มีเหตุการณ์</option>${Object.entries(globalThis.PTRules.INCIDENT).map(([k, l]) => `<option value="${k}" ${d.incident === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`}</label>
+        <label class="field"><span>ความปลอดภัย/อุบัติเหตุ <small class="muted">กดรายการตรวจด้านล่างเพื่อเติมข้อความ</small></span><textarea name="safety" rows="2" maxlength="2000" placeholder="ถ้าไม่มีให้เว้นว่าง">${esc(d.safety || '')}</textarea></label>
+        <div class="dy-safe" role="group" aria-label="รายการตรวจความปลอดภัย">${SAFETY_CHECKS.map((t) => `<button type="button" class="chip-btn" data-safe="${esc(t)}">${icon('check')}${esc(t)}</button>`).join('')}${store.can(p, 'submit') ? `<a class="btn btn-sm btn-ghost dy-inc" href="#/p/${encodeURIComponent(p.id)}/subs/new?tpl=incident" target="_blank" rel="noopener">${icon('alert')}แจ้งเหตุ/อุบัติเหตุด่วน</a>` : ''}</div>
         ${kind === '' ? `<label class="field"><span>ข้อสั่งการ/ข้อแนะนำต่อผู้รับจ้าง <small class="muted">ช่อง "การแก้ไข" ใน FM-002</small></span><textarea name="instructions" rows="2" maxlength="2000" placeholder="พิมพ์เป็นใบสั่งการ (PT-F06) ได้">${esc(d.instructions || '')}</textarea></label>` : ''}
         <div class="field dy-night"><span>อากาศกลางคืน (18.00–06.00 น.) และฝุ่น</span><div class="dy-inl">
           <select name="night" aria-label="อากาศกลางคืน"><option value="">— ไม่ระบุ —</option>${W.map(([k, l]) => `<option value="${k}" ${d.weather?.night === k ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
-          <input name="pm25" type="number" min="0" max="1000" step="1" inputmode="numeric" value="${esc(d.weather?.pm25 ?? '')}" placeholder="PM2.5" aria-label="PM2.5 ไมโครกรัมต่อลูกบาศก์เมตร"><small class="muted">µg/m³</small></div></div>
+          <input name="pm25" type="number" min="0" max="1000" step="1" inputmode="numeric" value="${esc(d.weather?.pm25 ?? '')}" placeholder="PM2.5" aria-label="PM2.5 ไมโครกรัมต่อลูกบาศก์เมตร"><small class="muted">µg/m³</small>
+          <input name="rain" type="number" min="0" max="1000" step="0.1" inputmode="decimal" value="${esc(d.weather?.rain ?? '')}" placeholder="ฝน" aria-label="ปริมาณฝนรวมของวัน มิลลิเมตร" title="ปริมาณฝนรวมของวัน (ปุ่มดึงสภาพอากาศเติมให้)"><small class="muted">มม.</small></div></div>
         ${showReq ? '' : `<p class="field hint dy-reqhint">${icon('users')}งานที่ขอทำวันถัดไป (Daily Request) ผู้รับจ้างกรอกเองในแท็บ "${esc(KIND.contractor.title)}"</p>`}
       </div>
     </details>
@@ -636,6 +777,43 @@ function renderEditor(el, ctx, date, existing, kind, prefill = null) {
     </footer>
   </form>`;
   const form = el.querySelector('#dyf');
+  // 1.0.37 รายการตรวจความปลอดภัย → เติมบรรทัดในช่องความปลอดภัย (กดซ้ำ = เอาออก)
+  el.querySelectorAll('[data-safe]').forEach((b) => {
+    const ta = form.elements.safety;
+    const line = `✓ ${b.dataset.safe}`;
+    const on = () => ta.value.split('\n').includes(line);
+    const paint = () => { b.classList.toggle('is-on', on()); b.setAttribute('aria-pressed', String(on())); };
+    paint();
+    b.addEventListener('click', () => {
+      const lines = ta.value.split('\n').filter((x) => x.trim());
+      ta.value = (on() ? lines.filter((x) => x !== line) : [...lines, line]).join('\n');
+      ta.dispatchEvent(new Event('input', { bubbles: true }));
+      paint();
+    });
+    ta.addEventListener('input', paint);
+  });
+  // 1.0.37 สภาพอากาศอัตโนมัติ (Open-Meteo) จากพิกัดหน้างาน
+  el.querySelector('[data-act="wx-auto"]')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    const W = await import('../weather.js');
+    let geo = W.parseGeo(store.project(p.id)?.geo || '');
+    if (!geo) geo = await askGeo(store.project(p.id) || p, W);
+    if (!geo) return;
+    setBusy(btn, true, 'กำลังดึงสภาพอากาศ…');
+    try {
+      const date = form.querySelector('[name="date"]').value;
+      const w = await W.dayWeather(geo, date);
+      for (const k of ['am', 'pm']) { const r = form.querySelector(`[name="${k}"][value="${w[k]}"]`); if (r) { r.checked = true; r.dispatchEvent(new Event('change', { bubbles: true })); } }
+      const pmR = form.querySelector(`[name="pm"][value="${w.pm}"]`); if (pmR) pmR.checked = true;
+      if (form.elements.night) form.elements.night.value = w.night;
+      if (form.elements.pm25 && w.pm25 !== '') form.elements.pm25.value = w.pm25;
+      if (form.elements.rain) form.elements.rain.value = w.rainMm;
+      const more = form.querySelector('#dy-more'); if (more) more.open = true;
+      form.dispatchEvent(new Event('input', { bubbles: true }));
+      toast(`ดึงสภาพอากาศวันที่ ${fmt.date(date)} แล้ว${w.rainMm ? ` · ฝนรวม ${w.rainMm} มม.` : ' · ไม่มีฝน'}${w.pm25 !== '' ? ` · PM2.5 ≈ ${w.pm25}` : ''} — ตรวจและแก้ได้`, 'ok', 6000);
+    } catch (err) { toast(err.message || 'ดึงสภาพอากาศไม่สำเร็จ — ตรวจอินเทอร์เน็ต', 'bad', 6000); }
+    setBusy(btn, false);
+  });
   const box = (id) => el.querySelector(`#${id}`);
   const read = (id) => { if (box(id)) st[STATE[id]] = readRowsOf(box(id)); };
   const draw = (id) => {
@@ -668,6 +846,45 @@ function renderEditor(el, ctx, date, existing, kind, prefill = null) {
     box('dy-work').querySelector(`.dy-row[data-row="${i}"] [data-k="q"]`)?.focus();
   });
   drawPlan();
+  // 1.0.46 งานตามแผนของวันถัดไป (Daily Request) — แตะเพื่อเพิ่มเป็นงานที่ขอทำ
+  const rplan = box('dy-rplan');
+  const drawReqPlan = () => {
+    if (!rplan) return;
+    const n = dayOf(p, curDate);
+    const used = new Set([...box('dy-req').querySelectorAll('[data-k="w"]')].map((x) => x.value.trim()).filter(Boolean));
+    const list = n == null ? [] : boq.filter((b) => hasPlan(b) && n + 1 >= +b.ps && n + 1 <= Math.max(+b.pe, +b.ps) && !WR.finOf(b) && !used.has(String(b.desc || '').trim()));
+    rplan.hidden = !list.length;
+    rplan.innerHTML = list.length ? `<span class="muted">งานตามแผนวันถัดไป แตะเพื่อเพิ่ม:</span>${list.slice(0, 10).map((b) => `<button type="button" class="chip-btn dy-pchip" data-addreq="${esc(b.id)}" title="${esc(`${b.group || ''} · ${b.desc || ''}`)}">${icon('plus')}<span>${esc(b.desc || '')}</span></button>`).join('')}` : '';
+  };
+  rplan?.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-addreq]');
+    if (!b) return;
+    const it = WR.itemOf(b.dataset.addreq);
+    if (!it) return;
+    read('dy-req');
+    const row = { w: String(it.desc || '').slice(0, 300), q: '', u: it.unit || '', m: '' };
+    const lastRow = st.req[st.req.length - 1];
+    let i = st.req.length;
+    if (lastRow && !String(lastRow.w || '').trim() && !String(lastRow.q || '').trim()) { i = st.req.length - 1; st.req[i] = row; } else st.req.push(row);
+    draw('dy-req'); drawReqPlan();
+    guard.dirty = true;
+    box('dy-req').querySelector(`.dy-row[data-row="${i}"] [data-k="q"]`)?.focus();
+  });
+  box('dy-req')?.addEventListener('input', () => { clearTimeout(rplan?._t); if (rplan) rplan._t = setTimeout(drawReqPlan, 400); });
+  drawReqPlan();
+  el.querySelector('[data-act="from-req"]')?.addEventListener('click', (e) => {
+    const st0 = R.dailyReqState(last);
+    const list = last.request.filter((r, i) => st0 === 'wait' || (last.reqAck && last.reqAck.rows[i]));
+    read('dy-work');
+    const has = new Set(st.work.map((r) => String(r.w || '').trim()).filter(Boolean));
+    st.work = st.work.filter((r) => r.boq || String(r.w || '').trim() || String(r.q || '').trim());
+    for (const r of list) if (!has.has(String(r.work).trim())) st.work.push({ boq: '', w: r.work, q: r.qty || '', u: r.unit || '' });
+    if (!st.work.length) st.work.push({});
+    draw('dy-work'); summary();
+    guard.dirty = true;
+    e.currentTarget.closest('.dy-fromreq').remove();
+    toast(`เพิ่มงาน ${list.length} รายการจากคำขอเมื่อ ${fmt.date(last.date)} — ใส่ปริมาณที่ทำได้จริง`, 'info', 4000);
+  });
   // สรุปท้ายฟอร์ม: งาน · คน · รูป (เห็นก่อนกดบันทึก)
   const summary = () => {
     const works = [...box('dy-work').querySelectorAll('.dy-row')].filter((r) => r.querySelector('[data-k="boq"]')?.value || r.querySelector('[data-k="w"]').value.trim()).length;
@@ -699,7 +916,7 @@ function renderEditor(el, ctx, date, existing, kind, prefill = null) {
     rowEl.replaceWith(tmp.firstElementChild);
     // เลือกรายการแล้ว ไปที่ช่องปริมาณ (รายละเอียดเว้นว่างได้)
     box('dy-work').querySelector(`.dy-row[data-row="${i}"] [data-k="${it ? 'q' : 'w'}"]`)?.focus();
-    drawPlan(); summary();
+    drawPlan(); drawReqPlan(); summary();
     guard.dirty = true;
   });
   // 1.0.16 % สะสม ⇄ ปริมาณของวันนี้
@@ -725,7 +942,7 @@ function renderEditor(el, ctx, date, existing, kind, prefill = null) {
     }
   });
   // เปลี่ยนวันที่ของรายงาน → ผลงานสะสมก่อนหน้าเปลี่ยน คำนวณ % ใหม่
-  form.elements.date.addEventListener('change', () => { curDate = form.elements.date.value || date; read('dy-work'); draw('dy-work'); });
+  form.elements.date.addEventListener('change', () => { curDate = form.elements.date.value || date; read('dy-work'); draw('dy-work'); drawReqPlan(); });
   // 1.0.22 อากาศบ่าย = เช้า โดยอัตโนมัติ (จนกว่าจะเลือกช่วงบ่ายเอง)
   let pmAuto = !form.querySelector('[name="pm"]:checked');
   form.querySelectorAll('[name="am"]').forEach((r) => r.addEventListener('change', () => {
@@ -743,6 +960,7 @@ function renderEditor(el, ctx, date, existing, kind, prefill = null) {
       if (!st[STATE[b.id]].length) st[STATE[b.id]].push({});
       draw(b.id);
       if (b.id === 'dy-mp') total(); else summary();
+      if (b.id === 'dy-req') drawReqPlan();
       guard.dirty = true;
       return;
     }
@@ -803,13 +1021,13 @@ function renderEditor(el, ctx, date, existing, kind, prefill = null) {
     const f = form.elements;
     return {
       date: f.date.value, workHours: f.workHours.value,
-      weather: { am: form.querySelector('[name="am"]:checked')?.value || '', pm: form.querySelector('[name="pm"]:checked')?.value || '', night: f.night.value, pm25: f.pm25.value },
+      weather: { am: form.querySelector('[name="am"]:checked')?.value || '', pm: form.querySelector('[name="pm"]:checked')?.value || '', night: f.night.value, pm25: f.pm25.value, rain: f.rain?.value ?? '' },
       manpower: st.manpower, equipment: st.equipment,
       rows: st.work.map((r) => ({ boq: r.boq || '', w: r.w || '', q: r.q ?? '', u: r.u || '' })),
       materials: st.mats.map((r) => joinLine(r.w, r.q, r.u)).filter(Boolean).join('\n'),
       request: st.req.filter((r) => String(r.w || '').trim()).map((r) => ({ work: r.w, qty: r.q, unit: r.u, men: r.m })),
       stoppage: { stopped: f.stopped.checked, hours: f.hours.value, reason: f.reason.value },
-      safety: f.safety.value, instructions: f.instructions?.value || '',
+      safety: f.safety.value, instructions: f.instructions?.value || '', incident: f.incident?.value || '',
       location: f.location.value, rep: f.rep.value, problems: f.problems.value, solutions: f.solutions.value,
       ...(f.manualPct ? { manualPct: f.manualPct.value } : {}),
     };
@@ -931,7 +1149,7 @@ function renderEditor(el, ctx, date, existing, kind, prefill = null) {
     if (badQ) { toast(`ปริมาณของรายการ "${boqLabel(WR.itemOf(badQ.boq))}" ต้องเป็นตัวเลข`, 'bad'); return; }
     const input = {
       ...(existing || {}), projectId: p.id, date: f.date.value, kind,
-      weather: { am: form.querySelector('[name="am"]:checked')?.value || '', pm: form.querySelector('[name="pm"]:checked')?.value || '', night: f.night.value, pm25: f.pm25.value.trim() },
+      weather: { am: form.querySelector('[name="am"]:checked')?.value || '', pm: form.querySelector('[name="pm"]:checked')?.value || '', night: f.night.value, pm25: f.pm25.value.trim(), rain: (f.rain?.value ?? '').trim() },
       workHours: f.workHours.value.trim(),
       manpower: st.manpower.filter((r) => String(r.trade || '').trim()).map((r) => ({ trade: tradeLabel(r.trade), count: r.count })),
       equipment: st.equipment.filter((r) => String(r.name || '').trim()).map((r) => ({ name: r.name.trim(), count: r.count })),
@@ -940,7 +1158,7 @@ function renderEditor(el, ctx, date, existing, kind, prefill = null) {
       materials: st.mats.map((r) => joinLine(r.w, r.q, r.u)).filter(Boolean).join('\n'),
       request: showReq ? st.req.filter((r) => String(r.w || '').trim()).map((r) => ({ work: r.w.trim(), qty: String(r.q || '').trim(), unit: String(r.u || '').trim(), men: r.m })) : (existing?.request || []),
       stoppage: { stopped: f.stopped.checked, hours: f.hours.value, reason: f.reason.value.trim() },
-      safety: f.safety.value.trim(), instructions: kind === '' ? (f.instructions?.value || '').trim() : '',
+      safety: f.safety.value.trim(), instructions: kind === '' ? (f.instructions?.value || '').trim() : '', incident: f.incident?.value || '',
       location: f.location.value.trim(), rep: f.rep.value.trim(), problems: f.problems.value.trim(), solutions: f.solutions.value.trim(),
       files: tokens, captions,
     };

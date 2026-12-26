@@ -49,7 +49,7 @@ export function renderChat(el, rawKey = '') {
     return;
   }
   el.innerHTML = `
-  ${pageHead('สนทนา', 'คุยงานภายในแผนกและในแต่ละโครงการ — ข้อความเก็บเป็นบันทึกของโครงการ')}
+  ${pageHead('สนทนา', 'คุยงานภายในแผนกและในแต่ละโครงการ — ข้อความเก็บเป็นบันทึกของโครงการ', store.unreadTotal() ? `<button type="button" class="btn" data-act="read-all">${icon('check')}อ่านแล้วทั้งหมด (${store.unreadTotal()})</button>` : '')}
   <div class="chat-hub ${active && key ? 'has-room' : ''}">
     <aside class="panel ch-list">${listHTML(chs, active?.key)}</aside>
     <section class="panel ch-room">
@@ -63,6 +63,7 @@ export function renderChat(el, rawKey = '') {
     </section>
   </div>`;
   if (active) mountRoom(el.querySelector('#room'), { key: active.key, channel: active.channel, pid: active.pid });
+  el.querySelector('[data-act="read-all"]')?.addEventListener('click', () => { store.markAllRead(); renderChat(el, rawKey); });
 }
 
 /** แท็บ "สนทนาและประชุม" ในหน้าโครงการ — sub: '' (ห้องโครงการ) | internal | meetings */

@@ -64,6 +64,8 @@ async function run(label, viewport) {
     '#/', '#/inbox', '#/projects', '#/summary', '#/chat', '#/meetings', '#/activity', '#/library', '#/settings', '#/help',
     `${P}/overview`, `${P}/boq`, `${P}/boq/plan`, `${P}/updates`, `${P}/updates/new`,
     `${P}/daily`, `${P}/daily/new`, `${P}/daily/c`, info.daily && `${P}/daily/${info.daily}`,
+    // 1.0.37
+    `${P}/photos`, `${P}/punch`, `${P}/punch/new`, `${P}/qc`, `${P}/qc/new`, `${P}/changes`, `${P}/changes/new`, `${P}/daily/stats`, `${P}/daily/c/stats`, `${P}/subs/new?tpl=incident`, '#/calendar', '#/projects?type=%E0%B8%AD%E0%B8%B2%E0%B8%84%E0%B8%B2%E0%B8%A3',
     `${P}/subs`, `${P}/docs`, `${P}/chat`, `${P}/chat/internal`, `${P}/chat/meetings`, `${P}/k`, `${P}/members`, `${P}/settings`,
     `${P}/weekly`, // 1.0.27 รายงานประจำสัปดาห์ฉบับพิมพ์
     info.meeting && `#/meetings/${info.meeting}`,

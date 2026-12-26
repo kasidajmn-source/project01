@@ -1,6 +1,6 @@
 // ประชุม: นัดประชุม (แผนก / โครงการ / ภายใน กฟผ.) เชิญทางอีเมล เพิ่มลงปฏิทิน วาระ บันทึกการประชุม งานที่มอบหมาย และห้องความเห็น
 import { store } from '../store.js';
-import { esc, icon, toast, confirmBox, setBusy, openModal, emptyState, download, fmt, menu, safeUrl } from '../ui.js';
+import { esc, icon, toast, confirmBox, setBusy, openModal, emptyState, download, fmt, menu, safeUrl, copyPageLink } from '../ui.js';
 import { pageHead, personName, mailNote } from './common.js';
 import { mountRoom, richText } from './room.js';
 import { openForm } from '../forms.js';
@@ -106,7 +106,7 @@ function candidates(audience, pid) {
   return [...out.values()];
 }
 
-export function openMeetingForm({ pid = '', existing = null }) {
+export function openMeetingForm({ pid = '', existing = null, preset = null }) {
   const me = store.me;
   const m = existing;
   const projects = store.visibleProjects().filter((p) => R.canCreateMeeting('project', p, me));
@@ -114,7 +114,9 @@ export function openMeetingForm({ pid = '', existing = null }) {
   const fixedPid = m ? m.projectId : pid;
   const audiences = m ? [m.audience] : Object.keys(R.AUDIENCES).filter((a) => (a === 'dept' ? canDept && !pid : projects.length));
   if (!audiences.length) { toast('คุณไม่มีสิทธิ์นัดประชุม', 'bad'); return; }
-  const def = m || { audience: audiences.includes('internal') && pid ? 'project' : audiences[0], title: '', startAt: `${nowLocal().slice(0, 10)}T09:00`, durationMin: 60, mode: 'onsite', place: '', link: '', attendees: [], agenda: '' };
+  const def = m || { audience: audiences.includes('internal') && pid ? 'project' : audiences[0], title: '', startAt: `${nowLocal().slice(0, 10)}T09:00`, durationMin: 60, mode: 'onsite', place: '', link: '', attendees: [], agenda: '',
+    // 1.0.46 นัดจากหน้าอื่น (เช่น ประชุมประจำสัปดาห์จากงานตามแผน) — หัวข้อ วาระ ประเภท ผู้เข้าประชุม
+    ...(preset ? Object.fromEntries(Object.entries(preset).filter(([k, v]) => v != null && (k !== 'audience' || audiences.includes(v)))) : {}) };
   const mode0 = R.meetingMode(def);
   const md = openModal({
     title: m ? 'แก้ไขการประชุม' : 'นัดประชุม',
@@ -125,7 +127,7 @@ export function openMeetingForm({ pid = '', existing = null }) {
       <label class="field" data-pfield><span>โครงการ</span><select name="pid" ${fixedPid ? 'disabled' : ''}>${(fixedPid ? [store.project(fixedPid)].filter(Boolean) : projects).map((p) => `<option value="${esc(p.id)}" ${p.id === fixedPid ? 'selected' : ''}>${esc(p.code ? `${p.code} ${p.name}` : p.name)}</option>`).join('')}</select></label>
       <label class="field span-2"><span>หัวข้อการประชุม <em>*</em></span><input name="title" maxlength="200" value="${esc(def.title)}" placeholder="เช่น ประชุมติดตามความก้าวหน้า ครั้งที่ 5" required></label>
       <label class="field"><span>วันที่ <em>*</em></span><input type="date" name="date" value="${esc(def.startAt.slice(0, 10))}"></label>
-      <div class="field"><span>เวลา</span><div class="row-inline"><input type="time" name="time" value="${esc(def.startAt.slice(11, 16))}">
+      <div class="field"><span>เวลา</span><div class="row-inline"><input type="time" name="time" value="${esc(def.startAt.slice(11, 16))}" aria-label="เวลาเริ่ม">
         <select name="dur" aria-label="ระยะเวลา">${[30, 60, 90, 120, 180, 240].map((n) => `<option value="${n}" ${+def.durationMin === n ? 'selected' : ''}>${n < 60 ? `${n} นาที` : `${n / 60} ชม.`}</option>`).join('')}</select></div></div>
       <div class="field span-2"><span>รูปแบบการประชุม</span>
         <div class="seg mf-mode" role="radiogroup" aria-label="รูปแบบการประชุม">${Object.entries(R.MEETING_MODES).map(([k, l]) => `<label><input type="radio" name="mode" value="${k}" ${mode0 === k ? 'checked' : ''}>${k === 'onsite' ? icon('pin') : icon('video')}${esc(l)}</label>`).join('')}</div></div>
@@ -187,6 +189,24 @@ export function openMeetingForm({ pid = '', existing = null }) {
     const known = new Set(candidates(f.elements.audience.value, f.elements.pid.value).map((x) => x.email));
     return [...new Set([...[...chosen].filter((x) => known.has(x)), ...R.parseList(f.elements.extra.value)])];
   };
+  // 1.0.44 ผู้เข้าประชุมที่ตั้งสถานะไม่อยู่ในวันที่เลือก (แนวคิด Scheduling Assistant ของ Outlook)
+  const awayBox = document.createElement('p');
+  awayBox.className = 'notice notice-warn mf-away';
+  awayBox.hidden = true;
+  awayBox.setAttribute('role', 'status');
+  md.el.querySelector('#mf-people').insertAdjacentElement('afterend', awayBox);
+  const checkAway = () => {
+    const d = f.elements.date.value;
+    const hits = d ? pickedAttendees().map(R.norm).filter((e) => R.awayNow(store.profileOf(e)?.away, d)) : [];
+    awayBox.hidden = !hits.length;
+    awayBox.innerHTML = hits.length ? `${icon('clock')}<span>ไม่อยู่วันที่เลือก: ${hits.map((e) => `<b>${esc(store.personName(e) || e)}</b> (ถึง ${esc(fmt.date(store.profileOf(e).away.until))})`).join(', ')}</span>` : '';
+  };
+  ['change', 'input'].forEach((ev) => f.elements.date.addEventListener(ev, checkAway));
+  f.elements.extra.addEventListener('change', checkAway);
+  md.el.querySelector('#mf-people').addEventListener('change', checkAway);
+  [f.elements.audience, f.elements.pid].forEach((x) => x.addEventListener('change', checkAway));
+  md.el.querySelectorAll('[data-act="all-people"], [data-act="no-people"]').forEach((b) => b.addEventListener('click', checkAway));
+  checkAway();
   md.el.querySelector('[data-act="teams-new"]').addEventListener('click', (e) => {
     e.currentTarget.href = teamsScheduleUrl({ title: f.elements.title.value.trim(), startAt: `${f.elements.date.value}T${f.elements.time.value || '09:00'}`, durationMin: +f.elements.dur.value, attendees: pickedAttendees().filter(R.validEmail), agenda: f.elements.agenda.value });
   });
@@ -259,6 +279,7 @@ function renderDetail(el, id) {
             { href: links.outlook, icon: 'external', label: 'Outlook บนเว็บ', attrs: 'target="_blank" rel="noopener noreferrer"' },
           ] })}
           ${menu({ items: [
+            { act: 'page-link', icon: 'link', label: 'คัดลอกลิงก์หน้านี้', sub: 'ส่งให้ผู้เข้าประชุมเปิดวาระ/บันทึกในระบบ' },
             globalThis.PTRules.canUseStaffForms(store.me, p) && { act: 'f04', icon: 'print', label: 'พิมพ์บันทึกการประชุม PT-F04' },
             canEdit && { sep: true },
             canEdit && { act: 'edit', icon: 'edit', label: 'แก้ไขนัด' },
@@ -297,6 +318,7 @@ function renderDetail(el, id) {
     try { await navigator.clipboard.writeText(m.link); toast('คัดลอกลิงก์เข้าร่วมแล้ว'); } catch { toast(m.link, 'info', 8000); }
   });
   el.querySelector('[data-act="ics"]').addEventListener('click', () => download(`${m.title.replace(/[\\/:*?"<>|]/g, '-')}.ics`, icsOf(m), 'text/calendar'));
+  el.querySelector('[data-act="page-link"]')?.addEventListener('click', () => copyPageLink(`#/meetings/${encodeURIComponent(m.id)}`, 'การประชุมนี้'));
   el.querySelector('[data-act="f04"]')?.addEventListener('click', () => openForm('meeting', { p, m: { ...m, minutes: el.querySelector('#mt-minutes')?.value ?? m.minutes } }));
   bindLibraryBox(el);
   el.querySelector('[data-act="edit"]')?.addEventListener('click', () => openMeetingForm({ existing: m }));

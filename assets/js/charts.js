@@ -76,7 +76,7 @@ export function mountSCurve(el, { plan = [], actual = [], start, end, today = to
       : '';
 
     el.innerHTML = `<div class="chart-box" style="height:${H}px">
-      <svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="กราฟ S-Curve แผนงานเทียบผลงานจริง">
+      <svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(scurveLabel(A, P, todayT))}">
         ${grid}${xt}${todayLine}${planPath}${actualSvg}
         <line class="c-cross" x1="0" x2="0" y1="${pad.t}" y2="${pad.t + ih}" style="display:none"/>
         <rect class="c-hit" x="${pad.l}" y="${pad.t}" width="${iw}" height="${ih}" fill="transparent"/>
@@ -120,4 +120,17 @@ export function mountSCurve(el, { plan = [], actual = [], start, end, today = to
     ro.observe(el);
     onCleanup(() => ro.disconnect());
   }
+}
+
+/** 1.0.35 คำอธิบายกราฟสำหรับโปรแกรมอ่านหน้าจอ: ผลงานล่าสุด และแผน ณ วันนี้ */
+function scurveLabel(A, P, todayT) {
+  const pct = (v) => `${(Math.round(v * 1000) / 10).toFixed(1)}%`;
+  const last = A.length ? A[A.length - 1] : null;
+  // แผน ณ วันนี้: เทียบเส้นตรงระหว่างจุดของแผนสองจุดที่คร่อมวันนี้
+  let plan = null;
+  for (let i = 0; i < P.length; i++) {
+    if (P[i].t === todayT || (i === P.length - 1 && P[i].t <= todayT)) { plan = P[i].v; break; }
+    if (i && P[i - 1].t <= todayT && P[i].t > todayT) { const a = P[i - 1], b = P[i]; plan = a.v + ((b.v - a.v) * (todayT - a.t)) / (b.t - a.t); break; }
+  }
+  return `กราฟ S-Curve แผนงานเทียบผลงานจริง${last ? ` — ผลงานล่าสุด ${pct(last.v)}` : ''}${plan != null ? ` · แผน ณ วันนี้ ${pct(plan)}` : ''}`;
 }

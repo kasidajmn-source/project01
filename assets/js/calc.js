@@ -395,6 +395,45 @@ export function groupBreakdown(p, items, cum, today = todayISO(), att) {
   });
 }
 
+/**
+ * 1.0.46 งานตามแผน N วันข้างหน้า (Look-ahead) จากตารางแผนงานรายรายการ BOQ
+ * → [{ it, start, end, plan, act, state: 'late'|'start'|'finish'|'ongoing', behind }] เรียง: เลยกำหนด → เริ่ม/ทำ/เสร็จตามวันเริ่ม
+ * late = แผนให้เสร็จแล้วแต่ยังไม่เสร็จ · start = เริ่มตามแผนในช่วงนี้ · finish = ควรเสร็จในช่วงนี้ · behind = ผลงานต่ำกว่าแผน ≥10%
+ */
+export function lookahead(p, items, cum, today = todayISO(), days = 14, att) {
+  if (!p || !p.startDate) return [];
+  const rf = itemRatioFn(p, items || [], cum || {}, att, today);
+  const end = addDays(today, days - 1);
+  const out = [];
+  for (const it of items || []) {
+    if (!hasPlan(it) || it.group === EXTRA_GROUP) continue;
+    const s = dayToIso(p, num(it.ps)), e = dayToIso(p, Math.max(num(it.pe), num(it.ps)));
+    const act = rf(it);
+    const pf = itemPlanFrac(p, it, today);
+    const plan = pf == null ? 0 : pf;
+    if (act >= 0.999) continue;
+    let state = '';
+    if (e < today) state = 'late';
+    else if (s > end) continue;
+    else if (s >= today) state = 'start';
+    else if (e <= end) state = 'finish';
+    else state = 'ongoing';
+    out.push({ it, start: s, end: e, plan, act, state, behind: state !== 'start' && plan - act >= 0.1 });
+  }
+  const rank = { late: 0, finish: 1, ongoing: 2, start: 3 };
+  return out.sort((x, y) => rank[x.state] - rank[y.state] || x.start.localeCompare(y.start) || x.end.localeCompare(y.end));
+}
+
+/** 1.0.46 งานตามแผนสำหรับอีเมลรายงานประจำสัปดาห์ (ข้อมูลล้วน) — ผลงานจากบันทึกความคืบหน้าถึงวันที่ asOf · ช่วงเริ่มวันถัดไป */
+export function lookaheadRows(p, items, updates, asOf, days = 14, att) {
+  if (!p || ['manual', 'time'].includes(p.progressMethod) || ['done', 'cancelled'].includes(p.status)) return [];
+  const cum = cumulative(sortUpdates(updates || []).filter((u) => u.date <= asOf));
+  return lookahead(p, items, cum, addDays(asOf, 1), days, att).map((x) => ({
+    no: x.it.no || '', desc: x.it.desc || '', group: x.it.group || '', start: x.start, end: x.end,
+    plan: Math.round(x.plan * 1000) / 10, act: Math.round(x.act * 1000) / 10, state: x.state, behind: x.behind,
+  }));
+}
+
 /** วิเคราะห์โครงการ ณ วันนี้ — att (1.0.15) = วันที่มีคนเข้างานจากรายงานประจำวัน (null = ไม่ได้ใช้รายงานประจำวัน) */
 export function analyze(p, items, updates, S, today = todayISO(), att) {
   const ups = sortUpdates(updates).filter((u) => u.date <= today);
@@ -460,7 +499,7 @@ export function portfolio(rows) {
     total: rows.length,
     active: live.filter((r) => r.p.status === 'active').length,
     behind: count('behind'), watch: count('watch'),
-    done: count('done'),
+    done: count('done'), nodata: count('nodata'),
   };
 }
 

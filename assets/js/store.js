@@ -7,11 +7,12 @@
 //  - Google  : เซิร์ฟเวอร์ตรวจสิทธิ์ ส่งอีเมล และกรองให้เห็นเฉพาะโครงการที่มีสิทธิ์
 //  - SharePoint / โหมดทดลอง : ตรวจสิทธิ์และสร้างอีเมลที่หน้าเว็บ (สิทธิ์จริงของไฟล์คุมด้วยสิทธิ์ของไซต์)
 import { DEFAULT_SETTINGS, SUB_FILE_CATEGORY } from './defaults.js';
-import { analyze, sortUpdates, progressAt, weeklyCurve } from './calc.js';
-import { uid } from './ui.js';
-import { conf, saveConf, readJSON, writeJSON } from './config.js';
+import { analyze, sortUpdates, progressAt, weeklyCurve, lookaheadRows } from './calc.js';
+import { uid, fmt } from './ui.js';
+import { conf, saveConf, readJSON, writeJSON, purgePrivate } from './config.js';
 import { gasBackend } from './backends/gas.js';
 import { shrinkImage } from './pdf.js';
+import { prepSitePhoto } from './photostamp.js';
 import { spBackend } from './backends/sharepoint.js';
 import { odBackend } from './backends/onedrive.js';
 import { isOfflineError } from './net.js';
@@ -22,6 +23,11 @@ const R = globalThis.PTRules;
 const K_DATA = 'pt.data.v1';
 const K_MAIL = 'pt.mail.v1';
 const cacheKey = () => `pt.cache.${conf.mode}.v1`;
+/** 1.0.35 ที่เก็บข้อมูลชั่วคราวของแท็บ (เครื่องที่ใช้ร่วมกัน) — เต็มก็ไม่เป็นไร (ดึงใหม่จากเซิร์ฟเวอร์) */
+const tabCache = {
+  read() { try { const v = sessionStorage.getItem(cacheKey()); return v ? JSON.parse(v) : null; } catch { return null; } },
+  write(v) { try { sessionStorage.setItem(cacheKey(), JSON.stringify(v)); } catch { /* เต็ม */ } return true; },
+};
 const nowIso = () => new Date().toISOString();
 
 const BACKENDS = { gas: gasBackend, sharepoint: spBackend, onedrive: odBackend };
@@ -232,13 +238,28 @@ export const store = {
     return '';
   },
 
-  async init() {
+  async init({ fast = false } = {}) {
+    this.fromCache = false;
     if (this.cloud) {
-      const cached = readJSON(cacheKey());
+      // 1.0.35 เครื่องที่ใช้ร่วมกับผู้อื่น: ข้อมูลที่ดึงมาเก็บเฉพาะในแท็บนี้ (ปิดเบราว์เซอร์แล้วไม่เหลือในเครื่อง)
+      if (conf.shared) { try { localStorage.removeItem(cacheKey()); } catch { /* ignore */ } }
+      let cached = conf.shared ? tabCache.read() : readJSON(cacheKey());
+      // 1.0.35 ข้อมูลที่เครื่องจำไว้ไม่ได้ดึงใหม่เกิน 31 วัน (นานกว่าอายุการเข้าสู่ระบบสูงสุด) → เซสชันหมดแน่นอน ไม่แสดง (แม้ออฟไลน์) และลบทิ้ง
+      if (this.mode === 'gas' && cached?.at && Date.now() - Date.parse(cached.at) > 31 * 864e5) {
+        cached = null;
+        try { localStorage.removeItem(cacheKey()); sessionStorage.removeItem(cacheKey()); } catch { /* ignore */ }
+      }
       this.data = { ...emptyData(), ...(cached?.data || {}) };
       if (cached?.meta) this.meta = { ...this.meta, ...cached.meta };
       this.cachedAt = cached?.at || '';
       this.touch();
+      // 1.0.36 เปิดเร็ว (Google): มีข้อมูลที่เครื่องจำไว้และยังเข้าสู่ระบบอยู่ → แสดงจากเครื่องทันที แล้วดึงข้อมูลล่าสุดเบื้องหลัง
+      // (Apps Script ตอบช้า 2–5 วินาที) — ถ้าเซสชันหมดอายุ การดึงเบื้องหลังจะขอให้เข้าสู่ระบบตามปกติ
+      if (fast && this.mode === 'gas' && conf.token && cached?.meta?.me?.email && (cached.data?.projects || []).length) {
+        this.fromCache = true;
+        this.online = true;
+        return;
+      }
       try {
         await this.refresh();
       } catch (e) {
@@ -278,6 +299,7 @@ export const store = {
       if (this.msConf.mail !== want) { this.msConf.mail = want; saveConf(); }
     }
     this.online = true;
+    this.fromCache = false;
     this.lastSync = new Date();
     this.persist();
     this.touch();
@@ -285,17 +307,25 @@ export const store = {
 
   persist() {
     const ok = this.cloud
-      ? writeJSON(cacheKey(), { data: this.data, meta: { ...this.meta }, at: new Date().toISOString() })
+      ? (conf.shared ? tabCache.write({ data: this.data, meta: { ...this.meta }, at: new Date().toISOString() })
+        : writeJSON(cacheKey(), { data: this.data, meta: { ...this.meta }, at: new Date().toISOString() }))
       : writeJSON(K_DATA, this.data);
     if (!ok && !this.cloud) throw new Error('พื้นที่เก็บข้อมูลในเบราว์เซอร์เต็ม — ย้ายไปใช้ Google Drive หรือ SharePoint เพื่อเก็บข้อมูลได้มากขึ้น');
   },
 
   /** ล้างข้อมูลที่จำไว้ (เมื่อออกจากระบบ) */
   forget() {
+    // 1.0.34 ออกจากระบบ/เปลี่ยนผู้ใช้: ล้างข้อความที่พิมพ์ค้างไว้ในเครื่อง (เครื่องที่ใช้ร่วมกัน)
+    try { Object.keys(localStorage).filter((k) => k.startsWith('pt-fdraft:') || k.startsWith('pt.dy.draft.') || k.startsWith('pt.qr.') || k === 'pt-search-recent').forEach((k) => localStorage.removeItem(k)); } catch { /* ignore */ }
+    // 1.0.35 ข้อมูลเฉพาะแท็บ (เครื่องที่ใช้ร่วมกับผู้อื่น): ร่าง ร่างแบบฟอร์ม ลายเซ็น คำค้นล่าสุด — ล้างทั้งหมด
+    purgePrivate('session');
     this.kCache.clear();
+    this.punchCache.clear();
+    this.qcCache.clear();
+    this.chgCache.clear();
     this.data = emptyData();
     this.meta = { rootFolderUrl: '', maxUploadMB: this.meta.maxUploadMB };
-    try { localStorage.removeItem(cacheKey()); } catch { /* ignore */ }
+    try { localStorage.removeItem(cacheKey()); sessionStorage.removeItem(cacheKey()); } catch { /* ignore */ }
     this.touch();
   },
 
@@ -401,8 +431,17 @@ export const store = {
     const now = nowIso();
     const today = now.slice(0, 10);
     const s = this.settings;
-    const out = { decide: [], mine: [], resubmit: [], reqs: [], vote: [], meetings: [], actions: [] };
+    const out = { decide: [], mine: [], resubmit: [], reqs: [], vote: [], meetings: [], actions: [], daily: [] };
     if (this.legacy || !me.email) return out;
+    // 1.0.35 รายงานประจำวันของวันนี้ที่ยังไม่ได้ทำ (ผู้ควบคุมงาน · โครงการที่อยู่ในช่วงสัญญา · เว้นวันอาทิตย์) — ใช้ทั้งหน้าหลักและงานของฉัน
+    const tday = this.thaiNow().date;
+    if (new Date(`${tday}T00:00:00Z`).getUTCDay() !== 0) {
+      for (const p of this.visibleProjects()) {
+        if (!this.can(p, 'recordProgress') || !R.projectActive(p, tday) || this.dailyAt(p.id, tday)) continue;
+        if (!(R.roleOf(p, me.email) === 'supervisor' || (R.isOwner(p, me) && R.ownerActsAs(p) === 'supervisor'))) continue;
+        out.daily.push({ p, last: this.dailyOf(p.id)[0]?.date || '', date: tday });
+      }
+    }
     // ประชุมที่กำลังจะถึงภายใน 7 วัน และงานที่มอบหมายให้ฉันที่ยังไม่เสร็จ
     const nowLocal = new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 16);
     const week = new Date(Date.now() + 7 * 3600e3 + 7 * 864e5).toISOString().slice(0, 16);
@@ -532,6 +571,7 @@ export const store = {
       if (!this.can(old, 'editProject') && !this.can(old, 'manageMembers')) throw permError('คุณไม่มีสิทธิ์แก้ไขข้อมูลโครงการนี้');
     } else if (!this.legacy && !me.canCreate) throw permError('บัญชีนี้ยังไม่ได้รับสิทธิ์สร้างโครงการ — ติดต่อผู้ดูแลระบบ');
     const rec = { ...p };
+    rec.qcTpl = old ? (old.qcTpl || []) : R.cleanQcTpl(rec.qcTpl); // 1.0.40 แก้ผ่าน qcTplSave เท่านั้น
     // 1.0.31 ผู้สร้างโครงการ (ใช้กับสิทธิ์ลบโครงการ) — กำหนดตอนสร้างเท่านั้น
     if (old) rec.createdByEmail = old.createdByEmail || ''; else if (me.email) rec.createdByEmail = R.norm(me.email);
     if (!old && !this.legacy && !this.serverRules) {
@@ -605,7 +645,15 @@ export const store = {
   get profilesOn() { return !this.legacy && (this.mode === 'local' || (this.mode === 'gas' && !this.serverOutdated('1.0.28'))); },
   profileOf(email) {
     const e = R.norm(email);
-    return e ? (this.data.profiles || []).find((x) => R.norm(x.email) === e) || null : null;
+    if (!e) return null;
+    // 1.0.44 ดัชนีตามอีเมล (หน้าที่ถามซ้ำหลายพันครั้ง เช่น ปฏิทิน/งานของฉัน) — สร้างใหม่เมื่อรายการเปลี่ยน
+    const list = this.data.profiles || [];
+    if (!this._pfIdx || this._pfIdx.list !== list || this._pfIdx.n !== list.length) {
+      const m = new Map();
+      for (const x of list) { const k = R.norm(x.email); if (k && !m.has(k)) m.set(k, x); }
+      this._pfIdx = { list, n: list.length, m };
+    }
+    return this._pfIdx.m.get(e) || null;
   },
   /** ชื่อที่รู้จักของอีเมล (บัญชี › สมาชิกโครงการ) */
   personName(email) { return this.profileOf(email)?.name || this.nameOf?.(email) || ''; },
@@ -645,6 +693,20 @@ export const store = {
     for (const x of q) x.res(got[x.e] ? got[x.e].photo : '');
   },
   /** บันทึกรูป/ตำแหน่ง/หน่วยงาน/โทรศัพท์ — photo: undefined = คงเดิม · '' = เอารูปออก */
+  /** 1.0.44 สถานะไม่อยู่ที่มีผลวันนี้ของอีเมลนี้ (หรือ null) */
+  awayOf(email) {
+    if (!email) return null;
+    return R.awayNow(this.profileOf(email)?.away, this.thaiNow().date);
+  },
+  /** ตั้งสถานะไม่อยู่ได้ (Google: Code.gs 1.0.44 ขึ้นไป) */
+  get awayOn() { return this.profilesOn && (this.mode === 'local' || !this.serverOutdated('1.0.44')); },
+  /** ตั้ง/ยกเลิกสถานะไม่อยู่ของตัวเอง — away = { from, until, note, backup } หรือ null */
+  async setAway(away) {
+    if (!this.awayOn) throw new Error('ตั้งสถานะไม่อยู่ได้หลังอัปเดต Code.gs เป็น 1.0.44');
+    const pf = this.profileOf(this.me.email) || {};
+    const a = R.cleanAway(away, this.thaiNow().date, this.me.email);
+    return this.saveProfile({ email: this.me.email, title: pf.title || '', org: pf.org || '', phone: pf.phone || '', away: a });
+  },
   async saveProfile(input) {
     const x = R.cleanProfile(input);
     if (!R.canEditProfile(this.me, x.email)) throw permError('แก้รูปและข้อมูลได้เฉพาะบัญชีของตัวเอง (ผู้ดูแลระบบแก้ได้ทุกบัญชี)');
@@ -658,7 +720,9 @@ export const store = {
       if (x.photo === '') try { sessionStorage.removeItem(AV_KEY + x.email); } catch { /* ignore */ }
     } else {
       const photo = x.photo === undefined ? old.photo || '' : x.photo;
-      rec = { email: x.email, name: old.name || this.nameOf?.(x.email) || '', title: x.title, org: x.org, phone: x.phone, photo, v: photo ? (x.photo ? String(Date.now()) : old.v) : '', updatedAt: nowIso(), updatedBy: this.me.email };
+      if (x.away !== undefined) x.away = R.cleanAway(x.away, this.thaiNow().date, x.email);
+      if (x.away) { const o = old.away; x.away.at = o?.at && ['from', 'until', 'note', 'backup'].every((k) => String(o[k] || '') === String(x.away[k] || '')) ? o.at : nowIso(); }
+      rec = { email: x.email, name: old.name || this.nameOf?.(x.email) || '', title: x.title, org: x.org, phone: x.phone, photo, v: photo ? (x.photo ? String(Date.now()) : old.v) : '', away: x.away !== undefined ? x.away : old.away || null, updatedAt: nowIso(), updatedBy: this.me.email };
     }
     this.data.profiles = [...list, { ...old, ...rec }];
     this.persist();
@@ -688,7 +752,7 @@ export const store = {
     R.parseList(S.executives).forEach((e) => { const a = get(e); if (a) a.exec = true; });
     R.parseList(S.deptMembers).forEach((e) => { if (e[0] !== '@') { const a = get(e); if (a) a.dept = true; } });
     R.parseList(S.projectCreators).forEach((e) => { if (e[0] !== '@') { const a = get(e); if (a) a.creator = true; } });
-    for (const x of this.data.profiles || []) { const a = get(x.email); if (a) Object.assign(a, { title: x.title || '', org: x.org || '', phone: x.phone || '', v: x.v || '' }); }
+    for (const x of this.data.profiles || []) { const a = get(x.email); if (a) Object.assign(a, { title: x.title || '', org: x.org || '', phone: x.phone || '', v: x.v || '', away: x.away || null }); }
     return Object.values(by).sort((a, b) => b.user - a.user || a.email.localeCompare(b.email));
   },
   /** บันทึกทีมงาน — สิทธิ์ตาม R.teamRights (เซิร์ฟเวอร์ตรวจซ้ำ) */
@@ -813,6 +877,9 @@ export const store = {
     this.data.projects = this.data.projects.filter((x) => x.id !== id);
     for (const t of PROJECT_TABLES) this.data[t] = this.data[t].filter((x) => x.projectId !== id);
     this.kCache.delete(id);
+    this.punchCache.delete(id);
+    this.qcCache.delete(id);
+    this.chgCache.delete(id);
     if (soft && this.canTrash) {
       const info = { ...trashInfo({ ...p, deletedAt: at, deletedBy: by }), ...(this.direct ? { project: { ...p, deletedAt: at, deletedBy: by } } : {}) };
       this.data.trash = [info, ...(this.data.trash || []).filter((x) => x.id !== id)];
@@ -880,6 +947,9 @@ export const store = {
   // ---------- 1.0.18 ค่า K (ข้อมูลภายใน: เจ้าของโครงการ ผู้ควบคุมงาน คณะกรรมการตรวจรับ) ----------
   /** ข้อมูลที่ดึงมาแล้ว (ในหน่วยความจำเท่านั้น ไม่เก็บลงเครื่อง — ล้างเมื่อออกจากระบบ) */
   kCache: new Map(),
+  punchCache: new Map(),
+  qcCache: new Map(),
+  chgCache: new Map(),
   canK(pid) {
     const p = typeof pid === 'object' ? pid : this.project(pid);
     if (!p || this.legacy) return false;
@@ -887,6 +957,214 @@ export const store = {
   },
   /** ที่เก็บข้อมูลค่า K: server = ระบบของทีมบน Google (เซิร์ฟเวอร์ตรวจสิทธิ์ทุกครั้ง) · device = เบราว์เซอร์เครื่องนี้ */
   get kWhere() { return this.mode === 'gas' ? 'server' : 'device'; },
+  // ---------- 1.0.37 รายการแก้ไขงาน (Punch list) — Google: ดึงเมื่อเปิดแท็บ · โหมดทดลอง: เก็บในเบราว์เซอร์ ----------
+  punchSupported() { return this.mode === 'gas' ? !this.legacy && !this.serverOutdated('1.0.37') : !this.cloud; },
+  canPunchInspect(pid) { return R.canPunchInspect(this.project(pid), this.me); },
+  canPunchFix(pid) { return R.canPunchFix(this.project(pid), this.me); },
+  _punchLocal() { const k = `pt.punch:${backendFor()?.configured() ? backendFor().id : 'local'}`; const db = readJSON(k, {}); return { k, db: db && typeof db === 'object' ? db : {} }; },
+  async punchLoad(pid, { fresh = false } = {}) {
+    const p = this.project(pid);
+    if (!R.canView(p, this.me)) throw permError('คุณไม่มีสิทธิ์ดูโครงการนี้');
+    if (!this.punchSupported()) throw new Error('รายการแก้ไขงานใช้ได้กับระบบหลังบ้าน Google และโหมดทดลอง');
+    if (!fresh && this.punchCache.has(pid)) return this.punchCache.get(pid);
+    let items;
+    if (this.mode === 'gas') {
+      this._assertNewServer('1.0.37', 'รายการแก้ไขงาน');
+      items = (await this.backend.punchList(pid)).items || [];
+    } else items = Object.values(this._punchLocal().db).filter((r) => r && r.projectId === pid);
+    items.sort((a, b) => (+b.no || 0) - (+a.no || 0));
+    this.punchCache.set(pid, items);
+    return items;
+  },
+  async punchSave(pid, item) {
+    const p = this.project(pid);
+    const list = await this.punchLoad(pid);
+    const old = item.id ? list.find((x) => x.id === item.id) : null;
+    let rec;
+    if (this.mode === 'gas') rec = await this.backend.punchSave(pid, item);
+    else {
+      const { k, db } = this._punchLocal();
+      const cur = old ? db[old.id] || old : null;
+      rec = R.cleanPunch({ ...item }, p, this.me, nowIso(), cur, Object.values(db));
+      if (!cur) rec.id = uid('Q');
+      db[rec.id] = rec;
+      if (!writeJSON(k, db)) throw new Error('พื้นที่เก็บข้อมูลในเบราว์เซอร์เต็ม');
+    }
+    const next = list.filter((x) => x.id !== rec.id).concat(rec).sort((a, b) => (+b.no || 0) - (+a.no || 0));
+    this.punchCache.set(pid, next);
+    this._pmine = null;
+    return rec;
+  },
+  // ---------- 1.0.39 แบบตรวจงาน (QC) — Google: ดึงเมื่อเปิดแท็บ · โหมดทดลอง: เก็บในเบราว์เซอร์ ----------
+  qcSupported() { return this.mode === 'gas' ? !this.legacy && !this.serverOutdated('1.0.39') : !this.cloud; },
+  /** 1.0.40 คำขอตรวจงานจากผู้รับจ้าง (ต้องใช้ Code.gs 1.0.40) */
+  qcRequestSupported() { return this.mode === 'gas' ? !this.legacy && !this.serverOutdated('1.0.40') : !this.cloud; },
+  _qcLocal() { const k = `pt.qc:${backendFor()?.configured() ? backendFor().id : 'local'}`; const db = readJSON(k, {}); return { k, db: db && typeof db === 'object' ? db : {} }; },
+  async qcLoad(pid, { fresh = false } = {}) {
+    const p = this.project(pid);
+    if (!R.canView(p, this.me)) throw permError('คุณไม่มีสิทธิ์ดูโครงการนี้');
+    if (!this.qcSupported()) throw new Error('แบบตรวจงานใช้ได้กับระบบหลังบ้าน Google (Code.gs 1.0.39) และโหมดทดลอง');
+    if (!fresh && this.qcCache.has(pid)) return this.qcCache.get(pid);
+    const items = this.mode === 'gas' ? ((await this.backend.qcList(pid)).items || []) : Object.values(this._qcLocal().db).filter((r) => r && r.projectId === pid);
+    items.sort((a, b) => (+b.no || 0) - (+a.no || 0));
+    this.qcCache.set(pid, items);
+    return items;
+  },
+  async qcSave(pid, item) {
+    const p = this.project(pid);
+    const list = await this.qcLoad(pid);
+    let rec;
+    if (this.mode === 'gas') rec = await this.backend.qcSave(pid, item);
+    else {
+      const { k, db } = this._qcLocal();
+      const cur = item.id ? db[item.id] || list.find((x) => x.id === item.id) : null;
+      if (item.id && !cur) throw new Error('ไม่พบแบบตรวจงานนี้ (อาจถูกลบไปแล้ว)');
+      rec = R.cleanInspection({ ...item }, p, this.me, nowIso(), cur, Object.values(db));
+      if (!cur) rec.id = uid('C');
+      db[rec.id] = rec;
+      if (!writeJSON(k, db)) throw new Error('พื้นที่เก็บข้อมูลในเบราว์เซอร์เต็ม');
+    }
+    this.qcCache.set(pid, list.filter((x) => x.id !== rec.id).concat(rec).sort((a, b) => (+b.no || 0) - (+a.no || 0)));
+    this._pmine = null;
+    return rec;
+  },
+  async qcDelete(pid, id) {
+    const cur = (this.qcCache.get(pid) || []).find((x) => x.id === id);
+    const ownReq = cur && cur.status === 'request' && R.norm(cur.createdByEmail) === R.norm(this.me?.email);
+    if (!ownReq && !this.canPunchInspect(pid)) throw permError('ลบแบบตรวจงานได้เฉพาะผู้ควบคุมงาน คณะกรรมการตรวจรับ และเจ้าของโครงการ');
+    if (this.mode === 'gas') await this.backend.qcDelete(id);
+    else { const { k, db } = this._qcLocal(); delete db[id]; writeJSON(k, db); }
+    this.qcCache.set(pid, (this.qcCache.get(pid) || []).filter((x) => x.id !== id));
+    this._pmine = null;
+  },
+  // ---------- 1.0.39 ทะเบียนแก้ไขสัญญา (งานเพิ่ม-ลด ขยายเวลา งด/ลดค่าปรับ) ----------
+  chgSupported() { return this.qcSupported(); },
+  canEditContract(pid) { return R.canEditContract(this.project(pid), this.me); },
+  _chgLocal() { const k = `pt.chg:${backendFor()?.configured() ? backendFor().id : 'local'}`; const db = readJSON(k, {}); return { k, db: db && typeof db === 'object' ? db : {} }; },
+  async chgLoad(pid, { fresh = false } = {}) {
+    const p = this.project(pid);
+    if (!R.canView(p, this.me)) throw permError('คุณไม่มีสิทธิ์ดูโครงการนี้');
+    if (!this.chgSupported()) throw new Error('ทะเบียนแก้ไขสัญญาใช้ได้กับระบบหลังบ้าน Google (Code.gs 1.0.39) และโหมดทดลอง');
+    if (!fresh && this.chgCache.has(pid)) return this.chgCache.get(pid);
+    const items = this.mode === 'gas' ? ((await this.backend.chgList(pid)).items || []) : Object.values(this._chgLocal().db).filter((r) => r && r.projectId === pid);
+    items.sort((a, b) => (+b.no || 0) - (+a.no || 0));
+    this.chgCache.set(pid, items);
+    return items;
+  },
+  async chgSave(pid, item) {
+    const p = this.project(pid);
+    const list = await this.chgLoad(pid);
+    let rec;
+    if (this.mode === 'gas') rec = await this.backend.chgSave(pid, item);
+    else {
+      const { k, db } = this._chgLocal();
+      const cur = item.id ? db[item.id] || list.find((x) => x.id === item.id) : null;
+      if (item.id && !cur) throw new Error('ไม่พบรายการนี้ (อาจถูกลบไปแล้ว)');
+      rec = R.cleanChange({ ...item }, p, this.me, nowIso(), cur, Object.values(db));
+      if (!cur) rec.id = uid('V');
+      db[rec.id] = rec;
+      if (!writeJSON(k, db)) throw new Error('พื้นที่เก็บข้อมูลในเบราว์เซอร์เต็ม');
+    }
+    this.chgCache.set(pid, list.filter((x) => x.id !== rec.id).concat(rec).sort((a, b) => (+b.no || 0) - (+a.no || 0)));
+    this._pmine = null;
+    return rec;
+  },
+  async chgDelete(pid, id) {
+    if (!this.canEditContract(pid)) throw permError('คุณไม่มีสิทธิ์แก้ทะเบียนแก้ไขสัญญาของโครงการนี้');
+    if (this.mode === 'gas') await this.backend.chgDelete(id);
+    else { const { k, db } = this._chgLocal(); if (db[id]?.applied) throw new Error('รายการที่ปรับเข้าสัญญาแล้วลบไม่ได้ (เก็บเป็นหลักฐาน)'); delete db[id]; writeJSON(k, db); }
+    this.chgCache.set(pid, (this.chgCache.get(pid) || []).filter((x) => x.id !== id));
+  },
+  /** 1.0.38 รายการแก้ไขงานที่รอฉันทุกโครงการ (เก็บไว้ 60 วินาที) */
+  async punchMine({ fresh = false, maxAge = 60000 } = {}) {
+    if (!this.punchSupported() || !this.me?.email) return [];
+    if (!fresh && this._pmine && this._pmine.who === this.me.email && Date.now() - this._pmine.at < maxAge) return this._pmine.items;
+    let items; let qc = []; let chg = [];
+    if (this.mode === 'gas') {
+      if (this.serverOutdated('1.0.38')) return [];
+      const r = await this.backend.punchMine();
+      items = r.items || []; qc = r.qc || []; chg = r.chg || [];
+    } else {
+      const byId = new Map(this.data.projects.filter((p) => R.canView(p, this.me)).map((p) => [p.id, p]));
+      items = Object.values(this._punchLocal().db).filter((r) => r && byId.has(r.projectId))
+        .map((r) => ({ ...r, need: R.punchNeedsMe(r, byId.get(r.projectId), this.me) })).filter((r) => r.need);
+      // 1.0.40 แบบตรวจงาน/แก้ไขสัญญาที่รอฉัน
+      qc = Object.values(this._qcLocal().db).filter((r) => r && byId.has(r.projectId)).map((r) => ({ ...r, need: R.qcNeedsMe(r, byId.get(r.projectId), this.me) })).filter((r) => r.need);
+      chg = Object.values(this._chgLocal().db).filter((r) => r && byId.has(r.projectId)).map((r) => ({ ...r, need: R.chgNeedsMe(r, byId.get(r.projectId), this.me) })).filter((r) => r.need);
+    }
+    this._pmine = { at: Date.now(), items, qc, chg, who: this.me.email };
+    try { window.dispatchEvent(new CustomEvent('pt:work')); } catch { /* ไม่มีหน้าต่าง */ }
+    return items;
+  },
+  /** รูปก่อนแก้/หลังแก้: ย่อด้านยาวไม่เกิน 1600 จุด (JPEG) แล้วอัปโหลดเข้าหมวด "รูปรายการแก้ไขงาน" */
+  /** 1.0.40 โหลดรายการแก้ไขงาน/แบบตรวจงาน/แก้ไขสัญญาของโครงการพร้อมกัน — หลังบ้าน Google ใช้คำขอเดียวแทน 3 → [punch, qc, chg] */
+  async loadExtras(pid) {
+    const has = [this.punchSupported() ? this.punchCache.has(pid) : true, this.qcSupported() ? this.qcCache.has(pid) : true, this.chgSupported() ? this.chgCache.has(pid) : true];
+    if (this.mode === 'gas' && !has.every(Boolean) && !this.serverOutdated('1.0.40') && R.canView(this.project(pid), this.me)) {
+      try {
+        const r = await this.backend.extrasList(pid);
+        const sorted = (xs) => (xs || []).sort((a, b) => (+b.no || 0) - (+a.no || 0));
+        if (!has[0]) this.punchCache.set(pid, sorted(r.punch)); if (!has[1]) this.qcCache.set(pid, sorted(r.qc)); if (!has[2]) this.chgCache.set(pid, sorted(r.chg));
+      } catch { /* ใช้ทางเดิมด้านล่าง */ }
+    }
+    const one = (ok, fn) => (ok ? fn().catch(() => []) : Promise.resolve([]));
+    return Promise.all([one(this.punchSupported(), () => this.punchLoad(pid)), one(this.qcSupported(), () => this.qcLoad(pid)), one(this.chgSupported(), () => this.chgLoad(pid))]);
+  },
+  /** 1.0.40 ตัวชี้วัดคุณภาพทุกโครงการ (สรุปผู้บริหาร) — เก็บไว้ 2 นาที */
+  async qualityAll() {
+    if (!this.qcSupported()) return [];
+    if (this._qall && this._qall.who === this.me?.email && Date.now() - this._qall.at < 120000) return this._qall.items;
+    let items;
+    if (this.mode === 'gas') { if (this.serverOutdated('1.0.40')) return []; items = (await this.backend.qualityAll()).items || []; }
+    else {
+      const today = this.thaiNow().date;
+      const pick = (db, pid) => Object.values(db).filter((r) => r && r.projectId === pid);
+      const pu = this._punchLocal().db; const qc = this._qcLocal().db; const ch = this._chgLocal().db;
+      items = this.data.projects.filter((p) => !p.deletedAt && R.canView(p, this.me)).map((p) => R.qualityRow(p, pick(pu, p.id), pick(qc, p.id), pick(ch, p.id), today))
+        .filter((r) => r.total || r.qcDone || r.chgAmt || r.chgDays || r.pending);
+    }
+    this._qall = { at: Date.now(), items, who: this.me?.email };
+    return items;
+  },
+  /** 1.0.40 แม่แบบรายการตรวจของโครงการ: บันทึกทั้งชุด */
+  async qcTplSave(pid, templates) {
+    const p = this.project(pid);
+    if (!R.canPunchInspect(p, this.me)) throw permError('จัดการแม่แบบรายการตรวจได้เฉพาะผู้ตรวจของโครงการ');
+    let list;
+    if (this.mode === 'gas') list = (await this.backend.qcTplSave(pid, templates)).qcTpl || [];
+    else list = R.cleanQcTpl(templates);
+    p.qcTpl = list;
+    this.persist();
+    return list;
+  },
+  /** 1.0.40 อัปโหลดลายมือชื่อ (PNG) ของแบบตรวจงาน → รหัสไฟล์ */
+  async uploadSign(pid, blob, who = '') {
+    const f = new File([blob], `sign-${Date.now()}.png`, { type: 'image/png' });
+    return this.uploadFile(pid, R.QC_FILE_CATEGORY, f, { qcId: 'C', sign: true, note: `ลายมือชื่อ ${who}`.trim() });
+  },
+  async uploadPunchPhoto(pid, file, note = '', { qc = false, plan = false } = {}) {
+    if (!/^image\//.test(file?.type || '')) throw new Error('เลือกไฟล์รูปภาพ (JPG/PNG)');
+    if (!plan) { const pp = this.project(pid); file = await prepSitePhoto(file, { lines: [pp ? `${pp.code ? `${pp.code} · ` : ''}${pp.name}` : '', `${note ? `${note} · ` : ''}${this.me.name || this.me.email}`], max: 1600 }); } // 1.0.45
+    const url = await shrinkImage(file, plan ? 2600 : 1600);
+    const mt = /^data:(image\/[\w.+-]+);base64,(.*)$/.exec(url || '');
+    if (!mt) throw new Error('เปิดรูปนี้ไม่ได้ — ลองไฟล์ JPG/PNG อื่น');
+    const bin = atob(mt[2]);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const type = /png/.test(mt[1]) ? 'image/png' : 'image/jpeg';
+    const stem = String(file.name || '').replace(/\.[^.]+$/, '').replace(/[\\/:*?"<>|]+/g, '-').slice(0, 60) || `punch-${Date.now()}`;
+    const f = new File([bytes], `${stem}.${type === 'image/png' ? 'png' : 'jpg'}`, { type });
+    if (plan) return this.uploadFile(pid, R.PLAN_FILE_CATEGORY, f, { planId: 'P', note });
+    return qc ? this.uploadFile(pid, R.QC_FILE_CATEGORY, f, { qcId: 'C', note }) : this.uploadFile(pid, R.PUNCH_FILE_CATEGORY, f, { punchId: 'Q', note });
+  },
+  async punchDelete(pid, id) {
+    if (!this.canPunchInspect(pid)) throw permError('ลบรายการได้เฉพาะผู้ควบคุมงาน คณะกรรมการตรวจรับ และเจ้าของโครงการ');
+    if (this.mode === 'gas') await this.backend.punchDelete(id);
+    else { const { k, db } = this._punchLocal(); delete db[id]; writeJSON(k, db); }
+    this.punchCache.set(pid, (this.punchCache.get(pid) || []).filter((x) => x.id !== id));
+    this._pmine = null;
+  },
+
   /** { rec: { data, rev, updatedAt, updatedBy, log } | null, index: { 'YYYY-MM': { values, updatedAt, updatedBy } } } */
   async kLoad(pid, { fresh = false } = {}) {
     const p = this.project(pid);
@@ -1085,11 +1363,27 @@ export const store = {
     return this.can(p, 'uploadDocs');
   },
 
-  async uploadFile(pid, category, file, { note = '', updateId = '', subId = '', onProgress, chat = '', refId = '', dailyId = '', team = false } = {}) {
+  async uploadFile(pid, category, file, { note = '', updateId = '', subId = '', onProgress, chat = '', refId = '', dailyId = '', team = false, punchId = '', qcId = '', planId = '', sign = false } = {}) {
     if (dailyId) { updateId = dailyId; subId = ''; chat = ''; }
     if (team) { updateId = ''; subId = ''; chat = ''; dailyId = ''; category = R.TEAM_FILE_CATEGORY; }
+    if (punchId) { updateId = ''; subId = ''; chat = ''; dailyId = ''; team = false; category = R.PUNCH_FILE_CATEGORY; }
+    if (qcId) { updateId = ''; subId = ''; chat = ''; dailyId = ''; team = false; punchId = ''; category = R.QC_FILE_CATEGORY; }
+    if (planId) { updateId = ''; subId = ''; chat = ''; dailyId = ''; team = false; punchId = ''; qcId = ''; category = R.PLAN_FILE_CATEGORY; }
     // ไฟล์แนบของเรื่องขออนุมัติ รูปของบันทึกความคืบหน้า และไฟล์ในห้องสนทนา ใช้สิทธิ์ของงานนั้นแทนสิทธิ์คลังเอกสาร
-    if (team) {
+    if (planId) {
+      // 1.0.39 แบบแปลนสำหรับปักหมุด
+      if (!R.canPunchInspect(this.project(pid), this.me)) throw permError('เพิ่มแบบแปลนได้เฉพาะผู้ตรวจ');
+      if (!/^image\/(jpeg|png|webp)$/.test(file.type || '')) throw new Error('แบบแปลนต้องเป็นไฟล์ภาพ JPG/PNG/WebP');
+    } else if (qcId) {
+      // 1.0.39 รูปแบบตรวจงาน · 1.0.40 ลายมือชื่อ (ผู้รับจ้างลงชื่อรับทราบได้)
+      const pp = this.project(pid);
+      if (!(R.canPunchInspect(pp, this.me) || (sign && R.canPunchFix(pp, this.me)))) throw permError('แนบรูปแบบตรวจงานได้เฉพาะผู้ตรวจ');
+      if (!/^image\/(jpeg|png|webp)$/.test(file.type || '')) throw new Error('ต้องเป็นไฟล์ภาพ JPG/PNG/WebP');
+    } else if (punchId) {
+      // 1.0.37 รูปของรายการแก้ไขงาน
+      if (!R.canPunchFix(this.project(pid), this.me)) throw permError('คุณไม่มีสิทธิ์แนบรูปในรายการแก้ไขงานของโครงการนี้');
+      if (!/^image\/(jpeg|png|webp)$/.test(file.type || '')) throw new Error('รูปของรายการแก้ไขงานต้องเป็นไฟล์ภาพ JPG/PNG/WebP');
+    } else if (team) {
       // 1.0.27 รูปทีมงาน: ผู้ที่แก้ทีมงานได้ · รูปภาพเท่านั้น
       if (!R.canEditTeam(this.project(pid), this.me)) throw permError('คุณไม่มีสิทธิ์เพิ่มรูปทีมงานของโครงการนี้');
       if (!/^image\/(jpeg|png|webp)$/.test(file.type || '')) throw new Error('รูปทีมงานต้องเป็นไฟล์ภาพ JPG/PNG/WebP');
@@ -1117,7 +1411,7 @@ export const store = {
     let rec;
     if (this.cloud) {
       rec = await this.backend.uploadFile({
-        project: this.project(pid), projectId: pid, category, file, note, updateId, subId, by: me.name, byEmail: me.email, chat, refId, dailyId, team,
+        project: this.project(pid), projectId: pid, category, file, note, updateId, subId, by: me.name, byEmail: me.email, chat, refId, dailyId, team, punchId, qcId, planId, sign,
       }, onProgress);
     } else {
       rec = {
@@ -1328,6 +1622,16 @@ export const store = {
     writeJSON(K_READ, marks);
     if (typeof window !== 'undefined') window.dispatchEvent(new Event('pt:chat'));
   },
+  /** 1.0.35 ทำเครื่องหมายว่าอ่านแล้วทุกห้องที่นับในตัวเลขรวม */
+  markAllRead() {
+    const marks = this.readMarks();
+    const me = R.norm(this.me.email);
+    const keys = [...this.channels().filter((c) => c.channel === 'dept' || c.mine).map((c) => c.key),
+      ...this.meetingsVisible().map((m) => `meeting:${m.id}`)];
+    for (const key of keys) { const last = this.messagesOf(key).pop(); if (last) marks[`${me}|${key}`] = last.at; }
+    writeJSON(K_READ, marks);
+    if (typeof window !== 'undefined') window.dispatchEvent(new Event('pt:chat'));
+  },
   unreadOf(key) {
     const me = R.norm(this.me.email);
     const since = this.readMarks()[`${me}|${key}`] || '';
@@ -1463,6 +1767,13 @@ export const store = {
     const out = [];
     const projects = pid ? [this.project(pid)].filter(Boolean) : this.visibleProjects();
     const base = (p) => `#/p/${encodeURIComponent(p.id)}`;
+    // 1.0.43 รายงานประจำวันในช่วงเวลา จัดกลุ่มตามโครงการครั้งเดียว (เดิมวนทุกฉบับทุกโครงการ)
+    const dByP = new Map();
+    for (const d of this.data.daily) {
+      if (String(d.createdAt || '') < from && !(d.reqAck && String(d.reqAck.at || '') >= from)) continue;
+      if (!dByP.has(d.projectId)) dByP.set(d.projectId, []);
+      dByP.get(d.projectId).push(d);
+    }
     for (const p of projects) {
       for (const s of this.subsOf(p.id)) {
         for (const h of s.history || []) {
@@ -1474,11 +1785,24 @@ export const store = {
       for (const u of this.updatesOf(p.id)) {
         const at = u.updatedAt || u.createdAt || `${u.date}T00:00:00.000Z`;
         if (String(at) < from) continue;
-        out.push({ at, p, type: 'update', icon: 'chart', who: u.createdBy, text: `บันทึกความคืบหน้า ${u.date ? `วันที่ ${u.date}` : ''}${u.note ? ` — ${u.note}` : ''}`.slice(0, 220), tone: u.issues ? 'warn' : '', extra: u.issues || '', href: `${base(p)}/updates` });
+        out.push({ at, p, type: 'update', icon: 'chart', who: u.createdBy, text: `บันทึกความคืบหน้า ${u.date ? `วันที่ ${fmt.date(u.date)}` : ''}${u.note ? ` — ${u.note}` : ''}`.slice(0, 220), tone: u.issues ? 'warn' : '', extra: u.issues || '', href: `${base(p)}/updates` });
       }
       for (const f of this.data.files.filter((x) => x.projectId === p.id && !x.subId && x.category !== CHAT_FILE_CATEGORY)) {
         if (String(f.uploadedAt) < from) continue;
         out.push({ at: f.uploadedAt, p, type: 'file', icon: 'file', who: f.uploadedBy, text: `เพิ่มเอกสาร "${f.name}" (${f.category})`, href: `${base(p)}/docs` });
+      }
+      // 1.0.42 รายงานประจำวัน · ผลอนุญาตคำขอทำงาน · ผลการตรวจงาน · รายการแก้ไขงานที่ปิด (เฉพาะที่โหลดมาแล้ว — ไม่เรียกหลังบ้านเพิ่ม)
+      for (const d of (dByP.get(p.id) || []).filter((x) => this._seeDaily(x))) {
+        if (String(d.createdAt || '') >= from) out.push({ at: d.createdAt, p, type: 'daily', icon: 'calendar', who: d.createdBy, text: `บันทึก${R.dailyKind(d) === 'contractor' ? ' Daily Report' : 'รายงานประจำวัน'} วันที่ ${fmt.date(d.date)}`, href: `${base(p)}/daily${R.dailyKind(d) === 'contractor' ? '/c' : ''}/${d.date}` });
+        const ra = d.reqAck;
+        if (ra && String(ra.at || '') >= from && R.dailyReqState(d) !== 'wait') out.push({ at: ra.at, p, type: 'daily', icon: ra.st === 'ok' ? 'check' : 'alert', tone: ra.st === 'ok' ? 'ok' : 'bad', who: ra.by, text: `${R.DAILY_REQ_STATE[ra.st]} คำขอทำงานต่อจาก Daily Report ${fmt.date(d.date)}`, href: `${base(p)}/daily/c/${d.date}` });
+      }
+      for (const q of this.qcCache.get(p.id) || []) {
+        if (q.status === 'done' && String(q.doneAt || '') >= from) out.push({ at: q.doneAt, p, type: 'qc', icon: q.result === 'fail' ? 'xcircle' : 'check', tone: q.result === 'fail' ? 'bad' : 'ok', who: q.inspector || q.createdBy, text: `ตรวจงาน QC-${String(q.no).padStart(3, '0')} ${q.title}: ${R.QC_RESULT[q.result] || ''}`, href: `${base(p)}/qc/${encodeURIComponent(q.id)}` });
+      }
+      for (const r of this.punchCache.get(p.id) || []) {
+        const h = r.status === 'closed' ? [...(r.history || [])].reverse().find((x) => x.act === 'close') : null;
+        if (h && String(h.at || '') >= from) out.push({ at: h.at, p, type: 'punch', icon: 'flag', tone: 'ok', who: h.by, text: `ปิดรายการแก้ไขงาน #${r.no} ${r.title}`, href: `${base(p)}/punch/${encodeURIComponent(r.id)}` });
       }
     }
     for (const m of this.meetingsVisible(pid ? pid : undefined)) {
@@ -1564,7 +1888,7 @@ export const store = {
    * 1.0.14: input.files เรียงลำดับรูปได้ — รูปใหม่ใช้ "new:<ลำดับใน files>" · input.captions = { รหัสรูป|new:i: คำบรรยาย }
    *         input.boq = { รหัสรายการ BOQ: ปริมาณ } → บันทึกความคืบหน้าของวันนั้น (ว่าง = ลบที่เคยบันทึกพร้อมรายงานนี้)
    */
-  async saveDaily(input, files = [], { notify = false, onProgress, dryRun = false } = {}) {
+  async saveDaily(input, files = [], { notify = false, onProgress, dryRun = false, alert = false } = {}) {
     this._assertNew('daily', 'รายงานประจำวัน');
     const p = this.project(input.projectId);
     const me = this.me;
@@ -1601,9 +1925,12 @@ export const store = {
     const usesTokens = tokens.some((t) => /^new:\d+$/.test(String(t)));
     const newIds = [];
     let i = 0;
-    for (const f of files) {
+    for (const f0 of files) {
       i++;
       const n = i;
+      onProgress?.(`กำลังเตรียมรูป ${n}/${files.length}`, (n - 1) / files.length);
+      // 1.0.45 ย่อรูปจากกล้อง + ประทับวันเวลา/โครงการ (ปิดได้ที่ ตั้งค่า › บัญชีของฉัน)
+      const f = await prepSitePhoto(f0, { lines: [`${p.code ? `${p.code} · ` : ''}${p.name}`, `รายงานประจำวัน ${fmt.date(input.date)}${R.dailyKind(input) === 'contractor' ? ' (ผู้รับจ้าง)' : ''} · ${this.me.name || this.me.email}`] });
       const rec = await this.uploadFile(p.id, DAILY_FILE_CATEGORY, f, { dailyId: id, note: `รายงานประจำวัน ${input.date}`,
         onProgress: (x) => onProgress?.(`กำลังอัปโหลดรูป ${n}/${files.length}`, (n - 1 + x) / files.length) });
       newIds.push(rec.id);
@@ -1617,7 +1944,7 @@ export const store = {
     delete input.boq;
     let saved;
     if (this.serverRules) {
-      saved = detachMail(await this.backend.saveDaily({ ...input, id, files: fileIds }, { notify: notify && kind === '' }));
+      saved = detachMail(await this.backend.saveDaily({ ...input, id, files: fileIds }, { notify: notify && kind === '', alert }));
     } else {
       const fresh = old && this.direct && this.backend.dailyOfProject ? (await this.backend.dailyOfProject(p.id)).find((x) => x.id === id) || old : old;
       saved = R.cleanDaily({ ...input, id, files: fileIds }, p, me, nowIso(), fresh);
@@ -1657,6 +1984,44 @@ export const store = {
     }
     return saved;
   },
+  /** 1.0.42 คำขอทำงานวันถัดไปของผู้รับจ้าง → ผู้ควบคุมงาน/เจ้าของโครงการอนุญาต (ทีละรายการ) · ผู้รับจ้างได้อีเมลผล */
+  get dailyReqOn() { return !this.legacy && (this.mode !== 'gas' || !this.serverOutdated('1.0.42')); },
+  async dailyReqAck(id, { rows, note } = {}) {
+    const d = this.data.daily.find((x) => x.id === id);
+    if (!d) throw new Error('ไม่พบรายงานนี้ (อาจถูกลบไปแล้ว)');
+    if (!this._seeDaily(d)) throw permError('คุณไม่มีสิทธิ์ดูรายงานนี้');
+    if (!this.dailyReqOn) throw new Error('อนุญาตคำขอทำงานในระบบได้หลังอัปเดต Code.gs เป็น 1.0.42');
+    const p = this.project(d.projectId);
+    let saved;
+    if (this.serverRules) {
+      saved = detachMail(await this.backend.dailyReqAck({ id, rows, note, updatedAt: d.updatedAt }));
+    } else {
+      saved = { ...d, reqAck: R.dailyReqAck(d, p, this.me, { rows, note }, nowIso()) };
+      if (this.direct) await this.backend.saveDaily(saved, { isNew: false });
+      const msgs = R.dailyReqMail(p, saved, this.me, this.appUrl());
+      if (msgs.length) detachMail(saved, await this._mail(msgs).catch((e) => ({ error: e.message })));
+    }
+    this._upsert('daily', saved);
+    this._commit();
+    return saved;
+  },
+  /** 1.0.43 ผลคำขอทำงานที่ "ไม่อนุญาต/อนุญาตบางรายการ" ของรายงานที่ฉันเขียน (เมื่อวาน-วันนี้) — ผู้รับจ้างรู้ก่อนเริ่มงาน */
+  dailyReqResultsForMe() {
+    if (!this.dailyReqOn) return [];
+    const from = R.addDaysIso(this.thaiNow().date, -1);
+    const me = String(this.me?.email || '').toLowerCase();
+    return this.data.daily.filter((d) => d.date >= from && d.kind === 'contractor' && String(d.createdByEmail || '').toLowerCase() === me && ['partial', 'no'].includes(R.dailyReqState(d)))
+      .sort((a, b) => String(b.date).localeCompare(String(a.date)));
+  },
+  /** คำขอทำงานที่รอฉันอนุญาต (งานของฉัน/ตัวเลขบนเมนู) */
+  dailyReqsForMe() {
+    if (!this.dailyReqOn) return [];
+    const today = this.thaiNow().date;
+    const from = R.addDaysIso(today, -2); // 1.0.43 กรองวันที่ก่อน (รายงานหลายหมื่นฉบับ — ไม่ต้องคำนวณลายนิ้วมือคำขอทุกฉบับ)
+    return this.data.daily.filter((d) => d.date >= from && d.kind === 'contractor' && (d.request || []).length && R.dailyReqNeedsMe(d, this.project(d.projectId), this.me, today) && this._seeDaily(d))
+      .sort((a, b) => String(b.date).localeCompare(String(a.date)));
+  },
+
   async deleteDaily(id) {
     const d = this.data.daily.find((x) => x.id === id);
     if (!d) return;
@@ -1767,15 +2132,21 @@ export const store = {
       // 1.0.25 S-Curve ณ วันที่ส่ง + รูปถ่ายของสัปดาห์
       c.curves = {};
       for (const p of projects) { try { c.curves[p.id] = weeklyCurve(p, this.boqOf(p.id), this.updatesOf(p.id), today, this.attendanceOf(p.id)); } catch { c.curves[p.id] = null; } }
+      // 1.0.46 งานตามแผน 2 สัปดาห์ข้างหน้า
+      c.ahead = {};
+      for (const p of projects) { try { c.ahead[p.id] = lookaheadRows(p, this.boqOf(p.id), this.updatesOf(p.id), today, 14, this.attendanceOf(p.id)); } catch { c.ahead[p.id] = null; } }
       c.files = of('files');
+      c.punch = [...this.punchCache.values()].flat(); // 1.0.38 สรุปรายการแก้ไขงาน (ที่โหลดไว้)
+      c.qc = [...this.qcCache.values()].flat(); c.chg = [...this.chgCache.values()].flat(); // 1.0.39
       return R.weeklyPlan(c);
     }
     c.month = /^\d{4}-\d{2}$/.test(month) ? month : R.prevMonth(today);
     c.progress = this._progressMap(projects, R.monthEnd(c.month));
+    c.daily = of('daily'); // 1.0.46 เหตุด้านความปลอดภัยของเดือน
     if (!projectId) return R.monthlyPlan(c).filter((m) => m.to.length);
     const p = projects[0];
     if (!p) return [];
-    const m = R.monthlyReportEmail({ rows: [R.monthRow(p, c.progress[p.id], c.subs, c.reqs, c.settings, c.month, c.nowIso)], month: c.month, settings: c.settings, appUrl: c.appUrl });
+    const m = R.monthlyReportEmail({ rows: [R.monthRow(p, c.progress[p.id], c.subs, c.reqs, c.settings, c.month, c.nowIso, c.daily)], month: c.month, settings: c.settings, appUrl: c.appUrl });
     return [{ to: [R.norm(p.ownerEmail)].filter(R.validEmail), kind: 'report', event: 'report-monthly', projectId: p.id, ...m }].filter((x) => x.to.length);
   },
   /** สิทธิ์สั่งส่งรายงาน (เหมือนเซิร์ฟเวอร์) */

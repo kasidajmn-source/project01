@@ -3,6 +3,7 @@ import { store } from '../store.js';
 import { esc, icon, toast, setBusy, openModal, confirmBox, uid } from '../ui.js';
 import { printHtml } from '../printhtml.js';
 import { fillAvatars, openProfileEditor, deptPeople } from './profile.js';
+import { awayChip } from '../away.js';
 
 const R = globalThis.PTRules;
 const ROLE_LABEL = (x) => (x.role === 'owner'
@@ -53,7 +54,7 @@ export function fillPhotos(root, max = 640) {
 const personHTML = (x, { note = true } = {}) => `<li class="tm-person${x.show ? '' : ' is-hidden'}">${faceHTML(x, 64)}
   <span class="tm-txt"><b>${esc(x.name)}</b><small class="tm-role">${esc(ROLE_LABEL(x))}</small>
   ${x.title || x.org ? `<small>${esc([x.title, x.org].filter(Boolean).join(' · '))}</small>` : ''}
-  ${note && x.note ? `<small class="tm-note">${esc(x.note)}</small>` : ''}</span></li>`;
+  ${note && x.note ? `<small class="tm-note">${esc(x.note)}</small>` : ''}${x.email ? awayChip(x.email) : ''}</span></li>`;
 
 /** แผนผังบุคลากรตามลำดับหน้าที่ (บนลงล่าง) */
 export function teamChartHTML(p) {

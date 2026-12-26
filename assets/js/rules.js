@@ -108,6 +108,7 @@
     openVote: 'เปิดโหวต',
     vote: 'โหวต',
     closeVote: 'ปิดโหวต',
+    nudge: 'ส่งเตือนผู้พิจารณา', // 1.0.43
   };
 
   // ---------- ตัวช่วยทั่วไป ----------
@@ -605,15 +606,71 @@
     return { sub: sub, event: 'cancelled' };
   }
 
+  /** "@คำ" ที่ตามด้วยช่องว่าง/เครื่องหมาย/จบข้อความ (กัน @v ไปตรงกับ @vendor) */
+  function hasMention(t, k) {
+    var from = 0, i;
+    while ((i = t.indexOf('@' + k, from)) >= 0) {
+      var nx = t.charAt(i + k.length + 1);
+      if (!nx || /[\s,.!?;:)\]}"'\u0e2f\u0e46]/.test(nx)) return true;
+      from = i + 1;
+    }
+    return false;
+  }
+  /** 1.0.38 @กล่าวถึง: สมาชิกที่ถูกพิมพ์ "@ชื่อ" หรือ "@อีเมล" ในความเห็น → [อีเมล] (ไม่รวมผู้เขียน · สูงสุด 10 คน) */
+  function mentionsIn(text, p, actorEmail) {
+    var t = ' ' + String(text || '').toLowerCase();
+    if (t.indexOf('@') < 0) return [];
+    var me = norm(actorEmail);
+    var out = [];
+    members(p).forEach(function (m) {
+      var e = norm(m.email);
+      if (!e || e === me || out.indexOf(e) >= 0) return;
+      var name = String(m.name || '').trim().toLowerCase();
+      var keys = [e, e.split('@')[0]];
+      if (name) { keys.push(name); var parts = name.replace(/^(นาย|นางสาว|นาง|น\.ส\.|ดร\.|ว่าที่ ?ร\.ต\.)\s*/, '').split(/\s+/); if (parts[0] && parts[0].length >= 2) keys.push(parts[0]); }
+      if (keys.some(function (k) { return k && hasMention(t, k); })) out.push(e);
+    });
+    return out.slice(0, 10);
+  }
+
   function commentSub(subIn, p, actor, text, nowIso, files) {
     var sub = clone(subIn);
     if (!canComment(sub, p, actor)) throw fail('คุณไม่มีสิทธิ์แสดงความเห็นในเรื่องนี้', 'forbidden');
     text = cut(text, MAX_COMMENT);
     if (!text && !(files && files.length)) throw fail('กรุณาพิมพ์ความเห็น', 'invalid');
     if (files && files.length) sub.files = (sub.files || []).concat(files);
-    sub.history.push(hist(actor, 'comment', { at: nowIso, step: sub.currentStep || 0, comment: text, files: (files || []).slice() }));
+    var ment = mentionsIn(text, p, actor.email);
+    sub.history.push(hist(actor, 'comment', { at: nowIso, step: sub.currentStep || 0, comment: text, files: (files || []).slice(), mentions: ment }));
     sub.updatedAt = nowIso;
     return { sub: sub, event: 'commented' };
+  }
+
+  /** 1.0.43 ส่งเตือนผู้พิจารณา (แนวคิด Procore "Send reminder" / DocuSign "Remind") — ผู้ส่งเรื่องหรือเจ้าของโครงการ
+   *  เรื่องรอพิจารณาในขั้นนี้มาแล้วอย่างน้อย 1 วัน และเตือนครั้งก่อน (ขั้นเดียวกัน) เกิน 24 ชั่วโมง — กันส่งอีเมลรัว */
+  var NUDGE_GAP_MS = 24 * 3600e3;
+  function nudgeInfo(sub, p, actor, nowIso) {
+    var out = { can: false, why: '', next: '', last: '' };
+    if (!sub || sub.status !== 'pending') { out.why = 'เรื่องนี้ไม่ได้รอพิจารณา'; return out; }
+    var me = norm(actor && actor.email);
+    var mine = norm(sub.submittedBy) === me || isOwner(p, actor);
+    if (!mine) { out.why = 'ส่งเตือนได้เฉพาะผู้ส่งเรื่องหรือเจ้าของโครงการ'; return out; }
+    if (currentApprovers(sub, p).indexOf(me) >= 0) { out.why = 'คุณเป็นผู้พิจารณาขั้นนี้เอง'; return out; }
+    var now = Date.parse(nowIso) || Date.now();
+    var from = Date.parse(sub.stepStartedAt || sub.submittedAt) || 0;
+    var last = (sub.history || []).filter(function (h) { return h.action === 'nudge' && (h.step || 0) === (sub.currentStep || 0); }).pop();
+    if (last) out.last = last.at;
+    var t = Math.max(from + NUDGE_GAP_MS, last ? (Date.parse(last.at) || 0) + NUDGE_GAP_MS : 0);
+    if (now < t) { out.why = last ? 'เพิ่งส่งเตือนไป — ส่งได้อีกครั้งหลัง 24 ชั่วโมง' : 'ส่งเตือนได้เมื่อรอพิจารณาครบ 1 วัน'; out.next = new Date(t).toISOString(); return out; }
+    out.can = true;
+    return out;
+  }
+  function nudgeSub(subIn, p, actor, text, nowIso) {
+    var info = nudgeInfo(subIn, p, actor, nowIso);
+    if (!info.can) throw fail(info.why, /เฉพาะ|เอง/.test(info.why) ? 'forbidden' : 'invalid');
+    var sub = clone(subIn);
+    sub.history.push(hist(actor, 'nudge', { at: nowIso, step: sub.currentStep || 0, comment: cut(text, 500) }));
+    sub.updatedAt = nowIso;
+    return { sub: sub, event: 'nudged' };
   }
 
   /** ทำรายการกับเรื่อง: action = approve | reject | resubmit | cancel | comment */
@@ -626,6 +683,7 @@
     if (action === 'openVote') return openVote(sub, p, actor, opts.vote, nowIso, opts.files);
     if (action === 'vote') return castVote(sub, p, actor, opts.option, opts.comment, nowIso);
     if (action === 'closeVote') return closeVote(sub, p, actor, opts.option, opts.comment, nowIso);
+    if (action === 'nudge') return nudgeSub(sub, p, actor, opts.comment, nowIso);
     throw fail('ไม่รู้จักคำสั่ง ' + action, 'invalid');
   }
 
@@ -736,6 +794,8 @@
     // 1.0.9 จำกัดความยาวข้อความ และชนิดข้อมูลของรายการ
     ['code', 'contractNo'].forEach(function (k) { if (p[k] != null) p[k] = cut(p[k], 60); });
     ['type', 'contractor', 'manager', 'location', 'owner', 'contractorRep'].forEach(function (k) { if (p[k] != null) p[k] = cut(p[k], 200); });
+    // 1.0.37 พิกัดหน้างาน "lat,lon" (ใช้ดึงสภาพอากาศอัตโนมัติ) — รูปแบบไม่ถูกต้อง = ว่าง
+    if (p.geo != null) { var gm = /^\s*(-?\d{1,2}(?:\.\d{1,7})?)\s*,\s*(-?\d{1,3}(?:\.\d{1,7})?)\s*$/.exec(String(p.geo)); p.geo = gm && Math.abs(+gm[1]) <= 90 && Math.abs(+gm[2]) <= 180 ? (+gm[1]) + ',' + (+gm[2]) : ''; }
     // 1.0.11 ข้อมูลหัวแบบฟอร์ม กฟผ. (FM-001/FM-002): แผนก กอง ฝ่าย เลขที่งาน PM-Order
     ['orgSection', 'orgDivision', 'orgDept', 'pmOrder'].forEach(function (k) { if (p[k] != null) p[k] = cut(p[k], 120); });
     if (p.description != null) p.description = cut(p.description, 5000);
@@ -809,6 +869,7 @@
     // 1.0.33 นโยบายความปลอดภัย (0 = ปิด)
     if (o.inactiveDays != null) o.inactiveDays = pickDays(o.inactiveDays, INACTIVE_OPTIONS);
     if (o.closedGraceDays != null) o.closedGraceDays = pickDays(o.closedGraceDays, CLOSED_GRACE_OPTIONS);
+    if (o.previewWatermark != null) o.previewWatermark = ['outside', 'all'].indexOf(String(o.previewWatermark)) >= 0 ? String(o.previewWatermark) : ''; // 1.0.34
     return o;
   }
   /** 1.0.33 ตัวเลือกนโยบาย: ระงับบัญชีที่ไม่ได้ใช้ (วัน) · ผู้รับจ้างดูโครงการที่ปิดแล้วได้อีก (วัน) */
@@ -837,6 +898,13 @@
     var t = Date.parse(closedSince(p));
     if (!isFinite(t)) return false;
     return (nowMs || Date.now()) - t > days * 864e5;
+  }
+  /** 1.0.34 ลายน้ำบนตัวอย่างไฟล์: '' ปิด · 'outside' เฉพาะผู้รับจ้าง/ทีมผู้รับจ้างของโครงการนั้น · 'all' ทุกคน */
+  function watermarkFor(settings, p, user) {
+    var w = String((settings && settings.previewWatermark) || '');
+    if (!w || !user) return false;
+    if (w === 'all') return true;
+    return !!(p && OUTSIDE_ROLES.indexOf(roleOf(p, user.email)) >= 0 && !isOwner(p, user));
   }
   /** 1.0.33 บัญชีที่ไม่ได้ใช้งานเกินกำหนด (ใช้ตอนเข้าสู่ระบบ) — u = แถวใน Users · ผู้ใช้ใหม่ (ยังไม่เคยเข้า) ไม่ถูกระงับ */
   function inactiveLocked(u, days, nowMs) {
@@ -1076,6 +1144,9 @@
       case 'commented':
         info = [sub.submittedBy].concat(currentApprovers(sub, p), byLevel(['all']), deciders);
         break;
+      case 'nudged':
+        action = currentApprovers(sub, p); // 1.0.43 เตือนเฉพาะผู้พิจารณาขั้นปัจจุบัน
+        break;
       case 'cancelled':
         info = currentApprovers(subWithStatus(sub, 'pending'), p).concat(byLevel(['all']));
         break;
@@ -1177,6 +1248,7 @@
     approved: { action: 'ผลการพิจารณา: ผ่าน', info: 'ผลการพิจารณา: ผ่าน' },
     rejected: { action: 'ผลการพิจารณา: ไม่ผ่าน', info: 'ผลการพิจารณา: ไม่ผ่าน' },
     commented: { action: 'มีความเห็นใหม่', info: 'มีความเห็นใหม่' },
+    nudged: { action: 'เตือน: เรื่องรอคุณพิจารณา', info: 'เตือน: เรื่องรอคุณพิจารณา' },
     cancelled: { action: 'เรื่องถูกยกเลิก', info: 'เรื่องถูกยกเลิก' },
     voteOpened: { action: 'ขอให้โหวตเลือกรูปแบบ', info: 'เปิดโหวตเลือกรูปแบบ' },
     voteTie: { action: 'ผลโหวตเท่ากัน รอประธานชี้ขาด', info: 'ผลโหวตเท่ากัน' },
@@ -1256,6 +1328,16 @@
     };
     if (rc.action.length) out.push(mk(rc.action, 'action', event));
     if (rc.info.length) out.push(mk(rc.info, 'info', event));
+    // 1.0.38 ผู้ถูก @กล่าวถึง ได้รับอีเมลเสมอ (แม้ตั้งไม่รับอีเมลเพื่อทราบ)
+    if (event === 'commented' && sub && sub.history && sub.history.length) {
+      var lastH = sub.history[sub.history.length - 1];
+      var ment = (lastH.mentions || []).filter(function (e) { return validEmail(e) && rc.action.indexOf(e) < 0 && rc.info.indexOf(e) < 0 && e !== norm(actor.email); });
+      if (ment.length) {
+        var mm = mk(ment, 'info', event);
+        mm.subject = (p.code ? '[' + p.code + '] ' : '') + (actor.name || actor.email) + ' กล่าวถึงคุณ — ' + subNo(sub) + ' ' + sub.title;
+        out.push(mm);
+      }
+    }
     if ((event === 'submitted' || event === 'resubmitted') && sub && sub.vote && sub.vote.status === 'open') {
       var extra = recipients(p, 'voteOpened', sub, actor.email).action.filter(function (e) { return rc.action.indexOf(e) < 0; });
       if (extra.length) out.push(mk(extra, 'action', 'voteOpened'));
@@ -1590,15 +1672,18 @@
     var capIn = isPlainObj(input.captions) ? input.captions : {};
     files.forEach(function (fid) { if (Object.prototype.hasOwnProperty.call(capIn, fid) && String(capIn[fid] || '').trim()) caps[fid] = cut(capIn[fid], 300); });
     var pm = w.pm25 === '' || w.pm25 == null || !isFinite(+w.pm25) ? '' : Math.max(0, Math.min(1000, Math.round(+w.pm25)));
+    // 1.0.38 ปริมาณฝนรวมของวัน (มม.) — หลักฐานประกอบการขอขยายเวลา
+    var rain = w.rain === '' || w.rain == null || !isFinite(+w.rain) ? '' : Math.max(0, Math.min(1000, Math.round(+w.rain * 10) / 10));
     var d = {
       id: existing ? existing.id : input.id, projectId: p.id, date: input.date, kind: kind,
-      weather: { am: ownKey(WEATHER, w.am) ? w.am : '', pm: ownKey(WEATHER, w.pm) ? w.pm : '', night: ownKey(WEATHER, w.night) ? w.night : '', pm25: pm },
+      weather: { am: ownKey(WEATHER, w.am) ? w.am : '', pm: ownKey(WEATHER, w.pm) ? w.pm : '', night: ownKey(WEATHER, w.night) ? w.night : '', pm25: pm, rain: rain },
       workHours: cut(input.workHours, 40), manpower: rows_(input.manpower, ['trade', 'count'], 40), equipment: rows_(input.equipment, ['name', 'count'], 40),
       work: cut(input.work, 4000), rows: cleanWorkRows(input.rows), materials: cut(input.materials, 2000),
       stoppage: { stopped: !!st.stopped, hours: Math.max(0, Math.min(24, +st.hours || 0)), reason: cut(st.reason, 500) },
       safety: cut(input.safety, 2000), instructions: kind === 'contractor' ? '' : cut(input.instructions, 2000), files: files, captions: caps,
       // 1.0.31 สถานที่/จุดที่ทำงานวันนี้ · ผู้แทนผู้รับจ้างวันนี้ · ปัญหาและอุปสรรค · การแก้ไข
       location: cut(input.location, 200), rep: cut(input.rep, 120), problems: cut(input.problems, 2000), solutions: cut(input.solutions, 2000),
+      incident: ownKey(INCIDENT, input.incident) ? input.incident : '', // 1.0.45
       // 1.0.14 งานที่ผู้รับจ้างขอทำวันถัดไป (Daily Request) — ใช้ในแบบ PT-F07
       request: (Array.isArray(input.request) ? input.request : []).slice(0, 30).map(function (r) {
         r = isPlainObj(r) ? r : {};
@@ -1606,9 +1691,225 @@
       }).filter(function (r) { return r.work; }),
       createdBy: existing ? existing.createdBy : (actor.name || ''), createdByEmail: existing ? existing.createdByEmail : norm(actor.email),
       createdAt: existing ? existing.createdAt : nowIso, updatedAt: nowIso,
+      // 1.0.42 ผลอนุญาตคำขอทำงานวันถัดไป — ผู้รับจ้างแก้รายงานไม่ลบผล (ถ้าแก้คำขอ ผลเดิมใช้ไม่ได้ ดู dailyReqState)
+      reqAck: kind === 'contractor' && existing && isPlainObj(existing.reqAck) ? existing.reqAck : null,
     };
-    if (!d.work && !d.rows.length && !d.manpower.length && !d.stoppage.stopped && !d.problems && !(kind === 'contractor' && d.request.length)) throw fail('กรุณาบันทึกงานที่ทำ จำนวนคนงาน การหยุดงาน หรือปัญหาที่พบ', 'invalid');
+    if (!d.work && !d.rows.length && !d.manpower.length && !d.stoppage.stopped && !d.problems && !d.incident && !(kind === 'contractor' && d.request.length)) throw fail('กรุณาบันทึกงานที่ทำ จำนวนคนงาน การหยุดงาน หรือปัญหาที่พบ', 'invalid');
     return d;
+  }
+  /** 1.0.42 คำขอทำงานวันถัดไป (Daily Request ในแบบ PT-F07) — ผู้ควบคุมงาน/เจ้าของโครงการอนุญาตทีละรายการ
+   *  แนวคิด: Procore/Fieldwire "permit to work" — ผู้รับจ้างขอ → ผู้ควบคุมงานอนุญาตในระบบ ผู้รับจ้างรู้ผลทางอีเมลก่อนเริ่มงานพรุ่งนี้ */
+  function canAckDailyReq(p, user) { return canWriteDaily(p, user, ''); }
+  /**
+   * 1.0.45 สรุปรายงานประจำวันเป็นข้อความสั้นสำหรับโพสต์ในกลุ่ม LINE/Teams (หน้างานไม่ต้องพิมพ์ซ้ำ)
+   * o: { dateText, boqName(id) → ชื่อรายการ, url, ackText }
+   */
+  function dailyText(d, p, o) {
+    o = o || {}; d = d || {}; p = p || {};
+    var L = [];
+    var line = function (s) { s = String(s == null ? '' : s).replace(/\s+$/, ''); if (s) L.push(s); };
+    var one = function (s) { return String(s || '').replace(/\s*\n\s*/g, ' · ').trim(); };
+    line((dailyKind(d) === 'contractor' ? 'Daily Report ' : 'รายงานประจำวัน ') + (o.dateText || d.date || ''));
+    line(((p.code ? p.code + ' ' : '') + (p.name || '')).trim());
+    var w = d.weather || {};
+    var wt = [['เช้า', w.am], ['บ่าย', w.pm], ['กลางคืน', w.night]].filter(function (x) { return x[1]; }).map(function (x) { return x[0] + ' ' + (WEATHER[x[1]] || x[1]); });
+    if (w.rain !== '' && w.rain != null && +w.rain > 0) wt.push('ฝน ' + w.rain + ' มม.');
+    if (wt.length) line('อากาศ: ' + wt.join(' · '));
+    if (d.location) line('จุดที่ทำงาน: ' + one(d.location));
+    var mp = Array.isArray(d.manpower) ? d.manpower : [];
+    if (mp.length) {
+      var tot = mp.reduce(function (s, r) { return s + (isFinite(+r.count) ? +r.count : 0); }, 0);
+      line('คนงาน ' + tot + ' คน (' + mp.map(function (r) { return (r.trade || 'ไม่ระบุ') + ' ' + (r.count || 0); }).join(' · ') + ')');
+    }
+    var eq = Array.isArray(d.equipment) ? d.equipment : [];
+    if (eq.length) line('เครื่องจักร: ' + eq.map(function (r) { return (r.name || '') + (r.count ? ' ' + r.count : ''); }).join(' · '));
+    var rows = Array.isArray(d.rows) ? d.rows : [];
+    var wl = rows.map(function (r) {
+      var name = r.w || (r.boq && o.boqName ? o.boqName(r.boq) : '') || '';
+      return name ? '• ' + one(name) + (r.q ? ' — ' + r.q + (r.u ? ' ' + r.u : '') : '') : '';
+    }).filter(Boolean);
+    if (!wl.length && d.work) wl = String(d.work).split(/\n+/).map(function (x) { return x.trim(); }).filter(Boolean).map(function (x) { return '• ' + x; });
+    if (wl.length) { line('งานที่ทำ:'); wl.slice(0, 20).forEach(line); if (wl.length > 20) line('… อีก ' + (wl.length - 20) + ' รายการ'); }
+    var st = d.stoppage || {};
+    if (st.stopped) line('หยุดงาน' + (st.hours ? ' ' + st.hours + ' ชม.' : '') + (st.reason ? ' — ' + one(st.reason) : ''));
+    if (d.problems) line('ปัญหา/อุปสรรค: ' + one(d.problems));
+    if (d.solutions) line('การแก้ไข: ' + one(d.solutions));
+    if (ownKey(INCIDENT, d.incident)) line('เหตุด้านความปลอดภัย: ' + INCIDENT[d.incident]);
+    if (d.safety) line('ความปลอดภัย: ' + one(d.safety));
+    var rq = Array.isArray(d.request) ? d.request : [];
+    if (rq.length) {
+      line('ขอทำวันถัดไป' + (o.ackText ? ' (' + o.ackText + ')' : '') + ':');
+      rq.forEach(function (r) { line('• ' + one(r.work) + (r.qty ? ' — ' + r.qty + (r.unit ? ' ' + r.unit : '') : '') + (r.men !== '' && r.men != null ? ' · ' + r.men + ' คน' : '')); });
+    }
+    if (o.url) line('ดูรายงานและรูป: ' + o.url);
+    return L.join('\n');
+  }
+  /** ลายนิ้วมือของคำขอ (แก้คำขอหลังอนุญาต → ผลเดิมใช้ไม่ได้ ต้องอนุญาตใหม่) */
+  function dailyReqSig(list) {
+    var str = (Array.isArray(list) ? list : []).map(function (r) { return [r && r.work, r && r.qty, r && r.unit, r && r.men].join('|'); }).join('\n');
+    var h = 5381;
+    for (var i = 0; i < str.length; i++) h = ((h * 33) ^ str.charCodeAt(i)) >>> 0;
+    return h.toString(36) + '.' + str.length;
+  }
+  /** สถานะคำขอ: '' = ไม่มีคำขอ · wait = รออนุญาต (หรือแก้คำขอหลังอนุญาต) · ok = อนุญาตทั้งหมด · partial = บางรายการ · no = ไม่อนุญาต */
+  function dailyReqState(d) {
+    if (!d || dailyKind(d) !== 'contractor' || !(d.request || []).length) return '';
+    var a = d.reqAck;
+    if (!isPlainObj(a) || a.sig !== dailyReqSig(d.request)) return 'wait';
+    return a.st === 'ok' || a.st === 'partial' || a.st === 'no' ? a.st : 'wait';
+  }
+  var DAILY_REQ_STATE = { wait: 'รออนุญาต', ok: 'อนุญาตแล้ว', partial: 'อนุญาตบางรายการ', no: 'ไม่อนุญาต' };
+  function dailyReqAck(d, p, actor, input, nowIso) {
+    if (!d || dailyKind(d) !== 'contractor' || !(d.request || []).length) throw fail('รายงานนี้ไม่มีคำขอทำงานวันถัดไป', 'invalid');
+    if (!p || d.projectId !== p.id) throw fail('ไม่พบรายงานนี้ในโครงการ', 'invalid');
+    if (!canAckDailyReq(p, actor)) throw fail('เฉพาะผู้ควบคุมงาน/เจ้าของโครงการที่อนุญาตคำขอทำงานได้', 'forbidden');
+    input = isPlainObj(input) ? input : {};
+    var src = Array.isArray(input.rows) ? input.rows : [];
+    var rows = d.request.map(function (r, i) { return src[i] !== false; });
+    var ok = rows.filter(Boolean).length;
+    var note = cut(input.note, 500);
+    if (ok < rows.length && !note) throw fail('ไม่อนุญาตบางรายการ — กรุณาใส่เหตุผลให้ผู้รับจ้าง', 'invalid');
+    return { st: ok === rows.length ? 'ok' : ok ? 'partial' : 'no', rows: rows, note: note, by: cut(actor.name || actor.email, 120), byEmail: norm(actor.email), at: nowIso, sig: dailyReqSig(d.request) };
+  }
+  /** งานของฉัน: คำขอที่รออนุญาต (เฉพาะรายงานล่าสุด 3 วัน — คำขอเก่ากว่านั้นเลยวันทำงานไปแล้ว) */
+  function dailyReqNeedsMe(d, p, me, todayIso) {
+    return !!(p && me && dailyReqState(d) === 'wait' && canAckDailyReq(p, me) && validIsoDate(d.date) && (!todayIso || d.date >= addDaysIso(todayIso, -2)));
+  }
+  /**
+   * 1.0.45 เหตุการณ์ด้านความปลอดภัยในรายงานประจำวัน — นับ "ทำงานต่อเนื่องโดยไม่เกิดอุบัติเหตุ N วัน"
+   * (ป้ายหน้างานที่ทุกไซต์ติด) และแจ้งเจ้าของโครงการทันทีเมื่อมีผู้บาดเจ็บ/ทรัพย์สินเสียหาย
+   */
+  var INCIDENT = { near: 'เกือบเกิดอุบัติเหตุ (Near miss)', first: 'บาดเจ็บเล็กน้อย (ปฐมพยาบาล)', lti: 'บาดเจ็บถึงหยุดงาน (LTI)', prop: 'ทรัพย์สินเสียหาย' };
+  var INCIDENT_ALERT = { first: 1, lti: 1, prop: 1 };
+  var INCIDENT_RANK = { '': 0, near: 1, prop: 2, first: 3, lti: 4 };
+  /** 1.0.46 เหตุที่ร้ายแรงกว่า (รายงานหนึ่งวันเก็บเหตุที่ร้ายแรงที่สุดของวัน) */
+  function worseIncident(a, b) { return (INCIDENT_RANK[b] || 0) > (INCIDENT_RANK[a] || 0) ? b : a; }
+  /** { days, since, lastLti, counts } — นับจาก LTI ล่าสุด หรือวันเริ่มสัญญา/รายงานแรก · ไม่มีฐาน = null */
+  function safeDays(p, dailies, today) {
+    var list = (Array.isArray(dailies) ? dailies : []).filter(function (d) { return d && (!p || d.projectId === p.id) && validIsoDate(String(d.date || '')) && d.date <= today; });
+    var counts = { near: 0, first: 0, lti: 0, prop: 0 };
+    var lastLti = '', first = '';
+    list.forEach(function (d) {
+      if (!first || d.date < first) first = d.date;
+      if (ownKey(INCIDENT, d.incident)) { counts[d.incident]++; if (d.incident === 'lti' && d.date > lastLti) lastLti = d.date; }
+    });
+    var base = lastLti || (p && validIsoDate(String(p.startDate || '')) && p.startDate <= today ? p.startDate : '') || first;
+    if (!base || !validIsoDate(String(today || ''))) return null;
+    var days = Math.max(0, Math.round((Date.parse(today + 'T00:00:00Z') - Date.parse(base + 'T00:00:00Z')) / 864e5));
+    return { days: days, since: base, lastLti: lastLti, counts: counts };
+  }
+  /** 1.0.46 ทะเบียนเหตุการณ์ความปลอดภัย: แยกเหตุแต่ละครั้งจากบรรทัด "[HH:MM น.] ชนิด — รายละเอียด" ในช่องความปลอดภัย
+   *  รายงานที่เลือกชนิดเหตุไว้แต่ไม่มีบรรทัดแบบนี้ (บันทึกเองในฟอร์ม) นับเป็น 1 ครั้งตามชนิดที่เลือก · เรียงวันที่/เวลา */
+  function incidentLog(dailies, from, to) {
+    var byLabel = {};
+    Object.keys(INCIDENT).forEach(function (k) { byLabel[INCIDENT[k]] = k; });
+    var rx = /^\[(\d\d:\d\d) น\.\]\s*(.+?)\s+—\s+([\s\S]*)$/;
+    var out = [];
+    (Array.isArray(dailies) ? dailies : []).forEach(function (d) {
+      if (!d || !validIsoDate(String(d.date || '')) || (from && d.date < from) || (to && d.date > to)) return;
+      var kind = dailyKind(d);
+      var got = 0;
+      String(d.safety || '').split(/\n+/).forEach(function (line) {
+        var m = rx.exec(line.trim());
+        if (!m || !ownKey(byLabel, m[2])) return;
+        got++;
+        out.push({ date: d.date, time: m[1], type: byLabel[m[2]], text: m[3].trim(), kind: kind, by: d.createdBy || '' });
+      });
+      if (!got && ownKey(INCIDENT, d.incident)) {
+        var first = String(d.safety || '').split(/\n+/).map(function (x) { return x.trim(); }).filter(function (x) { return x && x.charAt(0) !== '✓'; })[0] || '';
+        out.push({ date: d.date, time: '', type: d.incident, text: first, kind: kind, by: d.createdBy || '' });
+      }
+    });
+    out.sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : (a.time < b.time ? -1 : a.time > b.time ? 1 : 0); });
+    // เหตุเดียวกันที่ทั้งผู้ควบคุมงานและผู้รับจ้างบันทึก (วันเดียวกัน ชนิดเดียวกัน เวลาห่างไม่เกิน 30 นาที หรือไม่ได้ระบุเวลา) → นับครั้งเดียว
+    var mins = function (t) { var m = /^(\d\d):(\d\d)$/.exec(t || ''); return m ? +m[1] * 60 + +m[2] : null; };
+    var kept = [];
+    out.forEach(function (e) {
+      var dup = null;
+      for (var i = kept.length - 1; i >= 0 && kept[i].date === e.date; i--) {
+        var k = kept[i];
+        if (k.type !== e.type || k.kind === e.kind || k.also) continue;
+        var a = mins(k.time), b = mins(e.time);
+        if (a == null || b == null || Math.abs(a - b) <= 30) { dup = k; break; }
+      }
+      if (dup) { dup.also = e.kind; if (!dup.time && e.time) { dup.time = e.time; if (e.text) dup.text = e.text; } else if (!dup.text && e.text) dup.text = e.text; } else kept.push(e);
+    });
+    var counts = { near: 0, first: 0, lti: 0, prop: 0 };
+    kept.forEach(function (e) { counts[e.type]++; });
+    return { list: kept, counts: counts };
+  }
+  /** อีเมลแจ้งเหตุ (บาดเจ็บ/ทรัพย์สินเสียหาย) ถึงเจ้าของโครงการและผู้ควบคุมงาน — ครั้งแรกที่บันทึกเหตุนั้น */
+  /** 1.0.46 ผู้รับอีเมลแจ้งเหตุตามที่ผู้ดูแลตั้ง (ตั้งค่า › อีเมลอัตโนมัติ) — ไม่ส่งถึงผู้รับจ้าง · ผู้ตั้ง "ไม่รับ" ยังได้รับ (เรื่องความปลอดภัย)
+   *  เลือกไว้แต่ไม่มีใครในบทบาทนั้น → ผู้ควบคุมงาน/ผู้ตรวจ (ไม่ปล่อยให้เหตุบาดเจ็บไม่มีใครรู้) */
+  function incidentRecipients(p, settings) {
+    var r = mailRules(settings || {}).incident;
+    var all = members(p);
+    var contractors = all.filter(function (m) { return m.role === 'contractor'; }).map(function (m) { return norm(m.email); });
+    var out = all.filter(function (m) { return m.role !== 'contractor' && (r.to.indexOf(m.role) >= 0 || (m.role === 'owner' && r.to.indexOf('supervisor') >= 0 && ownerActsAs(p) === 'supervisor')); }).map(function (m) { return m.email; });
+    r.to.forEach(function (k) { if (MAIL_TO[k] && MAIL_TO[k].sys) out = out.concat(emailList((settings || {})[MAIL_TO[k].sys], 50)); });
+    out = out.concat(r.extra);
+    var pi = projectMailRaw(p).incident; // อีเมลเพิ่มเติมของโครงการนี้
+    if (isPlainObj(pi)) out = out.concat(emailList(pi.extra));
+    var withCon = r.to.indexOf('contractor') >= 0;
+    out = uniq(out.map(norm)).filter(function (e) { return e && validEmail(e) && contractors.indexOf(e) < 0; });
+    if (!out.length) out = qcRequestTo(p);
+    // ผู้รับจ้าง (เมื่อเลือกไว้) — ผู้แจ้งถูกตัดออกตอนส่ง (ผู้รับจ้างแจ้งเอง = ผู้รับจ้างคนอื่นในโครงการได้รับ)
+    if (withCon) out = uniq(out.concat(contractors));
+    return out;
+  }
+  function incidentMail(p, d, old, actor, appUrl, force, settings, files) {
+    // force = ชนิดเหตุที่ "แจ้งเหตุด่วน" (1.0.46) — ส่งทุกครั้งที่แจ้ง แม้รายงานวันนั้นมีเหตุชนิดเดียวกันอยู่แล้ว
+    var ev = typeof force === 'string' && INCIDENT_ALERT[force] ? force : (force === true ? d && d.incident : '');
+    if (!p || !d) return [];
+    if (!ev) {
+      if (!INCIDENT_ALERT[d.incident] || (old && old.incident === d.incident)) return [];
+      ev = d.incident;
+    }
+    var to = (settings ? incidentRecipients(p, settings) : qcRequestTo(p)).filter(function (e) { return e && e !== norm(actor.email) && validEmail(e); });
+    if (!to.length) return [];
+    var head = 'แจ้งเหตุด้านความปลอดภัย: ' + INCIDENT[ev];
+    var lead = '<b>' + esc(actor.name || actor.email) + '</b> ' + (force ? 'แจ้งเหตุด่วน' : 'บันทึกเหตุในรายงานประจำวัน') + 'วันที่ ' + esc(thaiDateTime(d.date));
+    var rows = [['โครงการ', esc(p.name)], ['เหตุการณ์', '<b style="color:#B3261E">' + esc(INCIDENT[ev]) + '</b>']];
+    if (d.location) rows.push(['จุดที่ทำงาน', esc(d.location)]);
+    var lines = String(d.safety || '').split(/\n+/).filter(function (x) { return x.trim(); });
+    var latest = force && lines.length ? lines[lines.length - 1] : '';
+    var body = latest
+      ? '<div style="background:#FDECEA;padding:10px 14px;border-radius:6px;white-space:pre-wrap"><b>' + esc(latest) + '</b></div>' + (lines.length > 1 ? '<p style="margin:10px 0 4px;color:#5A6372">บันทึกด้านความปลอดภัยทั้งวัน</p><div style="white-space:pre-wrap;color:#46516A">' + esc(lines.slice(0, -1).join('\n')) + '</div>' : '')
+      : d.safety ? '<div style="background:#FDECEA;padding:10px 14px;border-radius:6px;white-space:pre-wrap">' + esc(d.safety) + '</div>' : '<p style="color:#5A6372">ยังไม่มีรายละเอียด — เปิดรายงานเพื่อดูเพิ่มเติม</p>';
+    var code = p.code ? '[' + p.code + '] ' : '';
+    var link = pageLink(appUrl, '/p/' + encodeURIComponent(p.id) + '/daily/' + (dailyKind(d) === 'contractor' ? 'c/' : '') + encodeURIComponent(d.date));
+    // 1.0.46 รูปเหตุ (คำบรรยาย "เหตุ HH:MM น. …") — แจ้งด่วน = รูปของเหตุล่าสุด · บันทึกในฟอร์ม = รูปเหตุของวันนั้น (สูงสุด 3 รูป)
+    var inl = [], photoHtml = '';
+    if (Array.isArray(files) && files.length && Array.isArray(d.files)) {
+      var byId = {}; files.forEach(function (f) { if (f && f.id) byId[f.id] = f; });
+      var caps = isPlainObj(d.captions) ? d.captions : {};
+      var ids = d.files.filter(function (id) { return byId[id] && /^image\//.test(byId[id].mime || '') && /^เหตุ /.test(String(caps[id] || '')); });
+      var lt = (/^\[(\d\d:\d\d) น\.\]/.exec(String(latest || '')) || [])[1] || '';
+      if (force && lt) ids = ids.filter(function (id) { return String(caps[id]).indexOf('เหตุ ' + lt + ' น.') === 0; });
+      ids.slice(0, 3).forEach(function (id, n) {
+        inl.push({ cid: 'incph' + (n + 1), file: photoRef(byId[id]) });
+        photoHtml += '<div style="margin:8px 0">' + inlineImg('incph' + (n + 1), 'width="300" style="display:block;width:100%;max-width:300px;height:auto;border-radius:4px"', caps[id]) + '<div style="font-size:12px;color:#46516A;margin-top:2px">' + esc(caps[id]) + '</div></div>';
+      });
+    }
+    var msg = { to: to, kind: 'action', event: 'incident', subject: code + head + ' — ' + thaiDateTime(d.date), html: layout(head, lead, rows, body + photoHtml, link, 'เปิดรายงานประจำวัน') };
+    if (inl.length) msg.inline = inl;
+    return [msg];
+  }
+  function dailyReqMail(p, d, actor, appUrl) {
+    if (!p || !d || !isPlainObj(d.reqAck)) return [];
+    var a = d.reqAck;
+    var to = [norm(d.createdByEmail)].filter(function (e) { return e && e !== norm(actor.email) && validEmail(e); });
+    if (!to.length) return [];
+    var head = 'ผลคำขอทำงานวันถัดไป: ' + DAILY_REQ_STATE[a.st];
+    var lead = '<b>' + esc(actor.name || actor.email) + '</b> พิจารณาคำขอทำงานใน Daily Report วันที่ ' + esc(thaiDateTime(d.date)) + ' แล้ว';
+    var rows = [['โครงการ', esc(p.name)], ['ผล', '<b style="color:' + (a.st === 'ok' ? '#1F7A4D' : '#B3261E') + '">' + esc(DAILY_REQ_STATE[a.st]) + '</b>']];
+    var list = '<ul style="margin:6px 0 0 18px;padding:0">' + d.request.map(function (r, i) {
+      return '<li>' + (a.rows[i] ? '✔ ' : '✘ ') + esc(r.work) + (r.qty ? ' — ' + esc(r.qty) + ' ' + esc(r.unit || '') : '') + (a.rows[i] ? '' : ' <b style="color:#B3261E">(ไม่อนุญาต)</b>') + '</li>';
+    }).join('') + '</ul>';
+    var body = '<div style="background:#F0F2EE;padding:10px 14px;border-radius:6px"><b>งานที่ขอทำ</b>' + list + (a.note ? '<p style="margin:8px 0 0;white-space:pre-wrap">' + esc(a.note) + '</p>' : '') + '</div>';
+    var code = p.code ? '[' + p.code + '] ' : '';
+    var link = pageLink(appUrl, '/p/' + encodeURIComponent(p.id) + '/daily/c/' + encodeURIComponent(d.date));
+    return [{ to: to, kind: a.st === 'ok' ? 'info' : 'action', event: 'daily-req', subject: code + head + ' — ' + thaiDateTime(d.date), html: layout(head, lead, rows, body, link, 'เปิด Daily Report') }];
   }
   function manpowerTotal(d) { return (d && d.manpower || []).reduce(function (a, r) { return a + (+r.count || 0); }, 0); }
   /** 1.0.15 วันที่มีคนเข้างาน (มีผู้ปฏิบัติงานในรายงานประจำวันชนิดใดก็ได้) เรียงจากน้อยไปมาก — ไม่มีรายงานเลย = null */
@@ -1718,7 +2019,7 @@
   }
   function dailyHtml(d) {
     if (!d) return '';
-    var w = [d.weather && WEATHER[d.weather.am] ? 'เช้า: ' + WEATHER[d.weather.am] : '', d.weather && WEATHER[d.weather.pm] ? 'บ่าย: ' + WEATHER[d.weather.pm] : '', d.weather && WEATHER[d.weather.night] ? 'กลางคืน: ' + WEATHER[d.weather.night] : '', d.weather && d.weather.pm25 !== '' && d.weather.pm25 != null ? 'PM2.5 ' + d.weather.pm25 + ' µg/m³' : ''].filter(Boolean).join(' · ');
+    var w = [d.weather && WEATHER[d.weather.am] ? 'เช้า: ' + WEATHER[d.weather.am] : '', d.weather && WEATHER[d.weather.pm] ? 'บ่าย: ' + WEATHER[d.weather.pm] : '', d.weather && WEATHER[d.weather.night] ? 'กลางคืน: ' + WEATHER[d.weather.night] : '', d.weather && d.weather.pm25 !== '' && d.weather.pm25 != null ? 'PM2.5 ' + d.weather.pm25 + ' µg/m³' : '', d.weather && d.weather.rain !== '' && d.weather.rain != null ? 'ฝน ' + d.weather.rain + ' มม.' : ''].filter(Boolean).join(' · ');
     var rows = [['สภาพอากาศ', esc(w || '–')], ['คนงาน', esc(manpowerTotal(d) + ' คน') + (d.manpower.length ? ' <span style="color:#737D90">(' + esc(d.manpower.map(function (r) { return (String(r.trade).trim() === 'กรรมกร' ? 'ผู้ปฏิบัติงาน' : r.trade) + ' ' + r.count; }).join(', ')) + ')</span>' : '')]];
     if (d.equipment.length) rows.push(['เครื่องจักร', esc(d.equipment.map(function (r) { return r.name + ' ' + r.count; }).join(', '))]);
     if (d.stoppage.stopped) rows.push(['หยุดงาน', '<b style="color:#C23B2E">' + esc((d.stoppage.hours ? d.stoppage.hours + ' ชม. ' : '') + (d.stoppage.reason || '')) + '</b>']);
@@ -1766,6 +2067,7 @@
       rows.push(['คนงาน', esc(manpowerTotal(d) + ' คน') + (d.manpower.length ? ' <span style="color:#737D90">(' + esc(d.manpower.map(function (r) { return (String(r.trade).trim() === 'กรรมกร' ? 'ผู้ปฏิบัติงาน' : r.trade) + ' ' + r.count; }).join(', ')) + ')</span>' : '')]);
       if (d.equipment.length) rows.push(['เครื่องจักร', esc(d.equipment.map(function (r) { return r.name + ' ' + r.count; }).join(', '))]);
     }
+    if (has('issues') && ownKey(INCIDENT, d.incident)) rows.push(['เหตุด้านความปลอดภัย', '<b style="color:' + (INCIDENT_ALERT[d.incident] ? '#C23B2E' : '#8A5D00') + '">' + esc(INCIDENT[d.incident]) + '</b>']); // 1.0.45
     if (has('issues') && d.stoppage && d.stoppage.stopped) rows.push(['หยุดงาน', '<b style="color:#C23B2E">' + esc((d.stoppage.hours ? d.stoppage.hours + ' ชม. ' : '') + (d.stoppage.reason || '')) + '</b>']);
     if (has('weather') && d.location) rows.push(['สถานที่', esc(d.location)]);
     var html = rows.length ? table(['', ''], rows.map(function (r) { return ['<span style="color:#737D90">' + r[0] + '</span>', r[1]]; })) : '';
@@ -1990,6 +2292,10 @@
     var days = (c.daily || []).filter(function (d) { return inWeek(d.date); });
     var stopped = days.filter(function (d) { return d.stoppage && d.stoppage.stopped; });
     var men = days.length ? Math.round(days.reduce(function (a, d) { return a + manpowerTotal(d); }, 0) / days.length) : 0;
+    // 1.0.38 วันฝนตกและปริมาณฝนของสัปดาห์
+    var RAINY_ = { rain: 1, heavy: 1, storm: 1 };
+    var rainy = days.filter(function (d) { return d.weather && (RAINY_[d.weather.am] || RAINY_[d.weather.pm]); });
+    var rainMm = Math.round(days.reduce(function (a, d) { return a + (d.weather && d.weather.rain !== '' && d.weather.rain != null && isFinite(+d.weather.rain) ? +d.weather.rain : 0); }, 0) * 10) / 10;
     var subs = c.subs || [];
     var got = subs.filter(function (x) { return (x.history || []).some(function (h) { return (h.action === 'submit' || h.action === 'resubmit') && inWeek(h.at); }); });
     var closed = subs.filter(function (x) { return x.status !== 'pending' && inWeek(x.closedAt); });
@@ -1999,18 +2305,61 @@
     var issues = [];
     (c.updates || []).filter(function (u) { return inWeek(u.date) && u.issues; }).forEach(function (u) { issues.push({ d: u.date, h: esc(thaiDateTime(u.date, false)) + ' — ' + esc(u.issues).replace(/\n/g, '<br>') }); });
     stopped.forEach(function (d) { issues.push({ d: d.date, h: esc(thaiDateTime(d.date, false)) + ' — <b style="color:#C23B2E">หยุดงาน' + (d.stoppage.hours ? ' ' + esc(d.stoppage.hours) + ' ชม.' : '') + '</b> ' + esc(d.stoppage.reason || 'ไม่ระบุสาเหตุ') }); });
-    days.filter(function (d) { return d.safety && String(d.safety).trim(); }).forEach(function (d) { issues.push({ d: d.date, h: esc(thaiDateTime(d.date, false)) + ' — ความปลอดภัย: ' + esc(d.safety).replace(/\n/g, '<br>') }); });
+    // 1.0.46 รายการตรวจที่ทำแล้ว ("✓ ประชุมความปลอดภัยก่อนเริ่มงาน" ฯลฯ) ไม่ใช่ปัญหา — แสดงเฉพาะบรรทัดอื่น (เหตุ ข้อสังเกต)
+    days.forEach(function (d) {
+      var rest = String(d.safety || '').split(/\n+/).map(function (x) { return x.trim(); }).filter(function (x) { return x && x.charAt(0) !== '✓'; });
+      if (rest.length) issues.push({ d: d.date, h: esc(thaiDateTime(d.date, false)) + ' — ความปลอดภัย: ' + rest.map(esc).join('<br>') });
+    });
     issues.sort(function (a, b) { return a.d < b.d ? -1 : a.d > b.d ? 1 : 0; });
     var rows = [
       ['ผลงานสะสม', '<b>' + esc(pctTxt(prog.actual)) + '</b> — แผน ' + esc(pctTxt(prog.plan)) + ' <span style="color:' + st.color + '">(' + esc(st.label) + ')</span>'],
       ['เพิ่มขึ้นในสัปดาห์', esc(prog.prevActual != null && prog.actual != null ? '+' + ((prog.actual - prog.prevActual) * 100).toFixed(1) + '%' : '–')],
-      ['รายงานประจำวัน', esc(days.length + ' วัน · คนงานเฉลี่ย ' + men + ' คน/วัน' + (stopped.length ? ' · หยุดงาน ' + stopped.length + ' วัน' : ''))],
+      ['รายงานประจำวัน', esc(days.length + ' วัน · คนงานเฉลี่ย ' + men + ' คน/วัน' + (rainy.length ? ' · ฝนตก ' + rainy.length + ' วัน' + (rainMm ? ' (' + rainMm + ' มม.)' : '') : '') + (stopped.length ? ' · หยุดงาน ' + stopped.length + ' วัน' : ''))],
       ['เรื่องขออนุมัติ', esc('รับเข้า ' + got.length + ' · ปิดแล้ว ' + closed.length + ' · ค้างพิจารณา ' + pend.length)],
     ];
+    // 1.0.45 ความปลอดภัยของสัปดาห์ + ปลอดอุบัติเหตุ (นับจากรายงานประจำวันทั้งหมดที่ส่งมา)
+    var dAll = c.dailyAll || c.daily || [];
+    if (dAll.length) {
+      var sd = safeDays(p, dAll, c.to);
+      // 1.0.46 เหตุแต่ละครั้ง (วันหนึ่งอาจมีหลายเหตุ) พร้อมเวลา
+      var inc = incidentLog(dAll, c.from, c.to).list;
+      var incTxt = inc.length ? inc.map(function (e) { return thaiDateTime(e.date, false) + (e.time ? ' ' + e.time + ' น.' : '') + ' ' + INCIDENT[e.type]; }).join(' · ') : 'ไม่มีเหตุ';
+      rows.push(['ความปลอดภัย', (inc.some(function (e) { return INCIDENT_ALERT[e.type]; }) ? '<b style="color:#C23B2E">' + esc(incTxt) + '</b>' : esc(incTxt)) + (sd ? esc(' · ปลอดอุบัติเหตุ ' + sd.days + ' วัน') : '')]);
+    }
+    // 1.0.38 รายการแก้ไขงาน
+    var pl = c.punch || [];
+    if (pl.length) {
+      var ps = punchSummary(pl, c.to);
+      var closedWk = pl.filter(function (r) { return r.status === 'closed' && (r.history || []).some(function (h) { return h.act === 'close' && inWeek(h.at); }); }).length;
+      var newWk = pl.filter(function (r) { return inWeek(r.createdAt); }).length;
+      rows.push(['รายการแก้ไขงาน', esc('รอแก้ไข ' + ps.open + ' · รอตรวจ ' + ps.fixed + (ps.overdue ? ' · เกินกำหนด ' + ps.overdue : '') + ' · สัปดาห์นี้เพิ่ม ' + newWk + ' ปิด ' + closedWk)]);
+    }
+    // 1.0.39 แบบตรวจงานของสัปดาห์ และทะเบียนแก้ไขสัญญา
+    var qwk = (c.qc || []).filter(function (r) { return r.status === 'done' && inWeek(r.date || r.doneAt); });
+    if (qwk.length) {
+      var qs = qcSummary(qwk);
+      rows.push(['แบบตรวจงาน', esc('สัปดาห์นี้ตรวจ ' + qwk.length + ' ครั้ง · ผ่าน ' + (qs.pass + qs.cond) + ' · ไม่ผ่าน ' + qs.fail) + (qs.fail ? ' — ' + esc(qwk.filter(function (r) { return r.result === 'fail'; }).slice(0, 3).map(function (r) { return r.title + (r.location ? ' (' + r.location + ')' : ''); }).join(', ')) : '')]);
+    }
+    if ((c.chg || []).length) {
+      var cs = chgSummary(c.chg);
+      if (cs.approvedAmt || cs.approvedDays || cs.pending || cs.fineDays) rows.push(['แก้ไขสัญญา', esc((cs.approvedAmt ? 'งานเพิ่ม-ลดที่อนุมัติ ' + (cs.approvedAmt > 0 ? '+' : '−') + Math.abs(cs.approvedAmt).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' บาท · ' : '') + 'ขยายเวลา +' + cs.approvedDays + ' วัน' + (cs.fineDays ? ' · งด/ลดค่าปรับ ' + cs.fineDays + ' วัน' : '') + (cs.pending ? ' · รอพิจารณา ' + cs.pending + ' รายการ' : ''))]);
+    }
     var body = table(['', ''], rows.map(function (r) { return ['<span style="color:#737D90">' + r[0] + '</span>', r[1]]; }));
     // 1.0.28 S-Curve แผ่นเดียวแบบแบบฟอร์มแผนงาน (แทนกราฟ ตารางรายเดือน และตารางแถบที่แยกกัน)
     if (c.curve) body += c.curve.sheet ? sheetHtml(c.curve) : curveHtml(c.curve);
     body += box('ปัญหาและอุปสรรค', ul(issues.map(function (x) { return x.h; })));
+    // 1.0.46 งานตามแผน 2 สัปดาห์ข้างหน้า (คณะกรรมการ/เจ้าของโครงการเห็นงานที่จะต้องตรวจ · ผู้ควบคุมงานเตรียมนัดตรวจ)
+    if (c.ahead && c.ahead.length) {
+      var AH = { late: 'เลยกำหนด', finish: 'ควรเสร็จ', ongoing: 'กำลังทำ', start: 'เริ่มตามแผน' };
+      var ahL = c.ahead.slice(0, 12).map(function (x) {
+        var d = function (iso) { return thaiDateTime(iso, false); };
+        var when = x.state === 'late' ? 'ควรเสร็จ ' + d(x.end) + ' · ทำได้ ' + x.act + '%' : x.state === 'start' ? 'เริ่ม ' + d(x.start) + ' – ' + d(x.end) : d(x.start) + ' – ' + d(x.end) + ' · ทำได้ ' + x.act + '% (แผน ' + x.plan + '%)';
+        var col = x.state === 'late' ? '#C23B2E' : x.state === 'finish' ? '#9A5B00' : '#42506A';
+        return '<b style="color:' + col + '">' + esc(AH[x.state] || '') + '</b> ' + esc((x.no ? x.no + ' ' : '') + x.desc) + ' — <span style="color:#5A6372">' + esc(when) + '</span>' + (x.behind ? ' <b style="color:#C23B2E">ช้ากว่าแผน</b>' : '');
+      });
+      if (c.ahead.length > 12) ahL.push('<span style="color:#737D90">และอีก ' + (c.ahead.length - 12) + ' รายการ</span>');
+      body += box('งานตามแผน 2 สัปดาห์ข้างหน้า', ul(ahL));
+    }
     if (c.photos && c.photos.length) body += photosHtml(c.photos, c.photoMore || 0);
     body += box('เรื่องที่รอพิจารณา', ul(pend));
     if (reqs.length) body += box('เอกสารที่ต้องส่ง (เลยกำหนด/ภายใน 14 วัน)', ul(reqs.map(function (x) { return esc(x.r.title) + ' — ' + (x.st.overdueDays ? '<b style="color:#C23B2E">เลยกำหนด ' + x.st.overdueDays + ' วัน</b>' : 'ครบกำหนด ' + esc(thaiDateTime(x.st.due, false))); })));
@@ -2033,6 +2382,8 @@
     var rows = c.rows || [];
     var behind = rows.filter(function (r) { return statusOf(r.progress, c.settings).label === 'ล่าช้ากว่าแผน'; }).length;
     var head = ['โครงการ', 'ผลงาน', 'แผน', 'ต่าง', 'สถานะ', 'เรื่องค้าง', 'ปิดเรื่อง (เฉลี่ยวัน)'];
+    var withInc = rows.some(function (r) { return r.inc; }); // 1.0.46 คอลัมน์ความปลอดภัย (มีรายงานประจำวัน)
+    if (withInc) head.push('ความปลอดภัย');
     var tbl = table(head, rows.map(function (r) {
       var st = statusOf(r.progress, c.settings);
       var diff = r.progress && r.progress.actual != null && r.progress.plan != null ? ((r.progress.actual - r.progress.plan) * 100).toFixed(1) : '–';
@@ -2042,7 +2393,7 @@
         '<span style="color:' + st.color + '">' + esc(diff) + '</span>', '<span style="color:' + st.color + '">' + esc(st.label) + '</span>',
         esc(String(r.pending || 0)) + (r.late ? ' <span style="color:#C23B2E">(แดง ' + r.late + ')</span>' : '') + (r.overdueReqs ? '<br><span style="color:#C23B2E;font-size:12px">เอกสารเลยกำหนด ' + r.overdueReqs + '</span>' : ''),
         esc(String(r.closed || 0)) + (r.avgDays != null ? ' (' + r.avgDays.toFixed(1) + ')' : ''),
-      ];
+      ].concat(withInc ? [incCountsHtml(r.inc)] : []);
     }));
     var mm = String(c.month || '');
     var monthTxt = mm ? THAI_MONTHS[(+mm.slice(5, 7) || 1) - 1] + ' ' + String(+mm.slice(0, 4) + 543) : '';
@@ -2137,8 +2488,9 @@
     owner: { label: 'เจ้าของโครงการ', proj: true }, supervisor: { label: 'ผู้ควบคุมงาน', proj: true }, committee: { label: 'คณะกรรมการตรวจรับ', proj: true },
     head: { label: 'หัวหน้า/ผู้บริหารโครงการ', proj: true }, viewer: { label: 'ผู้ติดตาม', proj: true },
     dept: { label: 'คนในแผนก', sys: 'deptMembers' }, exec: { label: 'ผู้บริหาร', sys: 'executives' }, admins: { label: 'ผู้ดูแลระบบ', sys: 'admins' },
+    contractor: { label: 'ผู้รับจ้าง', proj: true }, // 1.0.46 เฉพาะอีเมลแจ้งเหตุ (ผู้ควบคุมงานเป็นผู้แจ้ง — ผู้รับจ้างควรรู้ทันที)
   };
-  var MAIL_TO_KINDS = { daily: ['owner', 'supervisor', 'committee', 'head', 'viewer', 'dept', 'exec', 'admins'], weekly: ['owner', 'supervisor', 'committee', 'head', 'viewer', 'dept', 'exec', 'admins'], monthly: ['owner', 'dept', 'exec', 'admins'] };
+  var MAIL_TO_KINDS = { daily: ['owner', 'supervisor', 'committee', 'head', 'viewer', 'dept', 'exec', 'admins'], weekly: ['owner', 'supervisor', 'committee', 'head', 'viewer', 'dept', 'exec', 'admins'], monthly: ['owner', 'dept', 'exec', 'admins'], incident: ['owner', 'supervisor', 'contractor', 'committee', 'head', 'viewer', 'dept', 'exec', 'admins'] };
   /** เนื้อหารายงานประจำวันที่เลือกได้ */
   var DAILY_PARTS = {
     work: 'การดำเนินงาน', time: 'เวลาเข้า–ออกงาน', progress: 'ผลงานเทียบแผน', photos: 'รูปถ่าย', issues: 'ปัญหา/หยุดงาน/ความปลอดภัย (เมื่อมี)',
@@ -2259,11 +2611,38 @@
   var PROFILE_PHOTO_RE = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+\/]+={0,2}$/;
   function validProfilePhoto(v) { return typeof v === 'string' && v.length <= PROFILE_PHOTO_MAX && PROFILE_PHOTO_RE.test(v); }
   /** ตรวจข้อมูลโปรไฟล์ที่ส่งมา — photo: undefined/null = คงเดิม · '' = เอารูปออก · data URL = รูปใหม่ */
+  /**
+   * 1.0.44 สถานะไม่อยู่ (ลา/ไปราชการ/อบรม) — แนวคิด Out of office ของ Outlook/Gmail และสถานะของ Slack
+   * { from, until, note, backup } · until = วันสุดท้ายที่ไม่อยู่ · ตั้งล่วงหน้าได้ไม่เกิน AWAY_MAX_DAYS วัน
+   * null = ไม่ได้ตั้ง/ยกเลิก
+   */
+  var AWAY_MAX_DAYS = 90;
+  function cleanAway(a, todayIso, selfEmail) {
+    if (a == null || a === '' || a === false) return null;
+    if (!isPlainObj(a)) throw fail('สถานะไม่อยู่ไม่ถูกต้อง', 'invalid');
+    var until = String(a.until || '');
+    if (!validIsoDate(until)) throw fail('ระบุวันสุดท้ายที่ไม่อยู่', 'invalid');
+    var from = validIsoDate(String(a.from || '')) ? String(a.from) : '';
+    if (from && from > until) throw fail('วันเริ่มต้องไม่หลังวันสุดท้ายที่ไม่อยู่', 'invalid');
+    if (todayIso && until < todayIso) throw fail('วันสุดท้ายที่ไม่อยู่ต้องไม่ใช่วันที่ผ่านมาแล้ว', 'invalid');
+    if (todayIso && until > addDaysIso(todayIso, AWAY_MAX_DAYS)) throw fail('ตั้งสถานะไม่อยู่ได้ไม่เกิน ' + AWAY_MAX_DAYS + ' วันข้างหน้า', 'invalid');
+    var backup = norm(a.backup || '');
+    if (backup && !validEmail(backup)) throw fail('อีเมลผู้ติดต่อแทนไม่ถูกต้อง', 'invalid');
+    if (backup && selfEmail && backup === norm(selfEmail)) throw fail('ผู้ติดต่อแทนต้องเป็นคนอื่น', 'invalid');
+    return { from: from, until: until, note: cut(a.note, 200), backup: backup };
+  }
+  /** สถานะไม่อยู่ที่มีผลวันนี้ (หรือ null) */
+  function awayNow(away, todayIso) {
+    if (!isPlainObj(away) || !validIsoDate(String(away.until || ''))) return null;
+    if (todayIso && (away.until < todayIso || (away.from && away.from > todayIso))) return null;
+    return away;
+  }
   function cleanProfile(x) {
     if (!isPlainObj(x)) throw fail('ข้อมูลบัญชีไม่ถูกต้อง', 'invalid');
     var email = norm(x.email);
     if (!validEmail(email)) throw fail('อีเมลไม่ถูกต้อง', 'invalid');
     var out = { email: email, title: cut(x.title, 120), org: cut(x.org, 120), phone: cut(String(x.phone || '').replace(/[^\d+\-\s()#ต่อ]/g, ''), 40) };
+    if (x.away !== undefined) out.away = cleanAway(x.away, '', email);
     if (x.photo === '' ) out.photo = '';
     else if (x.photo != null) {
       if (!validProfilePhoto(x.photo)) throw fail(typeof x.photo === 'string' && x.photo.length > PROFILE_PHOTO_MAX ? 'รูปใหญ่เกินไป — เลือกรูปใหม่ (ระบบย่อให้อัตโนมัติ)' : 'รูปต้องเป็นไฟล์ภาพ JPG/PNG/WebP', 'invalid');
@@ -2333,6 +2712,14 @@
       if (r.on && !r.days.length) throw fail('เลือกวันส่งอย่างน้อย 1 วัน (หรือปิดอีเมลนั้น)', 'invalid');
       out[k] = r; any = true;
     });
+    // 1.0.46 อีเมลเพิ่มเติมของโครงการนี้สำหรับแจ้งเหตุ (เช่น จป. ประจำไซต์) — รวมกับผู้รับที่ผู้ดูแลระบบตั้ง
+    if (isPlainObj(src.incident)) {
+      var ix = src.incident.extra;
+      var badI = parseList(Array.isArray(ix) ? ix.join(',') : ix).filter(function (e) { return !validEmail(norm(e)); })[0];
+      if (badI) throw fail('"' + cut(badI, 60) + '" ไม่ใช่อีเมลที่ถูกต้อง', 'invalid');
+      var ie = emailList(ix);
+      if (ie.length) { out.incident = { extra: ie }; any = true; }
+    }
     return any ? out : '';
   }
   function mailRulesBase(settings) {
@@ -2345,7 +2732,7 @@
     var wd = Math.round(+settings.reportWeekday);
     var oldWd = settings.reportWeekday === '' || settings.reportWeekday == null || !(wd >= 0 && wd <= 6) ? 5 : wd;
     var all = [0, 1, 2, 3, 4, 5, 6];
-    var r = g('reminders'), d = g('daily'), w = g('weekly'), m = g('monthly');
+    var r = g('reminders'), d = g('daily'), w = g('weekly'), m = g('monthly'), inc = g('incident');
     var photos = function (v, dv) { var n = Math.round(+v); return v === '' || v == null || !isFinite(n) ? dv : Math.max(0, Math.min(6, n)); };
     return {
       reminders: { on: on(r, 'autoReminders'), days: daysOf(r.days, all), hour: hourOf(r.hour, hourOf(settings.reminderHour, 8)) },
@@ -2363,6 +2750,8 @@
         on: on(m, 'reportMonthly'), dom: Math.max(1, Math.min(28, Math.round(+m.dom) || 1)), hour: hourOf(m.hour, hourOf(settings.reminderHour, 8)),
         to: pickList(m.to, MAIL_TO_KINDS.monthly, ['owner', 'dept', 'exec', 'admins']), extra: emailList(m.extra != null ? m.extra : settings.reportMonthlyTo),
       },
+      // 1.0.46 แจ้งเหตุด้านความปลอดภัย (ส่งทันทีที่แจ้ง — ไม่มีตารางเวลา) · ค่าเริ่มต้น เจ้าของโครงการ + ผู้ควบคุมงาน
+      incident: { to: pickList(inc.to, MAIL_TO_KINDS.incident, ['owner', 'supervisor']), extra: emailList(inc.extra) },
     };
   }
   /** ตรวจค่าที่ผู้ดูแลส่งมา → ข้อความ JSON ที่เก็บใน Settings (ค่านอกขอบเขตถูกตัดทิ้ง) */
@@ -2370,7 +2759,7 @@
     var src = input;
     if (typeof src === 'string') { try { src = JSON.parse(src); } catch (e) { throw fail('ค่าตั้งอีเมลอัตโนมัติไม่ถูกต้อง', 'invalid'); } }
     if (!isPlainObj(src)) throw fail('ค่าตั้งอีเมลอัตโนมัติไม่ถูกต้อง', 'invalid');
-    ['daily', 'weekly', 'monthly'].forEach(function (k) {
+    ['daily', 'weekly', 'monthly', 'incident'].forEach(function (k) {
       var x = isPlainObj(src[k]) ? src[k] : {};
       var bad = parseList(Array.isArray(x.extra) ? x.extra.join(',') : x.extra).filter(function (e) { return !validEmail(norm(e)); })[0];
       if (bad) throw fail('"' + cut(bad, 60) + '" ไม่ใช่อีเมลที่ถูกต้อง', 'invalid');
@@ -2502,6 +2891,48 @@
         if (late === 1 || (late > 1 && late % 7 === 0)) (byOwner[a.owner] = byOwner[a.owner] || []).push({ m: m, a: a, p: p, late: late });
       });
     });
+    // 1.0.44 นัดตรวจงานพรุ่งนี้ (คำขอที่ยังรอผู้ตรวจรับ) → ผู้ตรวจที่ได้รับคำขอ + ผู้ขอ — สรุปรวมฉบับเดียวต่อคน
+    var qcBy = {};
+    (c.inspections || []).forEach(function (r) {
+      if (r.status !== 'request' || r.date !== tomorrow) return;
+      var p = (c.projects || []).filter(function (x) { return x.id === r.projectId; })[0];
+      if (!p || p.status === 'done' || p.status === 'cancelled') return;
+      var to = qcRequestTo(p).concat([norm(r.requestedBy && r.requestedBy.byEmail)]);
+      uniq(to).forEach(function (e) { if (validEmail(e)) (qcBy[e] = qcBy[e] || []).push({ r: r, p: p }); });
+    });
+    Object.keys(qcBy).forEach(function (e) {
+      var items = qcBy[e].sort(function (a, b) { return String(a.r.time || '99').localeCompare(String(b.r.time || '99')); });
+      out.push(MSG([e], 'action', 'qc-remind', items[0].p.id, {
+        subject: 'พรุ่งนี้มีนัดตรวจงาน ' + items.length + ' รายการ — ' + thaiDateTime(tomorrow, false),
+        html: layout('นัดตรวจงานพรุ่งนี้', 'คำขอตรวจงานต่อไปนี้นัดไว้วันที่ ' + esc(thaiDateTime(tomorrow, false)) + ' และยังรอผู้ตรวจรับคำขอ', [], ul(items.map(function (x) {
+          return '<b>' + esc(x.r.time || 'ไม่ระบุเวลา') + '</b> QC-' + String(x.r.no).padStart(3, '0') + ' ' + esc(x.r.title) + ' <span style="color:#737D90">— ' + esc((x.p.code || x.p.name) + (x.r.location ? ' · ' + x.r.location : '') + (x.r.requestedBy && x.r.requestedBy.by ? ' · ขอโดย ' + x.r.requestedBy.by : '')) + '</span>';
+        })), items.some(function (x) { return x.p.id !== items[0].p.id; }) ? pageLink(c.appUrl, '/calendar') : pageLink(c.appUrl, '/p/' + encodeURIComponent(items[0].p.id) + '/qc'), items.some(function (x) { return x.p.id !== items[0].p.id; }) ? 'เปิดปฏิทินงาน' : 'เปิดแท็บตรวจงาน'),
+      }));
+    });
+    // 1.0.46 ผู้รับจ้างยังไม่ส่ง Daily Report ของเมื่อวาน — เฉพาะโครงการที่ส่งเป็นประจำ (≥ 3 วันใน 7 วันก่อนหน้า)
+    // และวันเดียวกันของสัปดาห์ก่อนมีรายงาน (ไม่เตือนวันหยุดประจำของไซต์)
+    if (c.daily && c.today) {
+      var yday = addDaysIso(c.today, -1);
+      var cBy = {};
+      (c.projects || []).forEach(function (p) {
+        if (p.status === 'done' || p.status === 'cancelled' || !projectActive(p, yday)) return;
+        var mine = c.daily.filter(function (d) { return d.projectId === p.id && dailyKind(d) === 'contractor'; });
+        if (!mine.length || mine.some(function (d) { return d.date === yday; })) return;
+        var has = {}; mine.forEach(function (d) { has[d.date] = 1; });
+        var recent = 0; for (var k = 2; k <= 8; k++) if (has[addDaysIso(c.today, -k)]) recent++;
+        if (recent < 3 || !has[addDaysIso(yday, -7)]) return;
+        members(p).filter(function (m) { return m.role === 'contractor'; }).forEach(function (m) { var e = norm(m.email); if (validEmail(e)) (cBy[e] = cBy[e] || []).push(p); });
+      });
+      Object.keys(cBy).forEach(function (e) {
+        var ps = cBy[e];
+        out.push(MSG([e], 'action', 'cdaily-missing', ps[0].id, {
+          subject: 'ยังไม่ได้ส่ง Daily Report วันที่ ' + thaiDateTime(yday, false) + (ps.length > 1 ? ' (' + ps.length + ' โครงการ)' : ' — ' + (ps[0].code || ps[0].name)),
+          html: layout('ยังไม่ได้ส่ง Daily Report เมื่อวาน', 'ระบบยังไม่พบ Daily Report ของผู้รับจ้างวันที่ ' + esc(thaiDateTime(yday, false)) + ' ในโครงการต่อไปนี้ (ถ้าวันนั้นหยุดงาน ไม่ต้องทำอะไร)', [], ul(ps.map(function (p) {
+            return '<a href="' + esc(pageLink(c.appUrl, '/p/' + encodeURIComponent(p.id) + '/daily/c/' + yday + '/edit')) + '">' + esc((p.code ? p.code + ' ' : '') + p.name) + '</a>';
+          })), pageLink(c.appUrl, '/p/' + encodeURIComponent(ps[0].id) + '/daily/c/' + yday + '/edit'), 'ส่ง Daily Report'),
+        }));
+      });
+    }
     Object.keys(byOwner).forEach(function (e) {
       var items = byOwner[e];
       var link = pageLink(c.appUrl, '/inbox');
@@ -2569,7 +3000,7 @@
       var nPh = mailRules(c.settings, p).weekly.photos;
       var ph = c.files && nPh > 0 ? weeklyPhotos(by('daily'), by('updates'), by('files'), from, c.today, nPh) : { list: [], more: 0 };
       var photos = ph.list.map(function (x, i) { return { cid: 'ph' + (i + 1), date: x.date, caption: x.caption, src: x.src, file: photoRef(x.f) }; });
-      var m = weeklyReportEmail({ p: p, progress: (c.progress || {})[p.id], daily: supDaily(by('daily')), subs: by('subs'), reqs: by('reqs'), meetings: by('meetings'), updates: by('updates'), settings: c.settings, from: from, to: c.today, nowIso: c.nowIso, appUrl: c.appUrl, curve: curve, photos: photos, photoMore: ph.more, print: !!c.force });
+      var m = weeklyReportEmail({ p: p, punch: by('punch'), qc: by('qc'), chg: by('chg'), progress: (c.progress || {})[p.id], daily: supDaily(by('daily')), dailyAll: by('daily'), subs: by('subs'), reqs: by('reqs'), meetings: by('meetings'), updates: by('updates'), settings: c.settings, from: from, to: c.today, nowIso: c.nowIso, appUrl: c.appUrl, curve: curve, photos: photos, photoMore: ph.more, print: !!c.force, ahead: c.ahead && c.ahead[p.id] ? c.ahead[p.id] : null });
       var msg = testMsg(MSG(to, 'report', 'report-weekly', p.id, m), c);
       var inline = [];
       if (curve && curve.sheet) inline.push({ cid: 'scurve', sheet: curve.sheet, geom: sheetGeom(curve.sheet), title: (p.code ? p.code + ' ' : '') + p.name });
@@ -2582,8 +3013,14 @@
   }
 
   /** แถวสรุปของโครงการในรายงานประจำเดือน */
-  function monthRow(p, progress, subs, reqs, settings, month, nowIso) {
+  function monthRow(p, progress, subs, reqs, settings, month, nowIso, daily) {
     var end = monthEnd(month);
+    // 1.0.46 เหตุด้านความปลอดภัยของเดือน (เมื่อส่งรายงานประจำวันมาด้วย)
+    var inc = null;
+    if (Array.isArray(daily)) {
+      var dP = daily.filter(function (d) { return d && d.projectId === p.id; });
+      inc = dP.length ? incidentLog(dP, month + '-01', end).counts : null;
+    }
     var mine = subs.filter(function (s) { return s.projectId === p.id; });
     var pending = mine.filter(function (s) { return s.status === 'pending'; });
     var closed = mine.filter(function (s) { return (s.status === 'approved' || s.status === 'rejected') && String(s.closedAt).slice(0, 7) === month; });
@@ -2592,8 +3029,18 @@
       p: p, progress: progress || null, pending: pending.length,
       late: pending.filter(function (s) { return subSla(s, p, settings, nowIso).tone === 'late'; }).length,
       overdueReqs: reqs.filter(function (r) { return r.projectId === p.id && reqStatus(r, p, mine, end).overdueDays > 0; }).length,
-      closed: closed.length, avgDays: avg, daysLeft: p.endDate ? daysBetween(end, p.endDate) : null,
+      closed: closed.length, avgDays: avg, daysLeft: p.endDate ? daysBetween(end, p.endDate) : null, inc: inc,
     };
+  }
+  /** 1.0.46 ข้อความความปลอดภัยของเดือน (ตารางรายงานประจำเดือน) */
+  function incCountsHtml(c) {
+    if (!c) return '<span style="color:#737D90">–</span>';
+    var parts = [];
+    if (c.lti) parts.push('<b style="color:#C23B2E">LTI ' + c.lti + '</b>');
+    if (c.first) parts.push('<span style="color:#C23B2E">บาดเจ็บ ' + c.first + '</span>');
+    if (c.prop) parts.push('<span style="color:#9A5B00">เสียหาย ' + c.prop + '</span>');
+    if (c.near) parts.push('เกือบเกิด ' + c.near);
+    return parts.length ? parts.join('<br>') : '<span style="color:#1F7A4D">ไม่มีเหตุ</span>';
   }
   /** รายงานประจำเดือน — c = { projects, subs, reqs, progress (ณ สิ้นเดือน), settings, month, nowIso, appUrl } */
   function monthlyPlan(c) {
@@ -2606,7 +3053,7 @@
       return p.status !== 'done' || String(p.updatedAt || '').slice(0, 10) >= start;
     });
     if (!projects.length) return [];
-    var rows = projects.map(function (p) { return monthRow(p, (c.progress || {})[p.id], c.subs || [], c.reqs || [], s, c.month, c.nowIso); })
+    var rows = projects.map(function (p) { return monthRow(p, (c.progress || {})[p.id], c.subs || [], c.reqs || [], s, c.month, c.nowIso, c.daily); })
       .sort(function (a, b) { return String(a.p.code || a.p.name).localeCompare(String(b.p.code || b.p.name)); });
     var emails = function (v) { return parseList(v).filter(function (x) { return x.charAt(0) !== '@' && validEmail(x); }); };
     // 1.0.26 ผู้รับตามที่ตั้ง: ผู้ดูแลระบบ/ผู้บริหาร/คนในแผนก/อีเมลเพิ่มเติม = ทุกโครงการ · เจ้าของโครงการ = เฉพาะโครงการของตน
@@ -2793,6 +3240,540 @@
   /** วันสุดท้ายที่ผู้รับจ้างยื่นขอได้: 90 วันนับถัดจากวันส่งมอบงานงวดสุดท้าย */
   function kClaimBy(lastDelivery) { return validIsoDate(lastDelivery) ? addDaysIso(lastDelivery, K_CLAIM_DAYS) : ''; }
   function kMonthTh(m) { var x = K_MONTH_RE.exec(String(m || '')); return x ? THAI_MONTHS[+x[2] - 1] + ' ' + (+x[1] + 543) : ''; }
+
+  // ---------- 1.0.37 รายการแก้ไขงาน (Punch list แบบ Fieldwire/Procore) ----------
+  // ผู้ควบคุมงาน/กรรมการ/เจ้าของโครงการ: เพิ่ม แก้ ตรวจผ่าน เปิดใหม่ ลบ · ผู้รับจ้าง: แจ้งว่าแก้แล้ว (พร้อมรูปหลังแก้) · สมาชิกอื่นดูได้
+  var PUNCH_STATUS = { open: 'รอแก้ไข', fixed: 'แก้แล้ว รอตรวจ', closed: 'ตรวจผ่านแล้ว' };
+  var PUNCH_PRIORITY = { high: 'เร่งด่วน', normal: 'ปกติ', low: 'ไม่เร่งด่วน' };
+  var PUNCH_CATS = ['งานโครงสร้าง', 'งานสถาปัตยกรรม', 'งานระบบไฟฟ้า', 'งานประปา/สุขาภิบาล', 'งานระบบปรับอากาศ', 'งานถนน/ภายนอกอาคาร', 'ความปลอดภัย', 'อื่น ๆ'];
+  var PUNCH_FILE_CATEGORY = 'รูปรายการแก้ไขงาน';
+  var PUNCH_ACTS = { create: 'เพิ่มรายการ', edit: 'แก้ไขรายการ', fix: 'แจ้งว่าแก้ไขแล้ว', close: 'ตรวจผ่าน/ปิดรายการ', reopen: 'ตรวจไม่ผ่าน — ให้แก้ใหม่', comment: 'ความเห็น' };
+  function canPunchInspect(p, user) {
+    if (!p || !user || !user.email || closedLocked(p, user)) return false;
+    if (isOwner(p, user)) return true;
+    var r = roleOf(p, user.email);
+    return r === 'supervisor' || r === 'committee';
+  }
+  function canPunchFix(p, user) {
+    if (canPunchInspect(p, user)) return true;
+    return !!(p && user && user.email && !closedLocked(p, user) && roleOf(p, user.email) === 'contractor');
+  }
+  var PUNCH_FILE_RE = /^[\w-]{4,60}$/;
+  /** 1.0.39 หมุดบนแบบแปลน: { f: รหัสไฟล์แบบแปลน, x, y } — x/y เป็นสัดส่วน 0–1 ของภาพ (ทศนิยม 4 ตำแหน่ง) */
+  var PLAN_FILE_CATEGORY = 'แบบแปลนปักหมุด';
+  function cleanPin(v) {
+    if (!isPlainObj(v) || typeof v.f !== 'string' || !PUNCH_FILE_RE.test(v.f)) return null;
+    var c = function (n) { n = Number(n); return isFinite(n) ? Math.round(Math.min(1, Math.max(0, n)) * 10000) / 10000 : NaN; };
+    var x = c(v.x), y = c(v.y);
+    return isNaN(x) || isNaN(y) ? null : { f: v.f, x: x, y: y };
+  }
+  /** ตรวจและสร้างรายการใหม่ของรายการแก้ไขงาน — x = { id?, act, title, location, cat, priority, due, assignee, note, photo, fixPhoto, fixNote, msg, updatedAt } */
+  function cleanPunch(x, p, me, now, old, all) {
+    if (!isPlainObj(x)) throw fail('ข้อมูลรายการแก้ไขงานไม่ถูกต้อง', 'invalid');
+    if (!canPunchFix(p, me)) throw fail('คุณไม่มีสิทธิ์ในรายการแก้ไขงานของโครงการนี้', 'forbidden');
+    var insp = canPunchInspect(p, me);
+    var act = old ? String(x.act || 'edit') : 'create';
+    if (!PUNCH_ACTS[act] || (act === 'create') !== !old) throw fail('คำสั่งไม่ถูกต้อง', 'invalid');
+    if (act !== 'fix' && act !== 'comment' && !insp) throw fail('เพิ่ม แก้ไข หรือตรวจรายการได้เฉพาะผู้ควบคุมงาน คณะกรรมการตรวจรับ และเจ้าของโครงการ', 'forbidden');
+    if (old && x.updatedAt != null && x.updatedAt !== '' && String(x.updatedAt) !== String(old.updatedAt)) throw fail('รายการนี้ถูกแก้ไขจากที่อื่นไปก่อนแล้ว — ปิดหน้าต่างแล้วเปิดใหม่เพื่อดูข้อมูลล่าสุด', 'conflict');
+    var who = cut(me.name, 120) || norm(me.email);
+    var out;
+    if (old) out = JSON.parse(JSON.stringify(old));
+    else {
+      var no = 0;
+      (all || []).forEach(function (r) { if (r && r.projectId === p.id && +r.no > no) no = +r.no; });
+      out = { id: String(x.id || ''), projectId: p.id, no: no + 1, status: 'open', photo: '', fixPhoto: '', fixNote: '', history: [], createdBy: who, createdByEmail: norm(me.email), createdAt: now };
+    }
+    var fid = function (v) { return typeof v === 'string' && PUNCH_FILE_RE.test(v) ? v : ''; };
+    if (act === 'create' || act === 'edit') {
+      var title = cut(x.title, 200);
+      if (!title) throw fail('ใส่สิ่งที่ต้องแก้ไข', 'invalid');
+      out.title = title;
+      out.location = cut(x.location, 200);
+      out.cat = PUNCH_CATS.indexOf(x.cat) >= 0 ? x.cat : 'อื่น ๆ';
+      out.priority = PUNCH_PRIORITY[x.priority] ? x.priority : 'normal';
+      out.due = x.due && validIsoDate(x.due) ? String(x.due) : '';
+      out.assignee = cut(x.assignee, 120);
+      out.note = cut(x.note, 2000);
+      if (x.photo !== undefined) out.photo = fid(x.photo);
+      if (x.pin !== undefined) out.pin = cleanPin(x.pin);
+    } else if (act === 'fix') {
+      if (out.status !== 'open') throw fail('รายการนี้แจ้งแก้แล้วหรือปิดแล้ว', 'invalid');
+      out.fixNote = cut(x.fixNote, 1000);
+      if (x.fixPhoto !== undefined) out.fixPhoto = fid(x.fixPhoto);
+      if (!out.fixNote && !out.fixPhoto) throw fail('ใส่รายละเอียดการแก้ไขหรือรูปหลังแก้ อย่างน้อย 1 อย่าง', 'invalid');
+      out.status = 'fixed';
+    } else if (act === 'close') {
+      if (out.status === 'closed') throw fail('รายการนี้ปิดแล้ว', 'invalid');
+      out.status = 'closed';
+    } else if (act === 'comment') {
+      // 1.0.38 ความเห็น/สอบถามในรายการ (ทั้งสองฝ่าย) — ไม่เปลี่ยนสถานะ
+      if (!cut(x.msg, 500)) throw fail('พิมพ์ความเห็น', 'invalid');
+    } else if (act === 'reopen') {
+      if (out.status === 'open') throw fail('รายการนี้ยังรอแก้ไขอยู่แล้ว', 'invalid');
+      if (!cut(x.msg, 500)) throw fail('ใส่เหตุผลที่ให้แก้ใหม่', 'invalid');
+      out.status = 'open';
+    }
+    var hist = (Array.isArray(out.history) ? out.history : []).filter(isPlainObj).slice(-29);
+    hist.push({ at: now, by: who, byEmail: norm(me.email), act: act, note: cut(x.msg, 500) });
+    out.history = hist;
+    out.updatedAt = now;
+    return out;
+  }
+  /** 1.0.38 อีเมลของรายการแก้ไขงาน: create → ผู้รับจ้าง · fix → ผู้จดรายการ (หรือผู้ควบคุมงาน/เจ้าของ) · reopen → ผู้รับจ้าง */
+  function punchMail(act, p, r, actor, appUrl) {
+    if (!p || !r || !actor) return [];
+    var me = norm(actor.email);
+    var ms = members(p);
+    var to;
+    if (act === 'comment') {
+      // ความเห็นจากผู้ตรวจ → ผู้รับจ้าง · จากผู้รับจ้าง → ผู้จดรายการ (หรือผู้ควบคุมงาน/เจ้าของ)
+      if (canPunchInspect(p, actor)) act = 'create-c';
+      else act = 'fix-c';
+    }
+    if (act === 'create' || act === 'reopen' || act === 'create-c') to = ms.filter(function (m) { return m.role === 'contractor'; }).map(function (m) { return m.email; });
+    else if (act === 'fix' || act === 'fix-c') {
+      var creator = norm(r.createdByEmail);
+      to = creator && canPunchInspect(p, { email: creator }) ? [creator] : ms.filter(function (m) { return m.role === 'owner' || m.role === 'supervisor'; }).map(function (m) { return m.email; });
+    } else return [];
+    to = to.filter(function (e, i, a) { return e && e !== me && validEmail(e) && a.indexOf(e) === i; });
+    if (!to.length) return [];
+    var isC = act === 'create-c' || act === 'fix-c';
+    var head = isC ? 'ความเห็นใหม่ในรายการแก้ไขงาน' : act === 'create' ? 'รายการแก้ไขงานใหม่' : act === 'fix' ? 'ผู้รับจ้างแจ้งแก้ไขแล้ว — รอตรวจ' : 'ตรวจไม่ผ่าน — ให้แก้ใหม่';
+    var who = '<b>' + esc(actor.name || actor.email) + '</b>';
+    var lead = isC ? who + ' แสดงความเห็นในรายการนี้' : act === 'create' ? who + ' จดรายการที่ต้องแก้ไข — กรุณาแก้ไขแล้วกด "แจ้งว่าแก้ไขแล้ว" พร้อมรูปหลังแก้ในระบบ'
+      : act === 'fix' ? who + ' แจ้งว่าแก้ไขรายการนี้แล้ว — กรุณาตรวจและกด "ตรวจผ่าน" หรือ "ให้แก้ใหม่" ในระบบ'
+        : who + ' ตรวจแล้วยังไม่ผ่าน — กรุณาแก้ไขอีกครั้ง';
+    var rows = [['โครงการ', esc(p.name)], ['รายการ', esc('#' + r.no + ' ' + r.title)]];
+    if (r.location) rows.push(['ตำแหน่ง', esc(r.location)]);
+    if (r.cat) rows.push(['หมวดงาน', esc(r.cat)]);
+    if (r.priority === 'high') rows.push(['ความเร่งด่วน', '<b style="color:#B3261E">เร่งด่วน</b>']);
+    if (r.due) rows.push(['กำหนดแก้เสร็จ', esc(thaiDateTime(r.due))]);
+    var last = (r.history || [])[(r.history || []).length - 1] || {};
+    var text = isC ? last.note : act === 'fix' ? r.fixNote : act === 'reopen' ? last.note : r.note;
+    var body = text ? '<div style="background:' + (act === 'reopen' ? '#FBE6E3' : '#F0F2EE') + ';padding:10px 14px;border-radius:6px;white-space:pre-wrap">' + esc(text) + '</div>' : '';
+    var code = p.code ? '[' + p.code + '] ' : '';
+    var link = pageLink(appUrl, '/p/' + encodeURIComponent(p.id) + '/punch/' + encodeURIComponent(r.id));
+    return [{ to: to, kind: isC ? 'info' : 'action', event: 'punch-' + (isC ? 'comment' : act), subject: code + head + ' — #' + r.no + ' ' + r.title, html: layout(head, lead, rows, body, link, act === 'fix' ? 'เปิดเพื่อตรวจ' : 'เปิดรายการ') }];
+  }
+  /**
+   * 1.0.38 อีเมลสรุปรายการแก้ไขงานประจำวัน (ส่งวันละครั้งหลัง 08.00 น.)
+   * ผู้รับจ้าง: รายการที่เลยกำหนดแก้เสร็จ · ผู้ตรวจ: รายการที่แจ้งแก้แล้วรอตรวจเกิน 2 วัน
+   */
+  function punchDigestPlan(projects, punch, today, appUrl) {
+    var out = [];
+    (projects || []).forEach(function (p) {
+      if (!p || p.deletedAt || p.status === 'closed') return;
+      var list = (punch || []).filter(function (r) { return r && r.projectId === p.id; });
+      if (!list.length) return;
+      var late = list.filter(function (r) { return r.status === 'open' && r.due && r.due < today; });
+      var wait = list.filter(function (r) { return r.status === 'fixed' && r.updatedAt && String(r.updatedAt).slice(0, 10) <= addDaysIso(today, -2); });
+      var ms = members(p);
+      var code = p.code ? '[' + p.code + '] ' : '';
+      var link = pageLink(appUrl, '/p/' + encodeURIComponent(p.id) + '/punch');
+      var li = function (r) { return '<li><b>#' + esc(r.no) + ' ' + esc(r.title) + '</b>' + (r.location ? ' — ' + esc(r.location) : '') + (r.due ? ' <span style="color:#B3261E">(กำหนด ' + esc(thaiDateTime(r.due)) + ')</span>' : '') + '</li>'; };
+      if (late.length) {
+        var to = ms.filter(function (m) { return m.role === 'contractor'; }).map(function (m) { return m.email; }).filter(validEmail);
+        if (to.length) out.push({ to: to, kind: 'action', event: 'punch-digest', subject: code + 'รายการแก้ไขงานเลยกำหนด ' + late.length + ' รายการ — ' + p.name,
+          html: layout('รายการแก้ไขงานเลยกำหนด', 'มีรายการที่เลยกำหนดแก้เสร็จ <b>' + late.length + ' รายการ</b> — กรุณาแก้ไขแล้วกด "แจ้งว่าแก้ไขแล้ว" พร้อมรูปหลังแก้ในระบบ', [['โครงการ', esc(p.name)]], '<ul style="padding-left:18px;margin:8px 0">' + late.slice(0, 30).map(li).join('') + '</ul>' + (late.length > 30 ? '<p>และอีก ' + (late.length - 30) + ' รายการ</p>' : ''), link, 'เปิดรายการแก้ไขงาน') });
+      }
+      if (wait.length) {
+        var insp = ms.filter(function (m) { return m.role === 'owner' || m.role === 'supervisor'; }).map(function (m) { return m.email; }).filter(validEmail);
+        if (insp.length) out.push({ to: insp, kind: 'action', event: 'punch-digest', subject: code + 'รายการแก้ไขงานรอตรวจ ' + wait.length + ' รายการ — ' + p.name,
+          html: layout('รายการแก้ไขงานรอตรวจ', 'ผู้รับจ้างแจ้งแก้ไขแล้วและรอตรวจเกิน 2 วัน <b>' + wait.length + ' รายการ</b> — กรุณาตรวจและกด "ตรวจผ่าน" หรือ "ให้แก้ใหม่"', [['โครงการ', esc(p.name)]], '<ul style="padding-left:18px;margin:8px 0">' + wait.slice(0, 30).map(li).join('') + '</ul>', link, 'เปิดเพื่อตรวจ') });
+      }
+    });
+    return out;
+  }
+  /** 1.0.39 เตือนผู้รับจ้าง: แบบตรวจงานที่สรุปผลแล้วเกิน 2 วันแต่ยังไม่กดรับทราบ (ส่งพร้อมสรุปรายการแก้ไขงานประจำวัน) */
+  function qcDigestPlan(projects, qc, today, appUrl) {
+    var out = [];
+    (projects || []).forEach(function (p) {
+      if (!p || p.deletedAt || p.status === 'closed') return;
+      var wait = (qc || []).filter(function (r) { return r && r.projectId === p.id && r.status === 'done' && !r.ack && r.doneAt && String(r.doneAt).slice(0, 10) <= addDaysIso(today, -2); });
+      if (!wait.length) return;
+      var to = members(p).filter(function (m) { return m.role === 'contractor'; }).map(function (m) { return m.email; }).filter(validEmail);
+      if (!to.length) return;
+      var code = p.code ? '[' + p.code + '] ' : '';
+      var li = function (r) { return '<li><b>QC-' + ('00' + r.no).slice(-3) + ' ' + esc(r.title) + '</b>' + (r.location ? ' — ' + esc(r.location) : '') + ' · <span style="color:' + (r.result === 'fail' ? '#B3261E' : '#1F7A4D') + '">' + esc(QC_RESULT[r.result] || '') + '</span></li>'; };
+      out.push({ to: to, kind: 'action', event: 'qc-digest', subject: code + 'แบบตรวจงานรอรับทราบ ' + wait.length + ' รายการ — ' + p.name,
+        html: layout('แบบตรวจงานรอรับทราบ', 'ผู้ควบคุมงานสรุปผลการตรวจแล้ว <b>' + wait.length + ' รายการ</b> — กรุณาเปิดดูผลและกด "รับทราบผลการตรวจ" ในระบบ', [['โครงการ', esc(p.name)]], '<ul style="padding-left:18px;margin:8px 0">' + wait.slice(0, 30).map(li).join('') + '</ul>', pageLink(appUrl, '/p/' + encodeURIComponent(p.id) + '/qc'), 'เปิดแบบตรวจงาน') });
+    });
+    return out;
+  }
+  /** 1.0.38 รายการนี้รอฉันทำอะไร: 'fix' (ผู้รับจ้าง — ยังไม่แก้) · 'verify' (ผู้ตรวจ — แจ้งแก้แล้ว รอตรวจ) · '' */
+  function punchNeedsMe(r, p, me) {
+    if (!r || !p || !me) return '';
+    if (r.status === 'fixed' && canPunchInspect(p, me)) return 'verify';
+    if (r.status === 'open' && !canPunchInspect(p, me) && canPunchFix(p, me)) return 'fix';
+    return '';
+  }
+  /** สรุปรายการแก้ไขงาน: จำนวนแต่ละสถานะ + เกินกำหนด (ยังไม่ปิดและเลยวันกำหนด) */
+  /** 1.0.39 ตัวชี้วัดคุณภาพของรายการแก้ไขงาน (แนวคิดจาก Procore/Fieldwire analytics):
+   *  fixDays = วันเฉลี่ยตั้งแต่จดจนผู้รับจ้างแจ้งแก้ครั้งแรก · closeDays = วันเฉลี่ยจนปิด · firstPass = % ที่ปิดโดยไม่ถูกตีกลับ */
+  function punchStats(list) {
+    var fix = [], close = [], closed = 0, clean = 0;
+    var dd = function (a, b) { var x = Date.parse(a), y = Date.parse(b); return isFinite(x) && isFinite(y) && y >= x ? (y - x) / 864e5 : null; };
+    (list || []).forEach(function (r) {
+      if (!r) return;
+      var h = Array.isArray(r.history) ? r.history : [];
+      var f = null, c = null, re = false;
+      h.forEach(function (e) { if (!e) return; if (e.act === 'fix' && !f) f = e.at; if (e.act === 'close') c = e.at; if (e.act === 'reopen') re = true; });
+      var df = f ? dd(r.createdAt, f) : null; if (df != null) fix.push(df);
+      if (r.status === 'closed') { closed++; if (!re) clean++; var dc = c ? dd(r.createdAt, c) : null; if (dc != null) close.push(dc); }
+    });
+    var avg = function (a) { return a.length ? Math.round(a.reduce(function (x, y) { return x + y; }, 0) / a.length * 10) / 10 : null; };
+    return { fixDays: avg(fix), closeDays: avg(close), firstPass: closed ? Math.round(clean / closed * 100) : null, closed: closed };
+  }
+  function punchSummary(list, today) {
+    var o = { total: 0, open: 0, fixed: 0, closed: 0, overdue: 0, high: 0 };
+    (list || []).forEach(function (r) {
+      if (!r) return;
+      o.total++;
+      o[PUNCH_STATUS[r.status] ? r.status : 'open']++;
+      if (r.status !== 'closed') {
+        if (r.due && today && r.due < today) o.overdue++;
+        if (r.priority === 'high') o.high++;
+      }
+    });
+    return o;
+  }
+
+  // ---------- 1.0.39 แบบตรวจงาน (QC checklist แบบ Fieldwire) ----------
+  // ผู้ควบคุมงาน/กรรมการ/เจ้าของโครงการ: ตรวจและสรุปผล · ผู้รับจ้าง: ดูและ "รับทราบ" · ข้อที่ไม่ผ่าน → รายการแก้ไขงาน
+  var QC_ITEM = { ok: 'ผ่าน', fail: 'ไม่ผ่าน', na: 'ไม่เกี่ยวข้อง' };
+  var QC_STATUS = { request: 'คำขอตรวจ', draft: 'กำลังตรวจ', done: 'สรุปผลแล้ว', declined: 'ไม่รับตรวจ' };
+  var QC_RESULT = { pass: 'ผ่าน', cond: 'ผ่านแบบมีเงื่อนไข', fail: 'ไม่ผ่าน' };
+  var QC_FILE_CATEGORY = 'รูปแบบตรวจงาน';
+  var QC_TEMPLATES = [
+    { key: 'pour', name: 'ตรวจก่อนเทคอนกรีต', items: ['แบบหล่อมั่นคง แนว ระดับ และขนาดถูกต้องตามแบบ', 'ทำความสะอาดแบบหล่อ ไม่มีเศษไม้ ขยะ หรือน้ำขัง', 'เหล็กเสริม ขนาด จำนวน ระยะห่าง ถูกต้องตามแบบ', 'ระยะหุ้มคอนกรีต (ลูกปูนหนุน) ครบตามแบบ', 'ระยะทาบและการต่อเหล็กถูกต้อง', 'งานระบบที่ฝัง (ท่อร้อยสาย สลีฟ) ติดตั้งครบ', 'ผลค่ายุบตัว (Slump) อยู่ในเกณฑ์', 'เก็บตัวอย่างแท่งคอนกรีตทดสอบกำลังอัด', 'เครื่องจี้ (Vibrator) และแรงงานพร้อม', 'เตรียมวัสดุบ่มคอนกรีตและป้องกันฝน'] },
+    { key: 'rebar', name: 'ตรวจเหล็กเสริม', items: ['ชั้นคุณภาพและขนาดเหล็กตรงตามแบบ (มีใบรับรอง)', 'ผิวเหล็กไม่เป็นสนิมขุมหรือคราบน้ำมัน', 'จำนวนและระยะห่างเหล็กถูกต้อง', 'ระยะทาบ/ตำแหน่งต่อเหล็กถูกต้อง', 'ของอ (Hook) และการดัดถูกต้อง', 'มัดลวดแน่นหนา โครงเหล็กไม่เคลื่อน', 'ลูกปูนหนุนครบ ระยะหุ้มถูกต้อง', 'เหล็กเสริมพิเศษรอบช่องเปิด'] },
+    { key: 'formwork', name: 'ตรวจแบบหล่อและค้ำยัน', items: ['ขนาด แนว และดิ่งของแบบหล่อถูกต้อง', 'ระดับท้องแบบถูกต้อง', 'ค้ำยันมั่นคง ระยะตามที่กำหนด', 'รอยต่อแบบแน่น ไม่รั่วซึม', 'ทาน้ำยากันติด', 'ทางเดินและราวกันตกสำหรับคนงาน'] },
+    { key: 'masonry', name: 'ตรวจงานก่อ-ฉาบ', items: ['แนวและดิ่งผนังก่อถูกต้อง', 'เสาเอ็น/ทับหลังตามระยะที่กำหนด', 'ยึดผนังกับโครงสร้างด้วยเหล็กหนวดกุ้ง', 'ปูนก่อเต็มรอยต่อ', 'ติดตั้งเอ็นมุม/ตะแกรงกันร้าวก่อนฉาบ', 'ผิวฉาบเรียบ ได้ดิ่ง ไม่แตกร้าว', 'บ่มน้ำผนังฉาบ'] },
+    { key: 'electric', name: 'ตรวจงานระบบไฟฟ้า', items: ['ขนาดสายและท่อร้อยสายตามแบบ', 'ตู้ควบคุมและเบรกเกอร์ติดตั้งถูกต้อง มีป้ายวงจร', 'ต่อลงดินและวัดค่าความต้านทานดิน', 'ติดตั้งเครื่องตัดไฟรั่ว (RCD) ตามแบบ', 'ทดสอบความเป็นฉนวน (Megger)', 'ทดสอบเปิด-ปิดดวงโคมและเต้ารับ'] },
+    { key: 'plumbing', name: 'ตรวจงานประปา/สุขาภิบาล', items: ['ขนาดและชนิดท่อตามแบบ', 'ความลาดเอียงท่อระบายน้ำถูกต้อง', 'ทดสอบแรงดันท่อน้ำดี (ไม่รั่วซึม)', 'ทดสอบการไหลท่อระบายน้ำ', 'ยึดท่อด้วยแคลมป์ตามระยะ', 'ติดตั้งสุขภัณฑ์แน่นหนา ใช้งานได้'] },
+    { key: 'roof', name: 'ตรวจงานหลังคา', items: ['โครงหลังคา ขนาดและระยะแปถูกต้อง', 'รอยเชื่อมสมบูรณ์ ทาสีกันสนิม', 'ติดตั้งแผ่นหลังคา/ครอบตามคำแนะนำผู้ผลิต', 'รางน้ำและท่อลงไม่รั่ว', 'ฉนวนกันความร้อนครบตามแบบ', 'ทดสอบฉีดน้ำ ไม่รั่วซึม'] },
+    { key: 'paint', name: 'ตรวจงานทาสี', items: ['ผิวพื้นผนังแห้ง สะอาด ซ่อมรอยแตกแล้ว', 'ทาสีรองพื้นครบ', 'สีและยี่ห้อตรงตามที่อนุมัติ', 'ทาสีทับหน้าครบจำนวนเที่ยว', 'ผิวสีเรียบ สม่ำเสมอ ไม่มีคราบ'] },
+    { key: 'safety', name: 'ตรวจความปลอดภัยหน้างานประจำสัปดาห์', items: ['ผู้ปฏิบัติงานสวม PPE ครบ', 'นั่งร้านมีป้ายตรวจสอบและราวกันตก', 'ช่องเปิดและขอบพื้นมีราว/ฝาปิด', 'ไฟฟ้าชั่วคราวมีเบรกเกอร์กันดูด สายไม่ชำรุด', 'ถังดับเพลิงพร้อมใช้งาน', 'ป้ายเตือนและแผงกั้นพื้นที่อันตราย', 'จัดเก็บวัสดุเป็นระเบียบ ทางเดินโล่ง'] },
+    { key: 'handover', name: 'ตรวจรับงานก่อนส่งมอบ', items: ['งานแล้วเสร็จครบตามแบบและรายการ', 'ทดสอบระบบไฟฟ้า ประปา ปรับอากาศ ใช้งานได้', 'ไม่มีรอยร้าว รั่วซึม หรือความเสียหาย', 'ทำความสะอาดพื้นที่และขนย้ายวัสดุออก', 'ส่งแบบก่อสร้างจริง (As-built) และคู่มือ', 'ส่งใบรับประกันอุปกรณ์'] },
+  ];
+  function qcTemplate(key) { for (var i = 0; i < QC_TEMPLATES.length; i++) if (QC_TEMPLATES[i].key === key) return QC_TEMPLATES[i]; return null; }
+  function qcCount(items) {
+    var o = { total: 0, ok: 0, fail: 0, na: 0, todo: 0 };
+    (items || []).forEach(function (it) { o.total++; if (QC_ITEM[it && it.r]) o[it.r]++; else o.todo++; });
+    return o;
+  }
+  /** ตรวจและสร้างรายการแบบตรวจงาน — act: create | edit | finish | ack | reopen | link */
+  function cleanInspection(x, p, me, now, old, all) {
+    if (!isPlainObj(x)) throw fail('ข้อมูลแบบตรวจงานไม่ถูกต้อง', 'invalid');
+    if (!canView(p, me)) throw fail('คุณไม่มีสิทธิ์ในโครงการนี้', 'forbidden');
+    var insp = canPunchInspect(p, me);
+    var fixer = !insp && canPunchFix(p, me);
+    // 1.0.40 ผู้รับจ้างสร้างได้เฉพาะ "คำขอตรวจงาน" (request) — ผู้ตรวจรับคำขอ (start) เลื่อนนัด (reschedule) หรือไม่รับตรวจ (decline)
+    var act = old ? String(x.act || 'edit') : (fixer ? 'request' : 'create');
+    if (['create', 'request', 'edit', 'finish', 'ack', 'reopen', 'link', 'start', 'decline', 'reschedule'].indexOf(act) < 0 || ((act === 'create' || act === 'request') !== !old)) throw fail('คำสั่งไม่ถูกต้อง', 'invalid');
+    var ownReq = old && old.status === 'request' && norm(old.createdByEmail) === norm(me.email);
+    if (act === 'ack') { if (!fixer) throw fail('การรับทราบผลการตรวจทำได้เฉพาะผู้รับจ้าง', 'forbidden'); }
+    else if (act === 'request') { if (!fixer) throw fail('คำขอตรวจงานส่งได้เฉพาะผู้รับจ้าง', 'forbidden'); }
+    else if (act === 'edit' && old && old.status === 'request') { if (!insp && !ownReq) throw fail('แก้คำขอตรวจงานได้เฉพาะผู้ขอและผู้ตรวจ', 'forbidden'); }
+    else if (!insp) throw fail('ตรวจงานได้เฉพาะผู้ควบคุมงาน คณะกรรมการตรวจรับ และเจ้าของโครงการ', 'forbidden');
+    if ((act === 'start' || act === 'decline' || act === 'reschedule') && (!old || old.status !== 'request')) throw fail('รายการนี้ไม่ใช่คำขอตรวจงานที่รอดำเนินการ', 'invalid');
+    if (old && x.updatedAt != null && x.updatedAt !== '' && String(x.updatedAt) !== String(old.updatedAt)) throw fail('แบบตรวจงานนี้ถูกแก้ไขจากที่อื่นไปก่อนแล้ว — ปิดแล้วเปิดใหม่เพื่อดูข้อมูลล่าสุด', 'conflict');
+    var who = cut(me.name, 120) || norm(me.email);
+    var out;
+    if (old) out = JSON.parse(JSON.stringify(old));
+    else {
+      var no = 0;
+      (all || []).forEach(function (r) { if (r && r.projectId === p.id && +r.no > no) no = +r.no; });
+      out = { id: String(x.id || ''), projectId: p.id, no: no + 1, status: act === 'request' ? 'request' : 'draft', result: '', photos: [], punchIds: [], ack: null, history: [], createdBy: who, createdByEmail: norm(me.email), createdAt: now };
+    }
+    var TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+    var cleanItems = function (arr) {
+      if (!Array.isArray(arr)) return out.items || [];
+      return arr.slice(0, 80).filter(isPlainObj).map(function (it) { return { t: cut(it.t, 200), r: QC_ITEM[it.r] ? it.r : '', note: cut(it.note, 300) }; }).filter(function (it) { return it.t; });
+    };
+    if (act === 'request' || (act === 'edit' && old && old.status === 'request')) {
+      var rt = cut(x.title, 200);
+      if (!rt) throw fail('ใส่เรื่องที่ขอให้ตรวจ', 'invalid');
+      if (!x.date || !validIsoDate(x.date)) throw fail('เลือกวันที่ขอให้ตรวจ', 'invalid');
+      out.title = rt; out.template = cut(x.template, 40); out.location = cut(x.location, 200);
+      out.date = String(x.date); out.time = TIME_RE.test(String(x.time || '')) ? String(x.time) : '';
+      out.reqNote = cut(x.reqNote != null ? x.reqNote : x.note, 1000);
+      out.items = cleanItems(Array.isArray(x.items) ? x.items : []);
+      if (!old) out.requestedBy = { by: who, byEmail: norm(me.email), at: now };
+      // 1.0.42 ขอตรวจซ้ำ: อ้างการตรวจเดิมที่ "ไม่ผ่าน" ในโครงการเดียวกันเท่านั้น
+      if (!old && x.reOf) {
+        var src = (Array.isArray(all) ? all : []).filter(function (r) { return r && r.id === x.reOf && r.projectId === p.id; })[0];
+        if (!src || src.status !== 'done' || src.result !== 'fail') throw fail('ขอตรวจซ้ำได้เฉพาะการตรวจที่ไม่ผ่าน', 'invalid');
+        out.reOf = src.id;
+      }
+    } else if (act === 'start') {
+      out.items = cleanItems(Array.isArray(x.items) && x.items.length ? x.items : out.items);
+      if (!out.items.length) throw fail('เลือกรายการตรวจอย่างน้อย 1 ข้อ', 'invalid');
+      if (x.title) out.title = cut(x.title, 200);
+      if (x.location != null) out.location = cut(x.location, 200);
+      if (x.date && validIsoDate(x.date)) out.date = String(x.date);
+      if (x.contractorRep != null) out.contractorRep = cut(x.contractorRep, 120);
+      if (x.template != null) out.template = cut(x.template, 40);
+      out.status = 'draft'; out.inspector = who; out.startedAt = now;
+      out.createdByEmail = norm(me.email); out.createdBy = who; // ผู้ตรวจเป็นเจ้าของร่าง (ผู้ขอยังอยู่ใน requestedBy)
+    } else if (act === 'decline') {
+      if (!cut(x.msg, 300)) throw fail('ใส่เหตุผลที่ยังไม่รับตรวจ', 'invalid');
+      out.status = 'declined'; out.declineNote = cut(x.msg, 300);
+    } else if (act === 'reschedule') {
+      if (!x.date || !validIsoDate(x.date)) throw fail('เลือกวันนัดตรวจใหม่', 'invalid');
+      out.date = String(x.date); out.time = TIME_RE.test(String(x.time || '')) ? String(x.time) : '';
+    } else if (act === 'create' || act === 'edit') {
+      if (old && old.status !== 'draft') throw fail('แบบตรวจงานนี้สรุปผลแล้ว — กด "แก้ผลการตรวจ" ก่อน', 'invalid');
+      var title = cut(x.title, 200);
+      if (!title) throw fail('ใส่ชื่อการตรวจ', 'invalid');
+      out.title = title;
+      out.template = cut(x.template, 40);
+      out.location = cut(x.location, 200);
+      out.date = x.date && validIsoDate(x.date) ? String(x.date) : String(now).slice(0, 10);
+      out.items = cleanItems(x.items);
+      if (!out.items.length) throw fail('แบบตรวจงานต้องมีรายการตรวจอย่างน้อย 1 ข้อ', 'invalid');
+      out.note = cut(x.note, 2000);
+      out.inspector = cut(x.inspector, 120) || who;
+      out.contractorRep = cut(x.contractorRep, 120);
+      if (Array.isArray(x.photos)) out.photos = x.photos.filter(function (v) { return typeof v === 'string' && PUNCH_FILE_RE.test(v); }).slice(0, 12);
+    } else if (act === 'finish') {
+      if (out.status !== 'draft') throw fail('แบบตรวจงานนี้สรุปผลแล้ว', 'invalid');
+      if (x.items) out.items = cleanItems(x.items);
+      if (x.note != null) out.note = cut(x.note, 2000);
+      if (x.contractorRep != null) out.contractorRep = cut(x.contractorRep, 120);
+      if (Array.isArray(x.photos)) out.photos = x.photos.filter(function (v) { return typeof v === 'string' && PUNCH_FILE_RE.test(v); }).slice(0, 12);
+      var c = qcCount(out.items);
+      if (c.todo) throw fail('ยังไม่ได้ตรวจ ' + c.todo + ' ข้อ — เลือก ผ่าน / ไม่ผ่าน / ไม่เกี่ยวข้อง ให้ครบทุกข้อ', 'invalid');
+      out.result = c.fail ? 'fail' : x.result === 'cond' ? 'cond' : 'pass';
+      // 1.0.40 ลายมือชื่อผู้ตรวจ/ผู้แทนผู้รับจ้าง (รหัสไฟล์ภาพ)
+      if (isPlainObj(x.signs)) { var sid = function (v) { return typeof v === 'string' && PUNCH_FILE_RE.test(v) ? v : ''; }; out.signs = { insp: sid(x.signs.insp), rep: sid(x.signs.rep), repName: cut(x.signs.repName, 120) }; }
+      out.status = 'done';
+      out.doneAt = now;
+    } else if (act === 'ack') {
+      if (out.status !== 'done') throw fail('ยังไม่ได้สรุปผลการตรวจ', 'invalid');
+      out.ack = { by: who, byEmail: norm(me.email), at: now, note: cut(x.msg, 300), sign: typeof x.sign === 'string' && PUNCH_FILE_RE.test(x.sign) ? x.sign : '' };
+    } else if (act === 'reopen') {
+      if (out.status !== 'done') throw fail('แบบตรวจงานนี้ยังไม่ได้สรุปผล', 'invalid');
+      out.status = 'draft'; out.result = ''; out.ack = null; out.signs = null;
+    } else if (act === 'link') {
+      var ids = Array.isArray(x.punchIds) ? x.punchIds : [];
+      out.punchIds = (out.punchIds || []).concat(ids.filter(function (v) { return typeof v === 'string' && PUNCH_FILE_RE.test(v); })).filter(function (v, i, a) { return a.indexOf(v) === i; }).slice(0, 80);
+    }
+    var hist = (Array.isArray(out.history) ? out.history : []).filter(isPlainObj).slice(-29);
+    hist.push({ at: now, by: who, act: act, note: cut(x.msg, 300) });
+    out.history = hist;
+    out.updatedAt = now;
+    return out;
+  }
+  /** 1.0.39 อีเมลแบบตรวจงาน: สรุปผลแล้ว → ผู้รับจ้าง (ให้รับทราบ · ไม่ผ่าน = ต้องดำเนินการ) · ผู้รับจ้างรับทราบ → ผู้ตรวจ */
+  function qcMail(act, p, r, actor, appUrl) {
+    if (!p || !r || !actor) return [];
+    if (act === 'request' || act === 'start' || act === 'decline' || act === 'reschedule') return qcReqMail(act, p, r, actor, appUrl);
+    if (act !== 'finish' && act !== 'ack') return [];
+    var me = norm(actor.email);
+    var to = act === 'finish' ? members(p).filter(function (m) { return m.role === 'contractor'; }).map(function (m) { return m.email; }) : [norm(r.createdByEmail)];
+    to = to.filter(function (e, i, a) { return e && e !== me && validEmail(e) && a.indexOf(e) === i; });
+    if (!to.length) return [];
+    var no = 'QC-' + ('00' + r.no).slice(-3);
+    var c = qcCount(r.items);
+    var res = QC_RESULT[r.result] || '';
+    var head = act === 'finish' ? 'ผลการตรวจงาน: ' + res : 'ผู้รับจ้างรับทราบผลการตรวจแล้ว';
+    var who = '<b>' + esc(actor.name || actor.email) + '</b>';
+    var lead = act === 'finish' ? who + ' ตรวจงานแล้ว — ' + (r.result === 'fail' ? 'มีข้อที่ไม่ผ่าน กรุณาแก้ไขตามรายการแก้ไขงานที่แจ้ง แล้วกด "รับทราบผลการตรวจ" ในระบบ' : 'กรุณากด "รับทราบผลการตรวจ" ในระบบ') : who + ' รับทราบผลการตรวจ ' + esc(no) + ' แล้ว';
+    var rows = [['โครงการ', esc(p.name)], ['การตรวจ', esc(no + ' ' + r.title)]];
+    if (r.location) rows.push(['ตำแหน่ง', esc(r.location)]);
+    if (r.date) rows.push(['วันที่ตรวจ', esc(thaiDateTime(r.date))]);
+    rows.push(['ผล', '<b style="color:' + (r.result === 'fail' ? '#B3261E' : '#1F7A4D') + '">' + esc(res) + '</b> — ผ่าน ' + c.ok + ' · ไม่ผ่าน ' + c.fail + ' · ไม่เกี่ยวข้อง ' + c.na]);
+    var fails = (r.items || []).filter(function (it) { return it && it.r === 'fail'; }).slice(0, 10);
+    var body = act === 'finish' && fails.length ? '<div style="background:#FBE6E3;padding:10px 14px;border-radius:6px"><b>ข้อที่ไม่ผ่าน</b><ul style="margin:6px 0 0 18px;padding:0">' + fails.map(function (it) { return '<li>' + esc(it.t) + (it.note ? ' — ' + esc(it.note) : '') + '</li>'; }).join('') + '</ul></div>' : (act === 'ack' && r.ack && r.ack.note ? '<div style="background:#F0F2EE;padding:10px 14px;border-radius:6px;white-space:pre-wrap">' + esc(r.ack.note) + '</div>' : '');
+    var code = p.code ? '[' + p.code + '] ' : '';
+    var link = pageLink(appUrl, '/p/' + encodeURIComponent(p.id) + '/qc/' + encodeURIComponent(r.id));
+    return [{ to: to, kind: act === 'finish' ? 'action' : 'info', event: 'qc-' + act, subject: code + head + ' — ' + no + ' ' + r.title, html: layout(head, lead, rows, body, link, act === 'finish' ? 'เปิดผลการตรวจ' : 'เปิดแบบตรวจงาน') }];
+  }
+  /** 1.0.40 อีเมลคำขอตรวจงาน: ขอ → ผู้ตรวจทุกคน (ต้องดำเนินการ) · รับคำขอ/เลื่อนนัด/ไม่รับตรวจ → ผู้ขอ */
+  function qcReqMail(act, p, r, actor, appUrl) {
+    var me = norm(actor.email);
+    var to = act === 'request' ? qcRequestTo(p) : [norm(r.requestedBy && r.requestedBy.byEmail)];
+    to = to.filter(function (e, i, a) { return e && e !== me && validEmail(e) && a.indexOf(e) === i; });
+    if (!to.length) return [];
+    var no = 'QC-' + ('00' + r.no).slice(-3);
+    var when = (r.date ? thaiDateTime(r.date) : '') + (r.time ? ' เวลา ' + r.time + ' น.' : '');
+    var head = { request: 'ขอให้ตรวจงาน', start: 'ผู้ตรวจรับคำขอตรวจงานแล้ว', decline: 'ยังไม่รับตรวจงานตามคำขอ', reschedule: 'เลื่อนนัดตรวจงาน' }[act];
+    var who = '<b>' + esc(actor.name || actor.email) + '</b>';
+    var lead = { request: who + ' ขอให้ตรวจงานตามรายละเอียดด้านล่าง — เปิดในระบบเพื่อ <b>รับคำขอแล้วเริ่มตรวจ</b> เลื่อนนัด หรือแจ้งเหตุผลที่ยังไม่รับตรวจ', start: who + ' รับคำขอและเริ่มตรวจงานแล้ว', decline: who + ' ยังไม่รับตรวจตามคำขอ', reschedule: who + ' เลื่อนนัดตรวจงานเป็น <b>' + esc(when) + '</b>' }[act];
+    var rows = [['โครงการ', esc(p.name)], ['เรื่อง', esc(no + ' ' + r.title)]];
+    if (r.location) rows.push(['ตำแหน่ง', esc(r.location)]);
+    if (when) rows.push([act === 'reschedule' ? 'นัดใหม่' : 'วันที่ขอให้ตรวจ', esc(when)]);
+    var note = act === 'decline' ? r.declineNote : act === 'request' ? r.reqNote : '';
+    var body = note ? '<div style="background:' + (act === 'decline' ? '#FBE6E3' : '#F0F2EE') + ';padding:10px 14px;border-radius:6px;white-space:pre-wrap">' + esc(note) + '</div>' : '';
+    var code = p.code ? '[' + p.code + '] ' : '';
+    var link = pageLink(appUrl, '/p/' + encodeURIComponent(p.id) + '/qc/' + encodeURIComponent(r.id));
+    return [{ to: to, kind: act === 'request' || act === 'decline' ? 'action' : 'info', event: 'qc-' + act, subject: code + head + ' — ' + no + ' ' + r.title + (when && act !== 'start' ? ' (' + when + ')' : ''), html: layout(head, lead, rows, body, link, act === 'request' ? 'เปิดคำขอตรวจงาน' : 'เปิดในระบบ') }];
+  }
+  /** 1.0.40 ตัวชี้วัดคุณภาพของโครงการหนึ่ง (รายการแก้ไขงาน + แบบตรวจงาน + แก้ไขสัญญา) — ใช้ในสรุปผู้บริหาร */
+  function qualityRow(p, punch, qc, chg, today) {
+    var ps = punchSummary(punch || [], today), pk = punchStats(punch || []), q = qcSummary(qc || []), c = chgSummary(chg || []);
+    var qd = q.pass + q.cond + q.fail;
+    return { id: p.id, contractor: String(p.contractor || '').trim(), open: ps.open + ps.fixed, overdue: ps.overdue, closed: ps.closed, total: ps.total,
+      fixDays: pk.fixDays, firstPass: pk.firstPass, qcDone: qd, qcPass: q.pass + q.cond, qcFail: q.fail, unack: q.unack,
+      chgAmt: c.approvedAmt, chgDays: c.approvedDays, pending: c.pending };
+  }
+  /** รวมตามผู้รับจ้าง (คะแนนเฉลี่ยถ่วงตามจำนวน) — เรียงจากเกินกำหนดมากไปน้อย */
+  function contractorScores(rows) {
+    var by = {};
+    (rows || []).forEach(function (r) {
+      var k = r.contractor || 'ไม่ระบุผู้รับจ้าง';
+      var o = by[k] || (by[k] = { name: k, projects: 0, open: 0, overdue: 0, closed: 0, total: 0, fixSum: 0, fixN: 0, fpSum: 0, fpN: 0, qcDone: 0, qcPass: 0, qcFail: 0, unack: 0, chgAmt: 0, chgDays: 0 });
+      o.projects++; o.open += r.open; o.overdue += r.overdue; o.closed += r.closed; o.total += r.total;
+      if (r.fixDays != null) { o.fixSum += r.fixDays * Math.max(1, r.total); o.fixN += Math.max(1, r.total); }
+      if (r.firstPass != null) { o.fpSum += r.firstPass * Math.max(1, r.closed); o.fpN += Math.max(1, r.closed); }
+      o.qcDone += r.qcDone; o.qcPass += r.qcPass; o.qcFail += r.qcFail; o.unack += r.unack; o.chgAmt += r.chgAmt; o.chgDays += r.chgDays;
+    });
+    return Object.keys(by).map(function (k) {
+      var o = by[k];
+      return { name: o.name, projects: o.projects, open: o.open, overdue: o.overdue, closed: o.closed, total: o.total,
+        fixDays: o.fixN ? Math.round(o.fixSum / o.fixN * 10) / 10 : null, firstPass: o.fpN ? Math.round(o.fpSum / o.fpN) : null,
+        qcRate: o.qcDone ? Math.round(o.qcPass / o.qcDone * 100) : null, qcDone: o.qcDone, qcFail: o.qcFail, unack: o.unack, chgAmt: Math.round(o.chgAmt * 100) / 100, chgDays: o.chgDays };
+    }).sort(function (a, b) { return b.overdue - a.overdue || b.open - a.open || a.name.localeCompare(b.name); });
+  }
+  /** 1.0.40 วันที่ที่คนไทยพิมพ์/วางจาก Excel → 'YYYY-MM-DD' หรือ '' : 2026-12-25 · 25/12/2569 · 25/12/69 · 25-12-2026 · 25 ธ.ค. 69 */
+  function parseThaiDate(v) {
+    var t = String(v == null ? '' : v).trim();
+    if (!t) return '';
+    var y, m, d, x;
+    if ((x = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(t))) { y = +x[1]; m = +x[2]; d = +x[3]; }
+    else if ((x = /^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})$/.exec(t))) { d = +x[1]; m = +x[2]; y = +x[3]; }
+    else if ((x = /^(\d{1,2})\s*([ก-๙.]+)\s*(\d{2,4})$/.exec(t))) { d = +x[1]; m = THAI_MONTHS.indexOf(x[2].replace(/\s/g, '')) + 1; if (!m) m = THAI_MONTHS.map(function (z) { return z.replace(/\./g, ''); }).indexOf(x[2].replace(/[.\s]/g, '')) + 1; y = +x[3]; }
+    else return '';
+    if (y < 100) y += y >= 40 ? 2500 : 2000; // 69 → 2569 (พ.ศ.) · 26 → 2026
+    if (y > 2400) y -= 543;
+    var iso = y + '-' + ('0' + m).slice(-2) + '-' + ('0' + d).slice(-2);
+    return m >= 1 && m <= 12 && validIsoDate(iso) ? iso : '';
+  }
+  /** 1.0.40 วางรายการแก้ไขงานหลายรายการจาก Excel/LINE: แต่ละบรรทัด = สิ่งที่ต้องแก้ [แท็บ] ตำแหน่ง [แท็บ] กำหนดเสร็จ [แท็บ] ผู้รับผิดชอบ */
+  function parsePunchPaste(text) {
+    var rows = String(text || '').split(/\r?\n/).map(function (l) { return l.replace(/\s+$/, ''); }).filter(function (l) { return l.trim(); });
+    var head = rows[0] && /สิ่งที่ต้องแก้|รายการ|ปัญหา|title/i.test(rows[0].split('\t')[0]) && rows[0].indexOf('\t') >= 0;
+    return rows.slice(head ? 1 : 0, 201).map(function (l) {
+      var c = l.split('\t').map(function (x) { return x.trim(); });
+      var title = cut(c[0].replace(/^[\s\d.)\-•]+(?=\S)/, ''), 200);
+      var due = parseThaiDate(c[2]);
+      return { title: title, location: cut(c[1], 200), due: due, dueRaw: c[2] || '', assignee: cut(c[3], 120), bad: !title ? 'ไม่มีสิ่งที่ต้องแก้' : c[2] && !due ? 'อ่านวันที่ไม่ออก' : '' };
+    }).filter(function (r) { return r.title || r.location; });
+  }
+  /** 1.0.40 แม่แบบรายการตรวจของโครงการ (ทีมสร้างเอง) — [{ key, name, items[] }] สูงสุด 30 แม่แบบ × 80 ข้อ */
+  function cleanQcTpl(list) {
+    var seen = {};
+    return (Array.isArray(list) ? list : []).filter(isPlainObj).slice(0, 30).map(function (t, i) {
+      var key = typeof t.key === 'string' && /^t[\w-]{1,30}$/.test(t.key) && !seen[t.key] ? t.key : 't' + (Date.now() % 1e8).toString(36) + i;
+      seen[key] = 1;
+      var items = (Array.isArray(t.items) ? t.items : []).map(function (x) { return cut(typeof x === 'string' ? x : x && x.t, 200); }).filter(Boolean).slice(0, 80);
+      return { key: key, name: cut(t.name, 80), items: items };
+    }).filter(function (t) { return t.name && t.items.length; });
+  }
+  /** 1.0.40 แบบตรวจงานนี้รอฉันทำอะไร: 'ack' (ผู้รับจ้างรับทราบ) · 'finish' (ร่างของฉันยังไม่สรุป) · 'inspect' (คำขอตรวจงานรอผู้ตรวจ) */
+  /** 1.0.41 คำขอตรวจงานส่งถึงใคร: ผู้ควบคุมงานของโครงการ (ถ้าไม่มี → ผู้ตรวจทุกคน: เจ้าของโครงการ/คณะกรรมการ)
+   *  เดิมส่งถึงผู้ตรวจทุกคน — คณะกรรมการ/เจ้าของได้อีเมลและเห็นในงานของฉันทุกคำขอ ทั้งที่ผู้ควบคุมงานเป็นคนตรวจ (ผู้ตรวจคนอื่นยังรับคำขอได้ที่แท็บตรวจงาน) */
+  function qcRequestTo(p) {
+    var all = members(p).filter(function (m) { return canPunchInspect(p, { email: m.email }); });
+    var sup = all.filter(function (m) { return m.role === 'supervisor' || (m.role === 'owner' && ownerActsAs(p) === 'supervisor'); });
+    return (sup.length ? sup : all).map(function (m) { return norm(m.email); });
+  }
+  function qcNeedsMe(r, p, me) {
+    if (!r || !p || !me || !me.email) return '';
+    var insp = canPunchInspect(p, me);
+    if (r.status === 'done' && !r.ack && !insp && canPunchFix(p, me)) return 'ack';
+    if (r.status === 'draft' && insp && norm(r.createdByEmail) === norm(me.email)) return 'finish';
+    if (r.status === 'request' && insp && qcRequestTo(p).indexOf(norm(me.email)) >= 0) return 'inspect';
+    return '';
+  }
+  /** 1.0.40 รายการแก้ไขสัญญาที่อนุมัติแล้วแต่ยังไม่ปรับเข้าสัญญา (ผู้มีสิทธิ์แก้สัญญา) */
+  function chgNeedsMe(r, p, me) {
+    return r && p && r.status === 'approved' && !r.applied && r.kind !== 'fine' && canEditContract(p, me) ? 'apply' : '';
+  }
+  function qcSummary(list) {
+    var o = { total: 0, draft: 0, pass: 0, cond: 0, fail: 0, unack: 0 };
+    o.request = 0;
+    (list || []).forEach(function (r) { if (!r) return; if (r.status === 'request') { o.request++; return; } if (r.status === 'declined') return; o.total++; if (r.status === 'draft') o.draft++; else { o[QC_RESULT[r.result] ? r.result : 'pass']++; if (!r.ack) o.unack++; } });
+    return o;
+  }
+
+  // ---------- 1.0.39 ทะเบียนแก้ไขสัญญา: งานเพิ่ม-ลด · ขยายเวลา · งด/ลดค่าปรับ (แนวคิดจาก Procore Change Orders) ----------
+  var CHG_KINDS = { vo: 'งานเพิ่ม-ลด', time: 'ขยายเวลา', fine: 'งด/ลดค่าปรับ' };
+  var CHG_STATUS = { pending: 'รอพิจารณา', approved: 'อนุมัติแล้ว', rejected: 'ไม่อนุมัติ' };
+  function canEditContract(p, user) { return !!(p && user && user.email && !closedLocked(p, user) && (isOwner(p, user) || can(p, user, 'editProject'))); }
+  /** x = { id?, act: create|edit|applied, kind, title, amount, days, status, reason, ref, date, subId, applied?, updatedAt } */
+  function cleanChange(x, p, me, now, old, all) {
+    if (!isPlainObj(x)) throw fail('ข้อมูลไม่ถูกต้อง', 'invalid');
+    if (!canEditContract(p, me)) throw fail('บันทึกทะเบียนแก้ไขสัญญาได้เฉพาะเจ้าของโครงการและผู้มีสิทธิ์แก้ไขข้อมูลโครงการ', 'forbidden');
+    var act = old ? String(x.act || 'edit') : 'create';
+    if (['create', 'edit', 'applied'].indexOf(act) < 0 || (act === 'create') !== !old) throw fail('คำสั่งไม่ถูกต้อง', 'invalid');
+    if (old && x.updatedAt != null && x.updatedAt !== '' && String(x.updatedAt) !== String(old.updatedAt)) throw fail('รายการนี้ถูกแก้ไขจากที่อื่นไปก่อนแล้ว — ปิดหน้าต่างแล้วเปิดใหม่', 'conflict');
+    var who = cut(me.name, 120) || norm(me.email);
+    var out;
+    if (old) out = JSON.parse(JSON.stringify(old));
+    else {
+      var no = 0;
+      (all || []).forEach(function (r) { if (r && r.projectId === p.id && +r.no > no) no = +r.no; });
+      out = { id: String(x.id || ''), projectId: p.id, no: no + 1, applied: null, history: [], createdBy: who, createdByEmail: norm(me.email), createdAt: now };
+    }
+    var num = function (v, lo, hi, dp) { var n = Number(v); if (!isFinite(n)) return 0; n = Math.min(hi, Math.max(lo, n)); var f = Math.pow(10, dp); return Math.round(n * f) / f; };
+    var note = '';
+    if (act === 'create' || act === 'edit') {
+      var title = cut(x.title, 200);
+      if (!title) throw fail('ใส่เรื่อง/รายการที่แก้ไข', 'invalid');
+      var kind = CHG_KINDS[x.kind] ? x.kind : 'vo';
+      var amount = kind === 'vo' ? num(x.amount, -1e12, 1e12, 2) : 0;
+      var days = Math.round(num(x.days, kind === 'vo' ? 0 : 0, 3650, 0));
+      var status = CHG_STATUS[x.status] ? x.status : 'pending';
+      if (kind === 'vo' && !amount && !days) throw fail('ใส่มูลค่างานเพิ่ม (+) หรือลด (−) หรือจำนวนวันที่ขยาย', 'invalid');
+      if (kind !== 'vo' && !days) throw fail('ใส่จำนวนวัน', 'invalid');
+      if (old && old.applied && (kind !== old.kind || amount !== +old.amount || days !== +old.days || status !== old.status)) throw fail('ปรับสัญญาตามรายการนี้ไปแล้ว — แก้ได้เฉพาะเรื่อง เหตุผล และเลขที่หนังสือ (ถ้าตัวเลขผิด ให้แก้ข้อมูลโครงการ แล้วบันทึกรายการใหม่)', 'invalid');
+      if (old && old.status !== status) note = CHG_STATUS[status];
+      out.kind = kind; out.title = title; out.amount = amount; out.days = days; out.status = status;
+      out.reason = cut(x.reason, 2000); out.ref = cut(x.ref, 200);
+      out.date = x.date && validIsoDate(x.date) ? String(x.date) : '';
+      out.subId = typeof x.subId === 'string' && PUNCH_FILE_RE.test(x.subId) ? x.subId : '';
+    } else {
+      if (out.status !== 'approved') throw fail('ปรับสัญญาได้เฉพาะรายการที่อนุมัติแล้ว', 'invalid');
+      if (out.applied) throw fail('ปรับสัญญาตามรายการนี้ไปแล้ว', 'invalid');
+      var a = isPlainObj(x.applied) ? x.applied : {};
+      var pair = function (v, isDate) {
+        if (!Array.isArray(v) || v.length !== 2) return null;
+        if (isDate) return validIsoDate(v[0]) && validIsoDate(v[1]) ? [String(v[0]), String(v[1])] : null;
+        var n0 = Number(v[0]), n1 = Number(v[1]);
+        return isFinite(n0) && isFinite(n1) ? [Math.round(n0 * 100) / 100, Math.round(n1 * 100) / 100] : null;
+      };
+      out.applied = { value: pair(a.value, false), end: pair(a.end, true), by: who, at: now };
+      if (!out.applied.value && !out.applied.end) throw fail('ไม่มีค่าที่ปรับ', 'invalid');
+      note = 'ปรับสัญญาแล้ว';
+    }
+    out.updatedAt = now;
+    out.history = (out.history || []).concat([{ act: act, by: who, at: now, note: note }]).slice(-30);
+    return out;
+  }
+  /** สรุปทะเบียน: อนุมัติแล้ว/รอพิจารณา และค่าที่ปรับเข้าสัญญาแล้ว */
+  function chgSummary(list) {
+    var o = { total: 0, pending: 0, pendingAmt: 0, approvedAmt: 0, approvedDays: 0, fineDays: 0, appliedAmt: 0, appliedDays: 0, rejected: 0, toApply: 0 };
+    (list || []).forEach(function (r) {
+      if (!r) return;
+      o.total++;
+      var amt = +r.amount || 0, d = +r.days || 0;
+      if (r.status === 'pending') { o.pending++; o.pendingAmt += amt; }
+      else if (r.status === 'rejected') o.rejected++;
+      else if (r.status === 'approved') {
+        if (r.kind === 'fine') o.fineDays += d; else { o.approvedAmt += amt; o.approvedDays += d; }
+        if (r.kind !== 'fine' && !r.applied) o.toApply++;
+      }
+      if (r.applied) {
+        if (r.applied.value) o.appliedAmt += r.applied.value[1] - r.applied.value[0];
+        if (r.applied.end) o.appliedDays += Math.round((Date.parse(r.applied.end[1] + 'T00:00:00Z') - Date.parse(r.applied.end[0] + 'T00:00:00Z')) / 864e5);
+      }
+    });
+    ['pendingAmt', 'approvedAmt', 'appliedAmt'].forEach(function (k) { o[k] = Math.round(o[k] * 100) / 100; });
+    return o;
+  }
 
   /** ใครใช้ระบบค่า K ได้: เจ้าของโครงการ ผู้ควบคุมงาน และคณะกรรมการตรวจรับของโครงการเท่านั้น (ข้อมูลภายใน — ผู้รับจ้าง ผู้ติดตาม หัวหน้า และผู้ดูแลระบบที่ไม่ได้เป็นสมาชิก ไม่เห็น) */
   function canK(p, user) {
@@ -3029,7 +4010,7 @@
     SUB_STATUS: SUB_STATUS, ACTIONS: ACTIONS,
     norm: norm, validEmail: validEmail, looksMistyped: looksMistyped, thaiKeysToEn: thaiKeysToEn,
     INSTALL_MAX: INSTALL_MAX, cleanInstallments: cleanInstallments, SIGN_KEYS: SIGN_KEYS, SIGN_SIZES: SIGN_SIZES, cleanSign: cleanSign, signSizeFor: signSizeFor, listHas: listHas, parseList: parseList, subNo: subNo,
-    members: members, roleOf: roleOf, memberName: memberName, permsOf: permsOf, isOwner: isOwner, isCreator: isCreator, closedLocked: closedLocked, closedSince: closedSince, inactiveLocked: inactiveLocked, INACTIVE_OPTIONS: INACTIVE_OPTIONS, CLOSED_GRACE_OPTIONS: CLOSED_GRACE_OPTIONS, OUTSIDE_ROLES: OUTSIDE_ROLES,
+    members: members, roleOf: roleOf, memberName: memberName, permsOf: permsOf, isOwner: isOwner, isCreator: isCreator, closedLocked: closedLocked, closedSince: closedSince, inactiveLocked: inactiveLocked, watermarkFor: watermarkFor, INACTIVE_OPTIONS: INACTIVE_OPTIONS, CLOSED_GRACE_OPTIONS: CLOSED_GRACE_OPTIONS, OUTSIDE_ROLES: OUTSIDE_ROLES,
     canView: canView, can: can, canCreateProject: canCreateProject,
     workflows: workflows, workflowFor: workflowFor, stepLabel: stepLabel, approversFor: approversFor, ownerActsAs: ownerActsAs,
     currentApprovers: currentApprovers, canDecide: canDecide, canComment: canComment, canResubmit: canResubmit, canCancel: canCancel,
@@ -3039,6 +4020,11 @@
     recipients: recipients, subEmail: subEmail, mailPlan: mailPlan, progressEmail: progressEmail, inviteEmail: inviteEmail, reminderEmail: reminderEmail,
     thaiDateTime: thaiDateTime, esc: esc, addDaysIso: addDaysIso, daysBetween: daysBetween,
     validIsoDate: validIsoDate, cleanMembers: cleanMembers, checkProject: checkProject,
+    PUNCH_STATUS: PUNCH_STATUS, PUNCH_PRIORITY: PUNCH_PRIORITY, PUNCH_CATS: PUNCH_CATS, PUNCH_FILE_CATEGORY: PUNCH_FILE_CATEGORY, PUNCH_ACTS: PUNCH_ACTS,
+    canPunchInspect: canPunchInspect, canPunchFix: canPunchFix, cleanPunch: cleanPunch, punchSummary: punchSummary, punchNeedsMe: punchNeedsMe, punchMail: punchMail, mentionsIn: mentionsIn, punchDigestPlan: punchDigestPlan, qcDigestPlan: qcDigestPlan,
+    PLAN_FILE_CATEGORY: PLAN_FILE_CATEGORY, cleanPin: cleanPin,
+    punchStats: punchStats, CHG_KINDS: CHG_KINDS, CHG_STATUS: CHG_STATUS, canEditContract: canEditContract, cleanChange: cleanChange, chgSummary: chgSummary,
+    QC_ITEM: QC_ITEM, QC_STATUS: QC_STATUS, QC_RESULT: QC_RESULT, QC_FILE_CATEGORY: QC_FILE_CATEGORY, QC_TEMPLATES: QC_TEMPLATES, qcTemplate: qcTemplate, qcCount: qcCount, cleanInspection: cleanInspection, qcSummary: qcSummary, qcMail: qcMail, qcNeedsMe: qcNeedsMe, dailyText: dailyText, INCIDENT: INCIDENT, INCIDENT_ALERT: INCIDENT_ALERT, worseIncident: worseIncident, safeDays: safeDays, incidentLog: incidentLog, incidentRecipients: incidentRecipients, incidentMail: incidentMail, cleanAway: cleanAway, awayNow: awayNow, AWAY_MAX_DAYS: AWAY_MAX_DAYS, qcRequestTo: qcRequestTo, nudgeInfo: nudgeInfo, NUDGE_GAP_MS: NUDGE_GAP_MS, canAckDailyReq: canAckDailyReq, dailyReqSig: dailyReqSig, dailyReqState: dailyReqState, DAILY_REQ_STATE: DAILY_REQ_STATE, dailyReqAck: dailyReqAck, dailyReqNeedsMe: dailyReqNeedsMe, dailyReqMail: dailyReqMail, chgNeedsMe: chgNeedsMe, cleanQcTpl: cleanQcTpl, parseThaiDate: parseThaiDate, parsePunchPaste: parsePunchPaste, qualityRow: qualityRow, contractorScores: contractorScores,
     contractEnd: contractEnd, contractDuration: contractDuration, projectDays: projectDays, isTrue: isTrue,
     TRASH_DAYS: TRASH_DAYS, trashPurgeAt: trashPurgeAt, trashExpired: trashExpired, checkSettings: checkSettings,
     safeKey: safeKey, safeId: safeId, isPlainObj: isPlainObj, cleanEntries: cleanEntries, checkUpdate: checkUpdate,

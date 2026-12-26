@@ -5,11 +5,12 @@ import { pageHead } from './common.js';
 
 const R = globalThis.PTRules;
 const st = { pid: '', type: '', days: 14 };
-const TYPES = { '': 'ทุกประเภท', sub: 'เรื่องขออนุมัติ', update: 'ความคืบหน้า', file: 'เอกสาร', meeting: 'ประชุม', chat: 'ห้องสนทนา' };
+const TYPES = { '': 'ทุกประเภท', sub: 'เรื่องขออนุมัติ', update: 'ความคืบหน้า', daily: 'รายงานประจำวัน', qc: 'ตรวจงาน', punch: 'รายการแก้ไขงาน', file: 'เอกสาร', meeting: 'ประชุม', chat: 'ห้องสนทนา' };
 const dayOf = (iso) => new Date(new Date(iso).getTime() + 7 * 3600e3).toISOString().slice(0, 10);
 const timeOf = (iso) => new Date(iso).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Bangkok' });
 
-export function renderActivity(el) {
+export function renderActivity(el, pid = '') {
+  if (pid) st.pid = pid; // 1.0.42 #/activity/<รหัสโครงการ> (จากการ์ด "ใหม่ตั้งแต่ครั้งก่อน")
   const me = store.me;
   const projects = store.visibleProjects();
   if (st.pid && !projects.some((p) => p.id === st.pid)) st.pid = '';
@@ -27,11 +28,11 @@ export function renderActivity(el) {
   }).join('');
   el.innerHTML = `
   ${pageHead('ความเคลื่อนไหวทุกโครงการ', me.isDept || me.isExec || me.isAdmin ? 'ทุกโครงการในแผนก — ใช้ติดตามและเรียนรู้จากโครงการอื่น' : 'เฉพาะโครงการที่คุณเป็นสมาชิก')}
-  <div class="filters">
+  <div class="toolbar ac-filters">
     <select id="ac-p" aria-label="โครงการ"><option value="">ทุกโครงการ (${projects.length})</option>${projects.map((p) => `<option value="${esc(p.id)}" ${st.pid === p.id ? 'selected' : ''}>${esc(p.code ? `${p.code} ${p.name}` : p.name)}</option>`).join('')}</select>
     <select id="ac-t" aria-label="ประเภท">${Object.entries(TYPES).map(([k, v]) => `<option value="${k}" ${st.type === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
     <select id="ac-d" aria-label="ช่วงเวลา">${[7, 14, 30, 90].map((d) => `<option value="${d}" ${st.days === d ? 'selected' : ''}>${d} วันล่าสุด</option>`).join('')}</select>
-    <span class="muted">${all.length} รายการ</span>
+    <span class="tb-info">${all.length} รายการ</span>
   </div>
   <section class="panel">${rows ? `<ul class="ac-list">${rows}</ul>` : emptyState({ ic: 'chart', title: 'ยังไม่มีความเคลื่อนไหวในช่วงนี้', text: 'ลองขยายช่วงเวลา หรือเลือกทุกโครงการ' })}</section>`;
   const on = (id, k, num) => el.querySelector(id).addEventListener('change', (e) => { st[k] = num ? +e.target.value : e.target.value; renderActivity(el); });

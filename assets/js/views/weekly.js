@@ -13,6 +13,14 @@ export function renderWeekly(el, ctx, sub = '') {
     el.innerHTML = `<section class="panel">${emptyState({ ic: 'lock', title: 'รายงานประจำสัปดาห์เป็นรายงานภายใน', text: 'สำหรับเจ้าของโครงการ ผู้ควบคุมงาน คณะกรรมการ และผู้ติดตามงาน' })}</section>`;
     return;
   }
+  // 1.0.38 โหลดรายการแก้ไขงานก่อน (ใช้สรุปในรายงาน) แล้วแสดงใหม่
+  // 1.0.39 + แบบตรวจงาน และทะเบียนแก้ไขสัญญา
+  const need = (store.punchSupported() && !store.punchCache.has(p.id)) || (store.qcSupported() && !store.qcCache.has(p.id)) || (store.chgSupported() && !store.chgCache.has(p.id));
+  const pre = need ? [store.loadExtras(p.id)] : [];
+  if (pre.length && !el.dataset.punchTried) {
+    el.dataset.punchTried = '1';
+    Promise.allSettled(pre).then(() => { if (el.isConnected) renderWeekly(el, ctx, sub); });
+  }
   const today = store.thaiNow().date;
   let to = /^\d{4}-\d{2}-\d{2}$/.test(sub) && sub <= today ? sub : today;
   const pid = encodeURIComponent(p.id);

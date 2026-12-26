@@ -6,6 +6,7 @@
 //   · ช่องติ๊ก [data-ck] · รูป [data-photo] · จำที่กรอกไว้ในเครื่อง · บันทึก PDF
 //   PT-F01 เปลี่ยนเป็นหนังสือขออนุมัติ + บันทึกการขออนุมัติ/ผลการตรวจสอบ · เพิ่ม PT-F07 Daily Report and Daily Request
 import { store } from './store.js';
+import { sigKey, sigSession } from './sigstore.js';
 import './sigfile.js'; // 1.0.31 window.PTSigFile — ลายเซ็นจากไฟล์ PDF ในหน้าต่างแบบฟอร์ม
 import { analyze, planSeries, actualSeries, cumulative, sortUpdates, weightFn, weekNo, diffDays, itemRatioFn, isAutoItem, hasPlan, num, dayToIso, contractAmount, planAt, progressAt, groupBreakdown, hasSchedule, planModeOf } from './calc.js';
 import { download, toast } from './ui.js';
@@ -341,6 +342,7 @@ function formDaily({ p, daily: dy, date, today }) {
     ...linesOf(dy?.problems),
     ...(dy?.stoppage?.stopped ? [`หยุดงาน${dy.stoppage.hours ? ` ${dy.stoppage.hours} ชั่วโมง` : ''}${dy.stoppage.reason ? ` — ${dy.stoppage.reason}` : ''}`] : []),
     ...(up?.issues ? linesOf(up.issues) : []),
+    ...(dy?.incident && R.INCIDENT?.[dy.incident] ? [`เหตุด้านความปลอดภัย: ${R.INCIDENT[dy.incident]}`] : []), // 1.0.45
     ...(dy?.safety ? linesOf(dy.safety).map((x) => `ความปลอดภัย: ${x}`) : []),
   ];
   const fixes = [...linesOf(dy?.solutions), ...linesOf(dy?.instructions)];
@@ -642,10 +644,12 @@ function formCDaily({ p, daily: dy, date, today }) {
   if (p) boqDone(p, rep, dy).forEach((x) => done.push(x));
   // งานที่ขอทำวันถัดไป (Daily Request) — กรอกในรายงานประจำวัน 1.0.14
   const reqs = (dy?.request || []);
+  // 1.0.42 ผลอนุญาตคำขอ (ถ้าพิจารณาแล้วและคำขอไม่ถูกแก้หลังจากนั้น) — รายการที่ไม่อนุญาตมีหมายเหตุในช่อง
+  const rAck = dy && ['ok', 'partial', 'no'].includes(R.dailyReqState(dy)) ? dy.reqAck : null;
   const nRows = Math.max(14, done.length, reqs.length);
   const dRows = Array.from({ length: nRows }, (_, i) => {
     const x = done[i], r = reqs[i];
-    return `<tr>${TD(x ? String(i + 1) : '', 'class="c"')}${TD(x?.[0] || '', 'data-sug="work"')}${TD(x?.[1] || '', 'class="c"')}${TD(x?.[2] || '', 'class="c" data-sug="unit"')}${TD(r ? String(i + 1) : '', 'class="c"')}${TD(r?.work || '', 'data-sug="req"')}${TD(r ? `${r.qty || ''}${r.unit ? ` ${r.unit}` : ''}`.trim() : '', 'class="c"')}${TD(r && r.men !== '' && r.men != null ? String(r.men) : '', 'class="c"')}</tr>`;
+    return `<tr>${TD(x ? String(i + 1) : '', 'class="c"')}${TD(x?.[0] || '', 'data-sug="work"')}${TD(x?.[1] || '', 'class="c"')}${TD(x?.[2] || '', 'class="c" data-sug="unit"')}${TD(r ? String(i + 1) : '', 'class="c"')}${TD(r ? `${r.work || ''}${rAck && !rAck.rows[i] ? ' (ไม่อนุญาต)' : ''}` : '', 'data-sug="req"')}${TD(r ? `${r.qty || ''}${r.unit ? ` ${r.unit}` : ''}`.trim() : '', 'class="c"')}${TD(r && r.men !== '' && r.men != null ? String(r.men) : '', 'class="c"')}</tr>`;
   }).join('');
   // ความคืบหน้าตาม BOQ ณ วันที่รายงาน
   const items = p ? store.boqOf(p.id) : [];
@@ -706,6 +710,7 @@ function formCDaily({ p, daily: dy, date, today }) {
   const wx = dy ? [dy.weather?.am && W[dy.weather.am], dy.weather?.pm && W[dy.weather.pm]].filter(Boolean).join(' / ') : '';
   const wxNight = dy?.weather?.night ? W[dy.weather.night] || '' : '';
   const pm25 = dy?.weather?.pm25 !== '' && dy?.weather?.pm25 != null ? String(dy.weather.pm25) : '';
+  const rainMm = dy?.weather?.rain !== '' && dy?.weather?.rain != null ? String(dy.weather.rain) : ''; // 1.0.38
   const sgCell = (name, role, dateIso) => `<td style="padding:2px 4px;vertical-align:top"><table class="cd sgt"><colgroup><col style="width:50px"><col></colgroup>
     <tr><td class="lbl" style="border:0">Signature :</td><td style="border:0" class="ln">${SG()}</td></tr>
     <tr><td class="lbl" style="border:0">Name :</td><td style="border:0">${F(name, { ph: '…………………………' })}</td></tr>
@@ -719,7 +724,7 @@ function formCDaily({ p, daily: dy, date, today }) {
         <div class="kv"><span class="k">Project :</span>${F(p ? `${p.code ? `${p.code} ` : ''}${p.name}` : '', { bind: 'proj' })}</div>
         <div class="kv"><span class="k">Owner :</span>${F(ORG)}</div>
         <div class="kv"><span class="k">Contractor :</span>${F(contractor, { bind: 'contractor' })}</div>
-        <div class="wx"><span>สภาพอากาศ 06.00–18.00 น. ${F(wx)}</span><span>18.00–06.00 น. ${F(wxNight)}</span><span>PM 2.5 ${F(pm25)} µg/m³</span></div>
+        <div class="wx"><span>สภาพอากาศ 06.00–18.00 น. ${F(wx)}</span><span>18.00–06.00 น. ${F(wxNight)}</span><span>PM 2.5 ${F(pm25)} µg/m³</span>${rainMm ? `<span>ฝน ${F(rainMm)} มม.</span>` : ''}</div>
       </td>
       <td style="padding:3px 6px">
         <div class="rt">สัญญาเลขที่ ${F(p?.contractNo || '', { ph: '……………………', bind: 'contractNo' })} ลงวันที่ ${FD(p?.contractDate || '', 'long', { ph: '……………………', bind: 'contractDate' })}</div>
@@ -754,7 +759,8 @@ function formCDaily({ p, daily: dy, date, today }) {
   <table class="cd" style="margin-top:-1px">
     <colgroup><col style="width:20%"><col style="width:20%"><col style="width:20%"><col style="width:40%"></colgroup>
     <tr><th colspan="3">ผู้รับจ้าง</th><th>ผู้ควบคุมงาน</th></tr>
-    <tr>${sgCell(dy?.rep || contractorRep(p), 'วิศวกรโครงการ', doc)}${sgCell('', 'วิศวกรสนาม', doc)}${sgCell('', 'เจ้าหน้าที่ความปลอดภัย', doc)}${sgCell(supervisorName(p), 'ผู้ควบคุมงาน', '')}</tr>
+    <tr>${sgCell(dy?.rep || contractorRep(p), 'วิศวกรโครงการ', doc)}${sgCell('', 'วิศวกรสนาม', doc)}${sgCell('', 'เจ้าหน้าที่ความปลอดภัย', doc)}${sgCell(rAck?.by || supervisorName(p), 'ผู้ควบคุมงาน', rAck && Date.parse(rAck.at) ? new Date(Date.parse(rAck.at) + 7 * 3600e3).toISOString().slice(0, 10) : '')}</tr>
+    ${rAck ? `<tr><td colspan="4" class="f">Daily Request: ${e(R.DAILY_REQ_STATE[R.dailyReqState(dy)])}${rAck.note ? ` — ${e(rAck.note)}` : ''}</td></tr>` : ''}
   </table>`;
   return [{ cls: 'cd', html: page1 }, ...photoPages(dy, 'ภาพประกอบการทำงาน', { min: 6 })];
 }
@@ -897,6 +903,7 @@ function formWeekly({ p, to, today, week }) {
     ...ups.filter((u) => inWeek(u.date) && u.issues).map((u) => `${d(u.date)}: ${u.issues}`),
     ...weekDys.filter((x) => x.stoppage?.stopped).map((x) => `${d(x.date)}: หยุดงาน${x.stoppage.hours ? ` ${x.stoppage.hours} ชม.` : ''}${x.stoppage.reason ? ` — ${x.stoppage.reason}` : ''}`),
     ...weekDys.filter((x) => R.dailyKind(x) === '' && String(x.safety || '').trim()).map((x) => `${d(x.date)}: ความปลอดภัย — ${x.safety}`),
+    ...weekDys.filter((x) => x.incident && R.INCIDENT?.[x.incident]).map((x) => `${d(x.date)}: เหตุด้านความปลอดภัย — ${R.INCIDENT[x.incident]}${R.dailyKind(x) === 'contractor' ? ' (รายงานผู้รับจ้าง)' : ''}`), // 1.0.45
   ];
   // 1.0.31 การแก้ไขจากรายงานประจำวันในสัปดาห์
   const fixWeek = weekDys.filter((x) => String(x.solutions || '').trim()).map((x) => `${d(x.date)}: ${x.solutions}`);
@@ -2077,7 +2084,7 @@ export function formHtml(kind, ctx = {}, { inline = false, editor = '', annotate
   const instSel = insts.length ? `<label class="bar-week"><span class="sr">เลือกงวดที่</span><select data-pt="inst" aria-label="เลือกงวดที่">${insts.map((x) => `<option value="${x.no}" ${x.no === curInst ? 'selected' : ''}>งวดที่ ${x.no}${x.desc ? ` — ${e(x.desc.slice(0, 40))}` : ''}</option>`).join('')}</select></label>` : '';
   const weekSel = weeks.length ? `<label class="bar-week"><span class="sr">เลือกสัปดาห์</span><select data-pt="week" aria-label="เลือกสัปดาห์ที่">${weeks.map((w) => `<option value="${w.week}" ${w.week === curWeek ? 'selected' : ''}>${e(w.label)}</option>`).join('')}</select></label>` : '';
   return `<!DOCTYPE html><html lang="th"><head><meta charset="utf-8"><title>${e(title)}</title><style>${CSS}${f.official ? OFFICIAL_CSS : ''}${EXTRA_CSS[kind] || ''}${EDIT_CSS}</style></head>
-  <body${cls ? ` class="${cls}"` : ''}${long ? ' data-long="1"' : ''} data-form="${kind}" data-key="${e(key)}"><div class="bar" role="toolbar" aria-label="แบบฟอร์ม"><button type="button" data-pt="print">บันทึก PDF / พิมพ์</button><button type="button" class="ghost" data-pt="preview" aria-pressed="false">ดูแบบพิมพ์</button>${saveDoc ? '<button type="button" data-pt="savedoc" title="เก็บหน้าที่กรอกและลงชื่อแล้วเป็นไฟล์ PDF ในแท็บเอกสารของโครงการ">บันทึกเข้าเอกสาร</button>' : ''}<button type="button" class="ghost" data-pt="reset" hidden>ล้างที่กรอก</button><button type="button" class="ghost" data-pt="close">ปิด</button>${weekSel}${instSel}${src}<span class="bar-msg" data-pt="msg" role="status">${e(f.code)} · ${ctx.p ? 'กรอกข้อมูลจากระบบแล้ว ตรวจทานและแก้ได้ก่อนพิมพ์' : 'แบบเปล่า'} — ${HINT}${f.official ? ' · ตอนพิมพ์ตั้งระยะขอบกระดาษเป็น "ไม่มี"' : ''}</span></div>
+  <body${cls ? ` class="${cls}"` : ''}${long ? ' data-long="1"' : ''} data-form="${kind}" data-key="${e(key)}" data-sig="${e(sigKey())}"${sigSession() ? ' data-priv="session"' : ''}><div class="bar" role="toolbar" aria-label="แบบฟอร์ม"><button type="button" data-pt="print">บันทึก PDF / พิมพ์</button><button type="button" class="ghost" data-pt="preview" aria-pressed="false">ดูแบบพิมพ์</button>${saveDoc ? '<button type="button" data-pt="savedoc" title="เก็บหน้าที่กรอกและลงชื่อแล้วเป็นไฟล์ PDF ในแท็บเอกสารของโครงการ">บันทึกเข้าเอกสาร</button>' : ''}<button type="button" class="ghost" data-pt="reset" hidden>ล้างที่กรอก</button><button type="button" class="ghost" data-pt="close">ปิด</button>${weekSel}${instSel}${src}<span class="bar-msg" data-pt="msg" role="status">${e(f.code)} · ${ctx.p ? 'กรอกข้อมูลจากระบบแล้ว ตรวจทานและแก้ได้ก่อนพิมพ์' : 'แบบเปล่า'} — ${HINT}${f.official ? ' · ตอนพิมพ์ตั้งระยะขอบกระดาษเป็น "ไม่มี"' : ''}</span></div>
   <div class="sheets">${sheets}</div>
   ${annotate ? `<script src="${e(annotate)}"></script>` : ''}${editor ? `<script src="${e(editor)}"></script>` : ''}${fallback}<link rel="stylesheet" href="${FONTS_URL}"></body></html>`;
 }

@@ -152,16 +152,26 @@ export function openProjectMail(pid, onDone) {
 export function projectMailCards(p) {
   const kinds = R.PROJECT_MAIL_KINDS;
   const inherit = Object.fromEntries(kinds.map((k) => [k, !R.isCustomMail(p, k)]));
+  // 1.0.46 อีเมลแจ้งเหตุเพิ่มของโครงการนี้ (รวมกับผู้รับที่ผู้ดูแลระบบตั้ง)
+  const pr = (() => { try { const v = typeof p.mailRules === 'string' ? JSON.parse(p.mailRules || '{}') : (p.mailRules || {}); return v && typeof v === 'object' ? v : {}; } catch { return {}; } })();
+  const incX = Array.isArray(pr.incident?.extra) ? pr.incident.extra : [];
   return `${mailCardsHTML(R.mailRules(store.settings, p), { kinds, pid: p.id, inherit })}
+    <article class="mj-card mj-inc" data-pm-inc><header class="mj-head"><b>${icon('alert')}แจ้งเหตุด้านความปลอดภัย</b><span class="mj-when">ส่งทันทีที่แจ้งเหตุบาดเจ็บ/ทรัพย์สินเสียหาย</span></header>
+      <div class="mj-body"><label class="field mj-extra"><span>อีเมลเพิ่มเติมของโครงการนี้ <small class="muted">เช่น เจ้าหน้าที่ความปลอดภัยประจำไซต์ · รวมกับผู้รับที่ผู้ดูแลระบบตั้ง</small></span><input data-pm-incx value="${esc(incX.join(', '))}" placeholder="site.safety@egat.co.th"></label></div></article>
     <p class="hint">${icon('help')}"ใช้ค่าเริ่มต้นของระบบ" = ตามที่ผู้ดูแลระบบตั้งไว้ (เปลี่ยนตามเมื่อผู้ดูแลแก้) · "กำหนดเอง" = ใช้ค่าของโครงการนี้เท่านั้น · รายงานประจำเดือนและอีเมลเตือนงานค้างตั้งได้ที่หน้าตั้งค่าระบบ</p>`;
 }
 export function bindProjectMail(root, p, onSaved) {
   const kinds = R.PROJECT_MAIL_KINDS;
-  const snap = () => JSON.stringify([readMailCards(root, kinds), [...root.querySelectorAll('[data-mj-mode]')].map((x) => x.value)]);
+  const incx = () => R.parseList(root.querySelector('[data-pm-incx]')?.value || '');
+  const snap = () => JSON.stringify([readMailCards(root, kinds), [...root.querySelectorAll('[data-mj-mode]')].map((x) => x.value), incx()]);
   let start = snap();
   const save = async (btn) => {
     const raw = readMailCards(root, kinds);
     if (!(await checkMailCards(root, raw))) return false;
+    const ix = incx();
+    const badI = ix.find((x) => !R.validEmail(x));
+    if (badI) { toast(`"${badI}" ไม่ใช่อีเมลที่ถูกต้อง`, 'bad'); root.querySelector('[data-pm-incx]')?.focus(); return false; }
+    if (ix.length) raw.incident = { extra: ix };
     if (btn) setBusy(btn, true, 'กำลังบันทึก…');
     try {
       await store.saveProjectMail(p.id, Object.keys(raw).length ? raw : '');

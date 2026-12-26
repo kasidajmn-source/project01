@@ -7,7 +7,7 @@
  */
 'use strict';
 // SW BEGIN
-const VERSION = '1.0.33';
+const VERSION = '1.0.46';
 const FILES = [
   'assets/brand/brand.json',
   'assets/css/styles.css',
@@ -19,6 +19,8 @@ const FILES = [
   'assets/js/annex.js',
   'assets/js/annotate.js',
   'assets/js/app.js',
+  'assets/js/autoadvance.js',
+  'assets/js/away.js',
   'assets/js/backends/gas.js',
   'assets/js/backends/ms-auth.js',
   'assets/js/backends/onedrive.js',
@@ -29,8 +31,11 @@ const FILES = [
   'assets/js/charts.js',
   'assets/js/config.js',
   'assets/js/daily-pdf.js',
+  'assets/js/datefix.js',
   'assets/js/defaults.js',
   'assets/js/demo.js',
+  'assets/js/dictate.js',
+  'assets/js/dstats.js',
   'assets/js/excel.js',
   'assets/js/form-editor.js',
   'assets/js/forms.js',
@@ -39,53 +44,79 @@ const FILES = [
   'assets/js/lessons.js',
   'assets/js/mailchart.js',
   'assets/js/mascot.js',
+  'assets/js/mention.js',
   'assets/js/motion.js',
   'assets/js/net.js',
+  'assets/js/notify.js',
   'assets/js/outbox.js',
   'assets/js/pdf-grid.js',
   'assets/js/pdf-import.js',
   'assets/js/pdf-ocr.js',
   'assets/js/pdf-table.js',
   'assets/js/pdf.js',
+  'assets/js/photostamp.js',
   'assets/js/printhtml.js',
+  'assets/js/pull.js',
+  'assets/js/qr.js',
+  'assets/js/quickreply.js',
   'assets/js/rules.js',
+  'assets/js/search.js',
   'assets/js/sheetimg.js',
   'assets/js/sigfile.js',
   'assets/js/sign.js',
+  'assets/js/signpad.js',
+  'assets/js/sigstore.js',
+  'assets/js/stars.js',
+  'assets/js/stepup.js',
   'assets/js/store.js',
   'assets/js/theme-init.js',
+  'assets/js/theme.js',
   'assets/js/ui.js',
+  'assets/js/vendor/qrcode.js',
+  'assets/js/views/accept.js',
   'assets/js/views/access.js',
   'assets/js/views/activity.js',
+  'assets/js/views/ahead.js',
   'assets/js/views/boq-import.js',
+  'assets/js/views/calendar.js',
   'assets/js/views/chat.js',
   'assets/js/views/common.js',
+  'assets/js/views/daily-stats.js',
   'assets/js/views/dashboard.js',
   'assets/js/views/help.js',
+  'assets/js/views/inbox-count.js',
   'assets/js/views/inbox.js',
+  'assets/js/views/incident.js',
   'assets/js/views/intro.js',
   'assets/js/views/library.js',
   'assets/js/views/login.js',
   'assets/js/views/mailcards.js',
   'assets/js/views/meetings.js',
   'assets/js/views/myaccess.js',
+  'assets/js/views/onepager.js',
   'assets/js/views/present.js',
   'assets/js/views/profile.js',
   'assets/js/views/project-form.js',
   'assets/js/views/project.js',
   'assets/js/views/projects.js',
+  'assets/js/views/ptimeline.js',
+  'assets/js/views/punch-views.js',
   'assets/js/views/reports.js',
   'assets/js/views/room.js',
   'assets/js/views/security.js',
   'assets/js/views/settings.js',
   'assets/js/views/summary.js',
   'assets/js/views/tab-boq.js',
+  'assets/js/views/tab-changes.js',
   'assets/js/views/tab-daily.js',
   'assets/js/views/tab-docs.js',
   'assets/js/views/tab-k.js',
   'assets/js/views/tab-members.js',
   'assets/js/views/tab-overview.js',
+  'assets/js/views/tab-photos.js',
   'assets/js/views/tab-plan.js',
+  'assets/js/views/tab-punch.js',
+  'assets/js/views/tab-qc.js',
   'assets/js/views/tab-settings.js',
   'assets/js/views/tab-subs.js',
   'assets/js/views/tab-updates.js',
@@ -93,6 +124,9 @@ const FILES = [
   'assets/js/views/vote.js',
   'assets/js/views/weekly.js',
   'assets/js/vocab.js',
+  'assets/js/weather.js',
+  'assets/js/whatsnew.js',
+  'assets/js/zip.js',
   'assets/mascot/custom/engy-busy.webp',
   'assets/mascot/custom/engy-cheer.webp',
   'assets/mascot/custom/engy-idle.webp',
@@ -148,6 +182,20 @@ self.addEventListener('message', (e) => {
   if (e.data === 'version') e.source?.postMessage({ type: 'sw-version', version: VERSION });
 });
 
+// 1.0.37 กดการแจ้งเตือนบนเครื่อง → เปิด/สลับไปที่หน้าต่างของระบบ แล้วไปหน้าที่เกี่ยวข้อง
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  const href = String((e.notification.data && e.notification.data.href) || '#/');
+  const safe = /^#\/[\w\/%.\-?=&]*$/.test(href) ? href : '#/';
+  e.waitUntil((async () => {
+    const all = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    const base = new URL('./', self.registration.scope).href;
+    const win = all.find((c) => c.url.startsWith(base));
+    if (win) { await win.focus(); win.postMessage({ type: 'pt-open', href: safe }); return; }
+    await self.clients.openWindow(base + safe);
+  })());
+});
+
 self.addEventListener('fetch', (e) => {
   const req = e.request;
   if (req.method !== 'GET') return;
@@ -191,7 +239,10 @@ async function store(req, url, res) {
 }
 
 async function networkFirst(e, req, url) {
-  const net = fetch(req).then((res) => { e.waitUntil(store(req, url, res.clone())); return res; });
+  // 1.0.35 ตรวจกับเซิร์ฟเวอร์ทุกครั้ง (ไฟล์ไม่เปลี่ยนตอบ 304 เร็ว) — ได้ไฟล์ชุดล่าสุดหลังอัปเดตโดยไม่ต้องกด Ctrl+Shift+R
+  let fresh = req;
+  if (!isNav(req)) { try { fresh = new Request(req, { cache: 'no-cache' }); } catch { fresh = req; } }
+  const net = fetch(fresh).then((res) => { e.waitUntil(store(req, url, res.clone())); return res; });
   const timer = new Promise((r) => setTimeout(r, WAIT_MS, 'slow'));
   try {
     const first = await Promise.race([net, timer]);

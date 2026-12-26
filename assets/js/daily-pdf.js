@@ -4,23 +4,24 @@
 import { store, DAILY_DOC_CATEGORY } from './store.js';
 import { formHtml, FONTS_URL, FORMS, dailyPhotos, openForm } from './forms.js';
 import { sheetsToPdf, sheetsToHtml, shrinkImage, blobToDataUrl } from './pdf.js';
+import { readSig, writeSig } from './sigstore.js';
+import { privateStore } from './config.js';
 
 const R = globalThis.PTRules;
-const SIG_KEY = 'pt.sig';
 const SIG_PREF = 'pt.sig.remember';
 
 /** ลายเซ็นที่จำไว้ในเครื่องนี้ (ตั้งจากหน้าต่างแบบฟอร์มหรือหน้ารายงานประจำวัน) */
+// 1.0.35 ผูกกับอีเมลผู้ใช้ และเครื่องที่ใช้ร่วมกับผู้อื่นเก็บเฉพาะในแท็บ (sigstore.js)
 export function savedSignature() {
-  try { const v = localStorage.getItem(SIG_KEY); return v && /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(v) && v.length < 700000 ? v : ''; } catch { return ''; }
+  const v = readSig();
+  return v && /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(v) && v.length < 700000 ? v : '';
 }
 export function rememberSignature(dataUrl) {
-  try {
-    if (!dataUrl) { localStorage.removeItem(SIG_KEY); return true; }
-    if (!/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(dataUrl) || dataUrl.length >= 700000) return false;
-    localStorage.setItem(SIG_KEY, dataUrl);
-    localStorage.setItem(SIG_PREF, '1');
-    return true;
-  } catch { return false; }
+  if (!dataUrl) return writeSig('');
+  if (!/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(dataUrl) || dataUrl.length >= 700000) return false;
+  if (!writeSig(dataUrl)) return false;
+  try { privateStore()?.setItem(SIG_PREF, '1'); } catch { /* ignore */ }
+  return true;
 }
 
 /** แบบฟอร์มของรายงานชนิดนี้ */
